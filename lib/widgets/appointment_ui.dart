@@ -1,18 +1,125 @@
 // Shared appointment UI for the OWNER and BARBER appointment screens.
 // One card, one button bar, one details sheet, one set of dialogs/actions,
 // so both screens look and behave exactly the same (mobile + web).
+// MOVE and REASSIGN show only on a screen that passes those handlers (owner).
+//
+// START asks about a running customer and about breaks / leave in the way
+// (dialogs: widgets/day_timeline_ui.dart).
 //
 // Required pubspec: cached_network_image, supabase_flutter, pdf, printing
 // (bill_service.dart is the same file from the previous step)
+
+import 'dart:async';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_application_1/services/bill_service.dart';
 import 'package:flutter_application_1/theme/app_theme.dart';
+import 'package:flutter_application_1/widgets/day_timeline_ui.dart';
 import 'package:flutter_application_1/widgets/edit_appointment_services_sheet.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 typedef Appt = Map<String, dynamic>;
+
+// =====================================================================
+// TIME HELPER + SERVER FLAGS
+// =====================================================================
+
+/// 'HH:mm:00' (UTC) of a timestamptz string, so a screen can format it
+/// exactly like start_time / end_time.
+String? apptUtcClock(String? iso) {
+  if (iso == null || iso.isEmpty) return null;
+  final d = DateTime.tryParse(iso)?.toUtc();
+  if (d == null) return null;
+  String two(int v) => v.toString().padLeft(2, '0');
+  return '${two(d.hour)}:${two(d.minute)}:00';
+}
+
+/// Adds what depends on the SALON clock to each appointment (can it start
+/// today, has its time come, is it hit by a leave or by delays...).
+/// If the call fails the buttons stay and the server still checks every action.
+Future<void> applyApptServerFlags(List<Appt> list) async {
+  const chunk = 500;
+  try {
+    for (var i = 0; i < list.length; i += chunk) {
+      final part = list.skip(i).take(chunk).toList();
+      final res = await Supabase.instance.client.rpc(
+        'get_appointment_screen_flags',
+        params: {
+          'p_ids': [for (final a in part) a['id']],
+        },
+      );
+      final byId = {for (final r in res as List) r['appointment_id']: r};
+      for (final a in part) {
+        final r = byId[a['id']];
+        if (r == null) continue;
+        for (final k in const [
+          'start_min',
+          'is_today',
+          'is_past_date',
+          'time_reached',
+          'busy_booking',
+          'needs_attention',
+          'past_close',
+        ]) {
+          a[k] = r[k];
+        }
+      }
+    }
+  } catch (e) {
+    debugPrint('appointment flags: $e');
+  }
+}
+
+/// Expected / actual time shown under the booked time.
+String? apptTimeNote(Appt a) {
+  final f = ApptFlags(a);
+  final start = (a['est_display'] as String?) ?? '';
+  final end = (a['est_end_display'] as String?) ?? '';
+  if (start.isEmpty) return null;
+  if (f.isInProgress) {
+    return end.isEmpty ? 'Started $start' : 'Started $start • ends about $end';
+  }
+  if (f.isWaiting && start != a['local_start_time']) return 'Expected $start';
+  return null;
+}
+
+// =====================================================================
+// AUTO REFRESH: every minute and when the app comes back to the front
+// =====================================================================
+mixin ApptAutoRefresh<T extends StatefulWidget> on State<T> {
+  Timer? _autoTimer;
+  AppLifecycleListener? _lifecycle;
+
+  /// Reload quietly (no spinner, no error screen).
+  Future<void> autoRefresh();
+
+  @override
+  void initState() {
+    super.initState();
+    _autoTimer =
+        Timer.periodic(const Duration(seconds: 60), (_) => _autoTick());
+    _lifecycle = AppLifecycleListener(onResume: _autoTick);
+  }
+
+  void _autoTick() {
+    final s = WidgetsBinding.instance.lifecycleState;
+    if (!mounted ||
+        s == AppLifecycleState.hidden ||
+        s == AppLifecycleState.paused ||
+        s == AppLifecycleState.detached) {
+      return;
+    }
+    autoRefresh();
+  }
+
+  @override
+  void dispose() {
+    _autoTimer?.cancel();
+    _lifecycle?.dispose();
+    super.dispose();
+  }
+}
 
 // =====================================================================
 // RULES: which buttons an appointment gets
@@ -21,9 +128,17 @@ class ApptFlags {
   final String status;
   final String payment;
 
+  // from the server (salon clock); unknown = allowed, the server checks again
+  final bool isToday;
+  final bool isPastDate;
+  final bool timeReached;
+
   ApptFlags(Appt a)
       : status = (a['status'] as String?) ?? 'pending',
-        payment = (a['payment_status'] as String?) ?? 'unpaid';
+        payment = (a['payment_status'] as String?) ?? 'unpaid',
+        isToday = a['is_today'] != false,
+        isPastDate = a['is_past_date'] == true,
+        timeReached = a['time_reached'] != false;
 
   bool get isPaid => payment == 'paid';
   bool get isPartial => payment == 'partial';
@@ -36,7 +151,10 @@ class ApptFlags {
   bool get isLive => isWaiting || isInProgress || isCompleted;
   bool get isPendingPayment => isCompleted && !isPaid;
 
-  bool get canStart => isWaiting;
+  bool get canStart => isWaiting && isToday;
+  bool get canNoShow => isWaiting && timeReached;
+  bool get canMove => isWaiting;
+  bool get canReassign => isWaiting && !isPastDate;
   bool get canEnd => isInProgress;
   bool get canPay => isLive && !isPaid; // unpaid + partial
   bool get canBill => isLive && isPaid; // paid -> BILL replaces PAY
@@ -453,14 +571,22 @@ class ApptHandlers {
       onPay,
       onBill,
       onServices,
+      onNoShow,
       onCancel;
+
+  /// Owner only: leave these out to hide the buttons.
+  final VoidCallback? onMove, onReassign;
+
   const ApptHandlers({
     required this.onStart,
     required this.onEnd,
     required this.onPay,
     required this.onBill,
     required this.onServices,
+    required this.onNoShow,
     required this.onCancel,
+    this.onMove,
+    this.onReassign,
   });
 }
 
@@ -535,6 +661,13 @@ class ApptActionBar extends StatelessWidget {
       if (f.canEdit)
         _outlined('SERVICES', Icons.add_circle_outline, AppTheme.primary,
             h.onServices),
+      if (f.canNoShow)
+        _outlined('NO-SHOW', Icons.person_off_outlined, Colors.deepOrange,
+            h.onNoShow),
+      if (f.canMove && h.onMove != null)
+        _outlined('MOVE', Icons.event_repeat, Colors.blue, h.onMove!),
+      if (f.canReassign && h.onReassign != null)
+        _outlined('REASSIGN', Icons.swap_horiz, Colors.purple, h.onReassign!),
       if (f.canCancel)
         _outlined('CANCEL', Icons.close_rounded, Colors.red, h.onCancel),
     ];
@@ -626,10 +759,10 @@ class ApptCard extends StatelessWidget {
     final payNote = (apt['payment_note'] as String?) ?? '';
     final notes = (apt['notes'] as String?) ?? '';
 
-    final est = (apt['est_display'] as String?) ?? '';
     final ls = (apt['local_start_time'] as String?) ?? '';
     final le = (apt['local_end_time'] as String?) ?? '';
-    final timeText = (est.isNotEmpty && est != ls) ? '$est (Est)' : '$ls - $le';
+    final timeText = '$ls - $le';
+    final timeNote = apptTimeNote(apt);
     final userTime = (apt['user_time'] as String?) ?? '';
 
     final fg = _fg(isDark);
@@ -669,6 +802,7 @@ class ApptCard extends StatelessWidget {
                       if (!active)
                         const ApptChip('INACTIVE', Colors.red,
                             icon: Icons.person_off),
+                      ..._warningChips(apt),
                     ],
                   ),
                   const SizedBox(height: 12),
@@ -754,6 +888,21 @@ class ApptCard extends StatelessWidget {
                                   ),
                                 ],
                               ),
+                              if (timeNote != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 2),
+                                  child: Text(
+                                    timeNote,
+                                    textAlign: TextAlign.end,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                      color: f.isInProgress
+                                          ? Colors.blue.shade600
+                                          : Colors.orange.shade800,
+                                    ),
+                                  ),
+                                ),
                               if (userTime.isNotEmpty)
                                 Padding(
                                   padding: const EdgeInsets.only(top: 2),
@@ -982,6 +1131,39 @@ class ApptCard extends StatelessWidget {
   }
 }
 
+/// Set by the server for waiting appointments only.
+List<Widget> _warningChips(Appt a) {
+  if (!ApptFlags(a).isWaiting) return const [];
+  return [
+    if (a['needs_attention'] == true)
+      const ApptChip('NEEDS ATTENTION', Colors.red, icon: Icons.warning_amber),
+    if (a['past_close'] == true)
+      const ApptChip('PAST CLOSING', Colors.deepOrange,
+          icon: Icons.nightlight_round),
+    // from the barber's day plan
+    if (a['no_time'] == true)
+      const ApptChip('NO TIME LEFT', Colors.red, icon: Icons.timer_off),
+    if (a['after_close'] == true && a['past_close'] != true)
+      const ApptChip('AFTER WORK END', Colors.deepOrange,
+          icon: Icons.more_time),
+  ];
+}
+
+Widget _warningText(String t) => Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.warning_amber, size: 16, color: Colors.deepOrange),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(t,
+                style: const TextStyle(fontSize: 12, color: Colors.deepOrange)),
+          ),
+        ],
+      ),
+    );
+
 Widget _serviceRow(Appt s, String sym, bool isDark) {
   final orig = _n(s, 'original_price');
   final disc = _n(s, 'discount_amount');
@@ -1068,7 +1250,10 @@ void showApptDetails(
         onPay: wrap(h.onPay),
         onBill: wrap(h.onBill),
         onServices: wrap(h.onServices),
+        onNoShow: wrap(h.onNoShow),
         onCancel: wrap(h.onCancel),
+        onMove: h.onMove == null ? null : wrap(h.onMove!),
+        onReassign: h.onReassign == null ? null : wrap(h.onReassign!),
       );
       return DraggableScrollableSheet(
         initialChildSize: 0.88,
@@ -1202,7 +1387,7 @@ class _DetailsBody extends StatelessWidget {
     final token = (apt['queue_token'] as String?) ?? '';
     final travel = (apt['travel_time_minutes'] as num?)?.toInt() ?? 0;
     final userTime = (apt['user_time'] as String?) ?? '';
-    final est = (apt['est_display'] as String?) ?? '';
+    final timeNote = apptTimeNote(apt);
     final payNote = (apt['payment_note'] as String?) ?? '';
 
     return Column(
@@ -1218,6 +1403,7 @@ class _DetailsBody extends StatelessWidget {
           children: [
             ApptChip(statusText, statusColor, icon: statusIcon),
             if (isVip) ApptChip('VIP', Colors.amber.shade700, icon: Icons.star),
+            ..._warningChips(apt),
             if (f.isLive || f.isRefunded)
               ApptChip(
                 f.isPaid
@@ -1235,6 +1421,11 @@ class _DetailsBody extends StatelessWidget {
               ),
           ],
         ),
+        if (f.isWaiting && apt['needs_attention'] == true)
+          _warningText(
+              'A holiday, leave or schedule change affects this booking.'),
+        if (f.isWaiting && apt['past_close'] == true)
+          _warningText('Because of delays this booking may end after closing.'),
         const SizedBox(height: 14),
         ListTile(
           contentPadding: EdgeInsets.zero,
@@ -1293,7 +1484,11 @@ class _DetailsBody extends StatelessWidget {
         _row('Date', (apt['display_date'] as String?) ?? ''),
         _row('Time',
             '${apt['local_start_time'] ?? ''} - ${apt['local_end_time'] ?? ''}'),
-        if (est.isNotEmpty) _row('Estimated start', est),
+        if (timeNote != null)
+          _row(f.isInProgress ? 'Progress' : 'Delay', timeNote,
+              color: f.isInProgress
+                  ? Colors.blue.shade600
+                  : Colors.orange.shade800),
         if (userTime.isNotEmpty)
           _row('Your time', userTime,
               color: isDark ? Colors.blue[300] : Colors.blue[700], italic: true),
@@ -1386,7 +1581,7 @@ class _DetailsBody extends StatelessWidget {
 }
 
 // =====================================================================
-// ACTIONS: start / end / pay / cancel / bill / services
+// ACTIONS: start / end / pay / no-show / move / reassign / cancel / bill / services
 // Each returns true when something changed (the screen then reloads).
 //
 // BuildContext rule used everywhere below: after every `await`, check
@@ -1397,6 +1592,11 @@ class _DetailsBody extends StatelessWidget {
 class ApptActions {
   static SupabaseClient get _sb => Supabase.instance.client;
   static const _defaultTz = 'Asia/Colombo';
+
+  /// The server's own message, without exception class names.
+  static String _errorText(Object e) => e is PostgrestException
+      ? e.message
+      : e.toString().replaceFirst('Exception: ', '');
 
   static void snack(BuildContext c, String m, Color color,
       {SnackBarAction? action}) {
@@ -1411,6 +1611,26 @@ class ApptActions {
       ),
     );
   }
+
+  /// The same confirm dialog, for the other widget files.
+  static Future<bool> confirm(
+    BuildContext context, {
+    required bool isDark,
+    required IconData icon,
+    required Color color,
+    required String title,
+    required String message,
+    required String confirmLabel,
+    String? note,
+  }) =>
+      _confirm(context,
+          isDark: isDark,
+          icon: icon,
+          color: color,
+          title: title,
+          message: message,
+          confirmLabel: confirmLabel,
+          note: note);
 
   static Future<bool> _guarded(
       BuildContext c, Future<bool> Function()? guard) async {
@@ -1544,6 +1764,9 @@ class ApptActions {
   }
 
   // ---------------- START ----------------
+  /// One button, the server decides what has to be asked:
+  ///  - another customer still running  -> "End it now?"
+  ///  - a break / leave in the way      -> what should happen to it?
   static Future<bool> start(
     BuildContext context,
     Appt apt, {
@@ -1552,6 +1775,7 @@ class ApptActions {
   }) async {
     if (!await _guarded(context, guard)) return false;
     if (!context.mounted) return false;
+    final timeNote = apptTimeNote(apt);
 
     final ok = await _confirm(
       context,
@@ -1562,7 +1786,8 @@ class ApptActions {
       message: 'Are you ready to start ${apt['customer_name']}\'s appointment?',
       rows: [
         (Icons.access_time,
-            'Time: ${apt['local_start_time'] ?? ''} - ${apt['local_end_time'] ?? ''}'),
+            'Booked: ${apt['local_start_time'] ?? ''} - ${apt['local_end_time'] ?? ''}'),
+        if (timeNote != null) (Icons.update, timeNote),
         (Icons.person, 'Customer: ${apt['customer_name']}'),
         if ((apt['barber_name'] as String?)?.isNotEmpty == true)
           (Icons.content_cut, 'Barber: ${apt['barber_name']}'),
@@ -1572,31 +1797,83 @@ class ApptActions {
     );
     if (!ok || !context.mounted) return false;
 
+    // answers about breaks / leave, collected one by one
+    final choices = <Map<String, String>>[];
+    var changed = false; // something else was saved on the way
     try {
-      final res = await _sb.rpc('adjust_on_appointment_start', params: {
-        'p_appointment_id': apt['id'],
-        'p_actual_start_time': DateTime.now().toUtc().toIso8601String(),
-        'p_country_timezone': (apt['timezone'] as String?) ?? _defaultTz,
-      });
-      if (res['success'] != true) {
+      for (var round = 0; round < 8; round++) {
+        final res = await _sb.rpc('adjust_on_appointment_start', params: {
+          'p_appointment_id': apt['id'],
+          'p_actual_start_time': null, // the server clock, not the phone's
+          'p_country_timezone': (apt['timezone'] as String?) ?? _defaultTz,
+          'p_block_choices': choices.isEmpty ? null : choices,
+        });
+
+        if (res['success'] == true) {
+          final d = (res['start_delay_minutes'] as num?)?.toInt() ?? 0;
+          // server action succeeded; screen may be gone -> still report change
+          if (!context.mounted) return true;
+          snack(
+            context,
+            d > 0
+                ? '⚠️ Started $d min late. Next appointments adjusted.'
+                : d < 0
+                    ? '✅ Started ${d.abs()} min early.'
+                    : '✅ Appointment started!',
+            d > 0 ? Colors.orange : Colors.green,
+          );
+          return true;
+        }
+        if (!context.mounted) return changed;
+
+        final busyId = (res['busy_appointment_id'] as num?)?.toInt();
+        if (busyId != null) {
+          final ended = await DayActions.endRunning(
+            context,
+            id: busyId,
+            number: '${res['busy_booking_number']}',
+            isDark: isDark,
+          );
+          if (!ended || !context.mounted) return changed;
+          changed = true;
+          continue;
+        }
+
+        if (res['needs_choice'] == true) {
+          final block = res['block'] as Map;
+          final key = '${block['key']}';
+          if (choices.any((c) => c['key'] == key)) break;
+          final pick = await DayActions.askStartChoice(
+            context,
+            block: block,
+            choices: res['choices'] as List,
+            isDark: isDark,
+          );
+          if (pick == null || !context.mounted) return changed;
+
+          // "break now": the break starts, the customer is not started
+          if (pick['action'] == 'now') {
+            final done = await DayActions.change(
+              context,
+              barberId: '${apt['barber_id']}',
+              salonId: (apt['salon_id'] as num).toInt(),
+              date: '${apt['appointment_date']}',
+              key: key,
+              action: 'start',
+              isDark: isDark,
+            );
+            return done || changed;
+          }
+          choices.add({'key': key, ...pick});
+          continue;
+        }
+
         throw Exception(res['message'] ?? 'Failed to start appointment');
       }
-      final d = (res['start_delay_minutes'] as num?)?.toInt() ?? 0;
-      // server action succeeded; screen may be gone -> still report change
-      if (!context.mounted) return true;
-      snack(
-        context,
-        d > 0
-            ? '⚠️ Started $d min late. Next appointments adjusted.'
-            : d < 0
-                ? '✅ Started ${d.abs()} min early.'
-                : '✅ Appointment started!',
-        d > 0 ? Colors.orange : Colors.green,
-      );
-      return true;
+      throw Exception('Could not start the appointment. Refresh and try again.');
     } catch (e) {
-      if (context.mounted) snack(context, 'Error: $e', Colors.red);
-      return false;
+      if (context.mounted) snack(context, _errorText(e), Colors.red);
+      return changed;
     }
   }
 
@@ -1608,18 +1885,6 @@ class ApptActions {
     Future<bool> Function()? guard,
   }) async {
     if (!await _guarded(context, guard)) return false;
-    if (!context.mounted) return false;
-
-    bool overflow = false;
-    try {
-      final r = await _sb
-          .from('overflow_notifications')
-          .select('id')
-          .eq('appointment_id', apt['id'])
-          .eq('status', 'PENDING')
-          .maybeSingle();
-      overflow = r != null;
-    } catch (_) {}
     if (!context.mounted) return false;
 
     final sym = (apt['symbol'] as String?) ?? '';
@@ -1639,11 +1904,9 @@ class ApptActions {
         (paid ? Icons.check_circle : Icons.schedule,
             paid ? 'Payment: PAID' : 'Payment: not paid yet'),
       ],
-      note: overflow
-          ? '⚠️ This appointment has an overflow warning. Completing will notify the customer.'
-          : paid
-              ? 'Payment already received. The appointment will move to COMPLETE.'
-              : 'The appointment will move to PENDING PAYMENT. Mark it as PAID after collecting payment.',
+      note: paid
+          ? 'Payment already received. The appointment will move to COMPLETE.'
+          : 'The appointment will move to PENDING PAYMENT. Mark it as PAID after collecting payment.',
       confirmLabel: 'END APPOINTMENT',
     );
     if (!ok || !context.mounted) return false;
@@ -1651,7 +1914,7 @@ class ApptActions {
     try {
       final res = await _sb.rpc('adjust_queue_on_appointment_end', params: {
         'p_appointment_id': apt['id'],
-        'p_actual_end_time': DateTime.now().toUtc().toIso8601String(),
+        'p_actual_end_time': null, // the server clock, not the phone's
         'p_customer_decision': null,
       });
       if (res['success'] != true) {
@@ -1659,7 +1922,7 @@ class ApptActions {
       }
       final late = (res['delay_minutes'] as num?)?.toInt() ?? 0;
       final newPrice = (res['new_price'] as num?)?.toDouble();
-      final needsConfirmation = res['needs_confirmation'] == true;
+      final afterClose = (res['after_close_count'] as num?)?.toInt() ?? 0;
 
       // server action succeeded; screen may be gone -> still report change
       if (!context.mounted) return true;
@@ -1671,37 +1934,16 @@ class ApptActions {
               : newPrice != null
                   ? '✅ Completed. Total: ${apptMoney(sym, newPrice)} — Pending payment'
                   : '✅ Completed — Pending payment';
-      snack(context, msg, late > 0 ? Colors.orange : Colors.green);
-
-      if (needsConfirmation) {
-        await showDialog(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            backgroundColor: _panel(isDark),
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-            title: Row(children: [
-              const Icon(Icons.warning_amber, color: Colors.orange),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text('Customer notified',
-                    style: TextStyle(color: _fg(isDark))),
-              ),
-            ]),
-            content: Text(
-              'The next appointment may finish after closing time. The customer was notified and can MOVE or CANCEL. If there is no response in 30 minutes it is auto-cancelled.',
-              style: TextStyle(color: isDark ? Colors.white70 : Colors.black87),
-            ),
-            actions: [
-              TextButton(
-                  onPressed: () => Navigator.pop(ctx), child: const Text('OK')),
-            ],
-          ),
-        );
-      }
+      snack(
+        context,
+        afterClose > 0
+            ? '$msg\n$afterClose booking(s) may now end after closing time.'
+            : msg,
+        late > 0 || afterClose > 0 ? Colors.orange : Colors.green,
+      );
       return true;
     } catch (e) {
-      if (context.mounted) snack(context, 'Error: $e', Colors.red);
+      if (context.mounted) snack(context, _errorText(e), Colors.red);
       return false;
     }
   }
@@ -1781,7 +2023,193 @@ class ApptActions {
       );
       return true;
     } catch (e) {
-      if (context.mounted) snack(context, 'Error: $e', Colors.red);
+      if (context.mounted) snack(context, _errorText(e), Colors.red);
+      return false;
+    }
+  }
+
+  // ---------------- NO-SHOW ----------------
+  static Future<bool> noShow(
+    BuildContext context,
+    Appt apt, {
+    required bool isDark,
+    Future<bool> Function()? guard,
+  }) async {
+    if (!await _guarded(context, guard)) return false;
+    if (!context.mounted) return false;
+
+    final ok = await _confirm(
+      context,
+      isDark: isDark,
+      icon: Icons.person_off,
+      color: Colors.deepOrange,
+      title: 'Mark as no-show?',
+      message: 'Did ${apt['customer_name']} not come?',
+      rows: [
+        (Icons.event, '${apt['display_date']}'),
+        (Icons.access_time,
+            'Booked: ${apt['local_start_time'] ?? ''} - ${apt['local_end_time'] ?? ''}'),
+      ],
+      note:
+          'The time becomes free for new bookings. Queue numbers do not change. A payment is not refunded automatically.',
+      confirmLabel: 'MARK NO-SHOW',
+    );
+    if (!ok || !context.mounted) return false;
+
+    try {
+      final res = await _sb.rpc('mark_appointment_no_show',
+          params: {'p_appointment_id': apt['id']});
+      if (res['success'] != true) {
+        throw Exception(res['message'] ?? 'Failed to mark as no-show');
+      }
+      if (context.mounted) snack(context, 'Marked as no-show', Colors.orange);
+      return true;
+    } catch (e) {
+      if (context.mounted) snack(context, _errorText(e), Colors.red);
+      return false;
+    }
+  }
+
+  // ---------------- MOVE (owner) ----------------
+  static Future<bool> move(
+    BuildContext context,
+    Appt apt, {
+    required bool isDark,
+  }) async {
+    final ok = await _confirm(
+      context,
+      isDark: isDark,
+      icon: Icons.event_repeat,
+      color: Colors.blue,
+      title: 'Move to another day?',
+      message:
+          'Move ${apt['customer_name']}\'s appointment to the next day that has free time?',
+      rows: [
+        (Icons.event, '${apt['display_date']}'),
+        (Icons.access_time,
+            'Booked: ${apt['local_start_time'] ?? ''} - ${apt['local_end_time'] ?? ''}'),
+        if ((apt['barber_name'] as String?)?.isNotEmpty == true)
+          (Icons.content_cut, 'Barber: ${apt['barber_name']}'),
+      ],
+      note:
+          'Same barber. The first day with free time in the next 30 days is chosen, so the time can change. The customer is notified.',
+      confirmLabel: 'MOVE',
+    );
+    if (!ok || !context.mounted) return false;
+
+    try {
+      final res = await _sb.rpc('move_appointment_to_next_day',
+          params: {'p_appointment_id': apt['id']});
+      if (res['success'] != true) {
+        throw Exception(res['message'] ?? 'Failed to move the appointment');
+      }
+      if (context.mounted) {
+        snack(context, '✅ Moved to ${res['new_date']}', Colors.green);
+      }
+      return true;
+    } catch (e) {
+      if (context.mounted) snack(context, _errorText(e), Colors.red);
+      return false;
+    }
+  }
+
+  // ---------------- REASSIGN (owner) ----------------
+  static Future<bool> reassign(
+    BuildContext context,
+    Appt apt, {
+    required bool isDark,
+  }) async {
+    try {
+      final res = await _sb.rpc('get_reassign_options',
+          params: {'p_appointment_id': apt['id']});
+      final options = List<Map<String, dynamic>>.from(res as List);
+      if (!context.mounted) return false;
+      if (options.isEmpty) {
+        snack(context, 'No other barber is available for this salon.',
+            Colors.orange.shade800);
+        return false;
+      }
+
+      final picked = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: _panel(isDark),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Text('Reassign to another barber',
+              style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: _fg(isDark))),
+          content: SizedBox(
+            width: 400,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${apt['customer_name']} • ${apt['display_date']} • '
+                    '${apt['local_start_time'] ?? ''} - ${apt['local_end_time'] ?? ''}\n'
+                    'The booked time stays the same. The customer is notified.',
+                    style: TextStyle(fontSize: 13, color: _muted(isDark)),
+                  ),
+                  const SizedBox(height: 8),
+                  for (final o in options)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      enabled: o['is_free'] == true,
+                      leading: Icon(Icons.content_cut,
+                          color: o['is_free'] == true
+                              ? AppTheme.primary
+                              : Colors.grey),
+                      title: Text(
+                        '${o['barber_name']}',
+                        style: TextStyle(
+                            color: o['is_free'] == true
+                                ? _fg(isDark)
+                                : Colors.grey),
+                      ),
+                      subtitle: Text(
+                        o['is_free'] == true
+                            ? 'Free at this time'
+                            : 'Not free at this time',
+                        style: TextStyle(
+                            fontSize: 12,
+                            color: o['is_free'] == true
+                                ? Colors.green
+                                : Colors.grey),
+                      ),
+                      onTap: () =>
+                          Navigator.pop(ctx, o['barber_id'] as String),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('CANCEL')),
+          ],
+        ),
+      );
+      if (picked == null || !context.mounted) return false;
+
+      final done = await _sb.rpc('reassign_appointment_to_barber', params: {
+        'p_appointment_id': apt['id'],
+        'p_new_barber_id': picked,
+      });
+      if (done['success'] != true) {
+        throw Exception(done['message'] ?? 'Failed to reassign');
+      }
+      if (context.mounted) {
+        snack(context, '✅ Reassigned to ${done['barber_name'] ?? 'the barber'}',
+            Colors.green);
+      }
+      return true;
+    } catch (e) {
+      if (context.mounted) snack(context, _errorText(e), Colors.red);
       return false;
     }
   }
@@ -1823,7 +2251,7 @@ class ApptActions {
       snack(context, message, Colors.orange);
       return true;
     } catch (e) {
-      if (context.mounted) snack(context, 'Error: $e', Colors.red);
+      if (context.mounted) snack(context, _errorText(e), Colors.red);
       return false;
     }
   }
@@ -1876,7 +2304,6 @@ class _CancelDialog extends StatefulWidget {
 
 class _CancelDialogState extends State<_CancelDialog> {
   static const _reasons = <(String, String)>[
-    ('Customer no show', '❌ Customer No Show'),
     ('Customer requested cancellation', '🙋 Customer Requested Cancellation'),
     ('Barber unavailable', '👤 Barber Unavailable'),
     ('Equipment issue', '🔧 Equipment Issue'),

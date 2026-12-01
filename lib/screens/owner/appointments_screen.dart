@@ -1,13 +1,20 @@
 // Owner Dashboard - Appointments Screen (mobile + web)
-// Owner can: START / END / PAY / BILL / SERVICES / CANCEL
+// Owner can: START / END / PAY / BILL / SERVICES / NO-SHOW / MOVE /
+//            REASSIGN / CANCEL
+//  - the list refreshes itself every minute
 //  - PAY on pending/confirmed  -> only marks paid (stays pending)
 //  - PAY on in_progress        -> paid + ended (goes to Complete)
 //  - once paid, PAY becomes BILL (download bill PDF)
-// All cards / buttons / dialogs come from widgets/appointment_ui.dart
+//  - with ONE barber and ONE date selected, Pending / All show that barber's
+//    day in real order: appointments, breaks, leave and the end of work
+//  - bookings of earlier days that were never closed are listed on top
+// Cards / buttons / dialogs: widgets/appointment_ui.dart and
+// widgets/day_timeline_ui.dart
 
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_application_1/widgets/appointment_ui.dart';
+import 'package:flutter_application_1/widgets/day_timeline_ui.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -27,7 +34,7 @@ class AppointmentsScreen extends StatefulWidget {
 }
 
 class _AppointmentsScreenState extends State<AppointmentsScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, ApptAutoRefresh<AppointmentsScreen> {
   static const String _kDefaultTz = 'Asia/Colombo';
 
   // max content width on web (header + cards are centered inside this)
@@ -39,12 +46,15 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
   late TabController _tabController;
 
   List<Appt> _all = [];
-  List<Appt> _filtered = [];
+  List<Appt> _filtered = []; // what the list shows (cards of the open tab)
+  List<DayTimeline> _days = []; // only with one barber + one date
+  List<Map> _unclosed = []; // earlier days, not closed
   ApptCounts _counts = ApptCounts.from(const []);
 
   bool _loading = true;
   bool _busy = false;
   String? _error;
+  int _loadSeq = 0; // only the newest load may change the screen
   String _salonName = '';
   String _currencyCode = '';
 
@@ -93,7 +103,7 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
     _tabController = TabController(length: 5, vsync: this);
     _tabController.addListener(() {
       if (mounted && !_tabController.indexIsChanging) {
-        setState(() => _filtered = filterAppts(_all, _tabController.index));
+        setState(() => _filtered = _visible(_all, _days));
       }
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -258,8 +268,15 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
     return 'Year $_selectedYear';
   }
 
-  Future<void> _loadAppointments() async {
+  @override
+  Future<void> autoRefresh() async {
+    if (_loading || _busy || !_tzLoaded || _error != null) return;
+    await _loadAppointments(silent: true);
+  }
+
+  Future<void> _loadAppointments({bool silent = false}) async {
     if (!mounted) return;
+    final seq = ++_loadSeq;
     try {
       final id = int.tryParse(widget.salonId ?? '');
       var q = supabase.from('appointments').select('''
@@ -296,19 +313,47 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
       final res = await q
           .order('appointment_date', ascending: false)
           .order('start_time', ascending: false);
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
 
       final list = [for (final a in res) _normalize(a)];
+      await applyApptServerFlags(list);
+
+      // break / leave / work-end cards: only for one barber on one date
+      final barber = _selectedBarber;
+      final days = <DayTimeline>[];
+      if (id != null && barber != null && _period == 'date') {
+        final day = await DayTimeline.load(
+            barberId: barber['id'] as String,
+            salonId: id,
+            salonName: _salonName,
+            date: _rangeStart);
+        if (day != null) {
+          day.markAppointments(list);
+          days.add(day);
+        }
+      }
+      final unclosed = await loadUnclosedAppointments(
+          salonId: id, barberId: barber?['id'] as String?);
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _all = list;
+        _days = days;
+        _unclosed = unclosed;
         _counts = ApptCounts.from(list);
-        _filtered = filterAppts(list, _tabController.index);
+        _filtered = _visible(list, days);
         _error = null;
       });
     } catch (e) {
       debugPrint('❌ load appointments: $e');
-      if (mounted) setState(() => _error = 'Error loading appointments: $e');
+      if (mounted && !silent && seq == _loadSeq) {
+        setState(() => _error = 'Error loading appointments: $e');
+      }
     }
+  }
+
+  List<Appt> _visible(List<Appt> list, List<DayTimeline> days) {
+    final tab = _tabController.index;
+    return buildDayEntries(filterAppts(list, tab), days, tab);
   }
 
   String _fmt(String? t, DateTime d, String tz) {
@@ -438,7 +483,10 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
       'local_start_time': ls,
       'local_end_time': le,
       'user_time': userTime,
-      'est_display': '',
+      'est_display':
+          _fmt(apptUtcClock(apt['estimated_start_time'] as String?), date, tz),
+      'est_end_display':
+          _fmt(apptUtcClock(apt['estimated_end_time'] as String?), date, tz),
       'duration': services.fold<int>(0, (a, s) => a + (s['duration'] as int)),
     };
   }
@@ -464,9 +512,52 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
         onPay: () => _run(() => ApptActions.pay(context, a, isDark: _isDark)),
         onBill: () => ApptActions.bill(context, a),
         onServices: () => _run(() => ApptActions.editServices(context, a)),
+        onNoShow: () =>
+            _run(() => ApptActions.noShow(context, a, isDark: _isDark)),
+        onMove: () => _run(() => ApptActions.move(context, a, isDark: _isDark)),
+        onReassign: () =>
+            _run(() => ApptActions.reassign(context, a, isDark: _isDark)),
         onCancel: () => _run(() =>
             ApptActions.cancel(context, a, isDark: _isDark, role: 'owner')),
       );
+
+  // ---------------- break / leave / end of work ----------------
+  Appt? _byId(int id) {
+    for (final a in _all) {
+      if (a['id'] == id) return a;
+    }
+    return null;
+  }
+
+  /// A break / leave card or the end-of-work card.
+  Widget _dayCard(Appt entry, bool dark) {
+    final day = entry['_day'] as DayTimeline;
+    final block = entry['_block'] as DayBlock?;
+    if (block == null) {
+      return DayWorkCard(
+        day: day,
+        isDark: dark,
+        busy: _busy,
+        showSalon: false,
+        onExtend: () => _run(
+            () => DayActions.extend(context, day, isDark: _isDark)),
+      );
+    }
+    return DayBlockCard(
+      day: day,
+      block: block,
+      isDark: dark,
+      busy: _busy,
+      showSalon: false,
+      bookingNumber: (id) => _byId(id)?['booking_number']?.toString(),
+      onAction: (action) => _run(() =>
+          DayActions.block(context, day, block, action, isDark: _isDark)),
+      onNoShow: (id) {
+        final a = _byId(id);
+        if (a != null) _handlers(a).onNoShow();
+      },
+    );
+  }
 
   // ============================================================
   // BARBER SEARCH
@@ -757,6 +848,15 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
                   const SizedBox(height: 10),
                   _periodBar(dark),
                   const SizedBox(height: 10),
+                  if (_unclosed.isNotEmpty) ...[
+                    UnclosedBanner(
+                      count: _unclosed.length,
+                      isDark: dark,
+                      onTap: () => _run(() => showUnclosedSheet(context,
+                          items: _unclosed, isDark: _isDark)),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
                   ApptStatsRow(
                     counts: _counts,
                     isDark: dark,
@@ -784,21 +884,23 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
                 constraints: const BoxConstraints(maxWidth: _kMaxContentWidth),
                 child: Padding(
                   padding: EdgeInsets.symmetric(horizontal: listSide),
-                  child: ApptCard(
-                    apt: a,
-                    isDark: dark,
-                    busy: _busy,
-                    showBarber: true,
-                    h: _handlers(a),
-                    onTap: () => showApptDetails(
-                      context,
-                      apt: a,
-                      isDark: dark,
-                      busy: _busy,
-                      showBarber: true,
-                      h: _handlers(a),
-                    ),
-                  ),
+                  child: isDayEntry(a)
+                      ? _dayCard(a, dark)
+                      : ApptCard(
+                        apt: a,
+                        isDark: dark,
+                        busy: _busy,
+                        showBarber: true,
+                        h: _handlers(a),
+                        onTap: () => showApptDetails(
+                          context,
+                          apt: a,
+                          isDark: dark,
+                          busy: _busy,
+                          showBarber: true,
+                          h: _handlers(a),
+                        ),
+                      ),
                 ),
               ),
             ),
