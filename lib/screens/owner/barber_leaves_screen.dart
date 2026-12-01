@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:intl/intl.dart';
 import '../../services/notification_service.dart';
@@ -10,10 +11,58 @@ import '../../widgets/customer_choice_dialog.dart';
 import '../../extensions/context_extensions.dart';
 import '../../theme/app_theme.dart';
 
+// =====================================================================
+// BARBER LEAVES
+//
+// TIME MODEL
+//  - A leave DATE (barber_leaves.leave_date) is a plain SALON-local date.
+//    There is NO timezone conversion of dates (the old "UTC date -> local
+//    date" conversion moved the date by +1 day in timezones east of UTC).
+//  - Half-day / short-leave TIMES are recurring UTC TIME values (reference
+//    date 2024-01-01) of the salon's own wall-clock time.
+//  - Appointment times belong to a real date, so they are converted with
+//    that date (DST-correct), never with the recurring reference date.
+//  - "Today" and the date pickers use the SALON's today, not the phone's.
+//  - The salon timezone must be really loaded: with a guessed timezone the
+//    leave times would be shown and SAVED wrong (error + Retry instead).
+//
+// BOOKINGS OF A LEAVE (all decided by the database)
+//  - get_leave_affected_appointments(leave_id) lists the pending / confirmed
+//    bookings that overlap the leave (half-day / short leave: only the
+//    overlapping ones).
+//  - is_barber_free_for(...)            another barber is free for a booking
+//  - reassign_appointment_to_barber(..) moves a booking to that barber
+//  - move_appointment_to_next_day(..)   same barber, first free day / time
+//  - cancelling is an update of the booking; queue numbers are renumbered.
+//  Approving a leave first asks what to do with the affected bookings.
+//  "Handle later" keeps the leave approved; the "Affected bookings" button
+//  of an approved leave opens the same decision again.
+// =====================================================================
+
 // ✅ Safe initial letter for an avatar placeholder
 String _safeInitial(String? name) {
   final s = (name ?? '').trim();
   return s.isEmpty ? '?' : s[0].toUpperCase();
+}
+
+/// date-only value
+DateTime _dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
+
+/// 'yyyy-MM-dd' of a date (plain salon-local date, no timezone maths)
+String _dateKey(DateTime d) {
+  return '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+}
+
+/// a database date ('2026-03-03') as a plain date (NO timezone conversion)
+DateTime _dateFromDb(String s) {
+  final d = DateTime.parse(s);
+  return DateTime(d.year, d.month, d.day);
+}
+
+/// Minutes since midnight. An END time at 12:00 AM means 24:00 (midnight).
+int _minOfDay(TimeOfDay t, {bool isEnd = false}) {
+  final m = t.hour * 60 + t.minute;
+  return (isEnd && m == 0) ? 1440 : m;
 }
 
 // ✅ Lets a built-in dialog (e.g. the date picker) scroll instead of
@@ -38,6 +87,36 @@ class _ShortViewportGuard extends StatelessWidget {
   }
 }
 
+/// One affected booking in the decision dialog
+class _AffectedRow {
+  final String time;
+  final String title;
+  final bool isVip;
+  final bool canReassign;
+
+  const _AffectedRow({
+    required this.time,
+    required this.title,
+    required this.isVip,
+    required this.canReassign,
+  });
+}
+
+/// Everything the decision needs about the bookings of one leave
+class _LeaveImpact {
+  final List<Map<String, dynamic>> affected;
+  final List<Map<String, dynamic>> candidates; // other barbers
+  final Map<int, Map<String, dynamic>> plan; // booking id -> free barber
+  final Map<String, String> names; // customer id -> name
+
+  const _LeaveImpact({
+    required this.affected,
+    required this.candidates,
+    required this.plan,
+    required this.names,
+  });
+}
+
 class BarberLeavesScreen extends StatefulWidget {
   final String? salonId;
 
@@ -55,6 +134,8 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
   final NotificationService _notificationService = NotificationService();
 
   bool _isLoading = true;
+  // set when the salon settings / leaves could not be loaded
+  String? _loadError;
   List<Map<String, dynamic>> _barbers = [];
   List<Map<String, dynamic>> _leaves = [];
   Map<String, Map<String, dynamic>> _barberProfiles = {};
@@ -64,14 +145,18 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
   // ============================================
   String _salonTimezone = _kDefaultSalonTimezone;
   String _userTimezone = '';
+  // true only after the salon row was really read (never guess the timezone)
+  bool _salonLoaded = false;
 
   // Salon working hours (stored in UTC)
   String? _salonOpenTimeUtc;
   String? _salonCloseTimeUtc;
   List<Map<String, dynamic>> _holidays = [];
+  // 'yyyy-MM-dd' -> holiday name (plain salon-local dates)
+  Map<String, String> _holidayByDate = {};
 
-  // Filters
-  DateTime? _selectedLocalDate;
+  // Filters (plain salon-local date)
+  DateTime? _selectedDate;
   String? _selectedBarberId;
   String _selectedStatus = 'all';
   String _selectedType = 'all';
@@ -79,6 +164,9 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
   // ✅ Responsive variables (default values — safer than late)
   bool _isWeb = false;
   bool _isDark = false;
+
+  // blocking loader (processing bookings)
+  bool _loaderOpen = false;
 
   // ✅ Scroll Controller for web
   final ScrollController _scrollController = ScrollController();
@@ -94,7 +182,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final screenWidth = MediaQuery.of(context).size.width;
+    final screenWidth = MediaQuery.sizeOf(context).width;
     _isWeb = screenWidth > 800;
     _isDark = context.isDarkMode;
   }
@@ -111,11 +199,17 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
   Future<void> _initializeAndLoad() async {
     await TimezoneService.initialize();
 
-    _userTimezone = TimezoneService.getCurrentTimezone();
+    // the user's timezone (display reference only): saved setting first
+    final prefs = await SharedPreferences.getInstance();
+    _userTimezone =
+        prefs.getString(TimezoneService.kUserTimezone) ??
+        prefs.getString(TimezoneService.kCachedTimezone) ??
+        TimezoneService.getCurrentTimezone();
 
     if (_userTimezone.isEmpty) {
       _userTimezone = _kDefaultSalonTimezone;
     }
+    await TimezoneService.setTimezone(_userTimezone);
 
     debugPrint('✅ User timezone: $_userTimezone');
 
@@ -126,24 +220,34 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
   // ✅ TIMEZONE HELPERS
   // ============================================
 
+  String get _effectiveSalonTimezone =>
+      _salonTimezone.isNotEmpty ? _salonTimezone : _kDefaultSalonTimezone;
+
   bool get _isSameTimezone {
     return _salonTimezone.isEmpty || _userTimezone.isEmpty
         ? true
         : _salonTimezone == _userTimezone;
   }
 
-  /// Format UTC time to SALON local time
+  /// The salon's today (plain date)
+  DateTime get _salonToday {
+    try {
+      final n = TimezoneService.getNowInTimezone(_effectiveSalonTimezone);
+      return DateTime(n.year, n.month, n.day);
+    } catch (_) {
+      final n = DateTime.now();
+      return DateTime(n.year, n.month, n.day);
+    }
+  }
+
+  /// A RECURRING UTC time (leave start / end) -> SALON local time
   String _formatUtcToSalonTime(String? utcTimeStr) {
     if (utcTimeStr == null || utcTimeStr.isEmpty) return '';
-
-    final tz = _salonTimezone.isNotEmpty
-        ? _salonTimezone
-        : _kDefaultSalonTimezone;
 
     try {
       return TimezoneService.utcToLocalTimeRecurringWithTimezone(
         utcTimeStr,
-        tz,
+        _effectiveSalonTimezone,
       );
     } catch (e) {
       debugPrint('❌ Error formatting UTC to salon time: $e');
@@ -151,7 +255,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
     }
   }
 
-  /// Format UTC time → User timezone (reference only)
+  /// A RECURRING UTC time -> USER timezone (reference only)
   String _formatUtcToUserTime(String? utcTimeStr) {
     if (utcTimeStr == null || utcTimeStr.isEmpty) return '';
     if (_isSameTimezone) return '';
@@ -168,52 +272,31 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
     }
   }
 
-  // ============================================
-  // DATE CONVERSION HELPERS
-  // ============================================
-
-  String _localDateToUtcDateString(DateTime localDate) {
+  /// An APPOINTMENT time (UTC TIME of a real date) -> salon time of THAT
+  /// date (DST-correct; the recurring reference date would be wrong).
+  String _formatApptTime(String? utcTime, String? dateStr) {
+    if (utcTime == null ||
+        utcTime.isEmpty ||
+        dateStr == null ||
+        dateStr.isEmpty) {
+      return '';
+    }
     try {
-      final utcDateTime = DateTime.utc(
-        localDate.year,
-        localDate.month,
-        localDate.day,
+      final dt = TimezoneService.utcToLocalDateTimeForDateWithTimezone(
+        utcTime,
+        _dateFromDb(dateStr),
+        _effectiveSalonTimezone,
       );
-      return _formatDateForDb(utcDateTime);
+      return DateFormat('h:mm a').format(dt);
     } catch (e) {
-      debugPrint('❌ Error converting local date to UTC: $e');
-      return '${localDate.year}-${localDate.month.toString().padLeft(2, '0')}-${localDate.day.toString().padLeft(2, '0')}';
+      debugPrint('❌ Error formatting appointment time: $e');
+      return '--:--';
     }
   }
 
-  DateTime _utcDateStringToLocalDate(String utcDateStr) {
-    try {
-      final utcDateTime = DateTime.parse(utcDateStr);
-      final tz = _salonTimezone.isNotEmpty
-          ? _salonTimezone
-          : _kDefaultSalonTimezone;
-
-      final localDateTime =
-          TimezoneService.utcToLocalDateTimeForDateWithTimezone(
-        '12:00:00',
-        utcDateTime,
-        tz,
-      );
-      return DateTime(
-        localDateTime.year,
-        localDateTime.month,
-        localDateTime.day,
-      );
-    } catch (e) {
-      debugPrint('❌ Error converting UTC date to local: $e');
-      final now = DateTime.now();
-      return DateTime(now.year, now.month, now.day);
-    }
-  }
-
-  String _formatDateForDb(DateTime date) {
-    return '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
-  }
+  // ============================================
+  // DATE HELPERS (plain salon-local dates)
+  // ============================================
 
   String _formatDateForDisplay(DateTime date) {
     final months = [
@@ -227,47 +310,99 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
     return DateFormat('EEEE, MMM d, yyyy').format(date);
   }
 
-  String _formatDateForDisplayFromUtc(String? utcDateStr) {
-    if (utcDateStr == null) return 'Unknown';
+  /// a leave_date / holiday_date from the database -> display text
+  String _formatLeaveDate(String? dbDate) {
+    if (dbDate == null) return 'Unknown';
     try {
-      final localDate = _utcDateStringToLocalDate(utcDateStr);
-      return _formatDateForDisplay(localDate);
+      return _formatDateForDisplay(_dateFromDb(dbDate));
     } catch (e) {
-      debugPrint('Error formatting date from UTC: $e');
-      return utcDateStr;
+      debugPrint('Error formatting date: $e');
+      return dbDate;
     }
   }
 
-  bool _isHoliday(String utcDateStr) {
-    final localDate = _utcDateStringToLocalDate(utcDateStr);
-    final localDateStr = _formatDateForDb(localDate);
-
-    return _holidays.any((h) {
-      final holidayLocalDate = _utcDateStringToLocalDate(h['holiday_date']);
-      final holidayLocalStr = _formatDateForDb(holidayLocalDate);
-      return holidayLocalStr == localDateStr;
-    });
+  bool _isHoliday(String dbDate) {
+    try {
+      return _holidayByDate.containsKey(_dateKey(_dateFromDb(dbDate)));
+    } catch (_) {
+      return false;
+    }
   }
 
-  String? _getHolidayName(String utcDateStr) {
-    final localDate = _utcDateStringToLocalDate(utcDateStr);
-    final localDateStr = _formatDateForDb(localDate);
+  String? _getHolidayName(String dbDate) {
+    try {
+      return _holidayByDate[_dateKey(_dateFromDb(dbDate))];
+    } catch (_) {
+      return null;
+    }
+  }
 
-    final holiday = _holidays.firstWhere((h) {
-      final holidayLocalDate = _utcDateStringToLocalDate(h['holiday_date']);
-      final holidayLocalStr = _formatDateForDb(holidayLocalDate);
-      return holidayLocalStr == localDateStr;
-    }, orElse: () => {});
-    return holiday['name'];
+  /// is this leave today or later (salon time)?
+  bool _isUpcoming(Map<String, dynamic> leave) {
+    try {
+      return !_dateFromDb(leave['leave_date'].toString())
+          .isBefore(_salonToday);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// "Mar 3, 2026 · 9:00 AM - 1:00 PM" (salon time) / "· All day"
+  String _leaveWhenText(Map<String, dynamic> leave) {
+    final date = _formatLeaveDate(leave['leave_date']?.toString());
+    final type = leave['leave_type']?.toString() ?? 'full_day';
+    if (type == 'half_day' || type == 'short_leave') {
+      final s = _formatUtcToSalonTime(leave['start_time']?.toString());
+      final e = _formatUtcToSalonTime(leave['end_time']?.toString());
+      if (s.isNotEmpty && e.isNotEmpty) return '$date · $s - $e';
+    }
+    return '$date · All day';
   }
 
   // ============================================
   // DATA LOADING
   // ============================================
 
+  /// Reads the salon's timezone + hours. Returns true when the settings are
+  /// known (loaded now, or loaded earlier and this refresh failed).
+  Future<bool> _loadSalonSettings(int salonIdInt) async {
+    try {
+      final salonResponse = await supabase
+          .from('salons')
+          .select('open_time, close_time, timezone')
+          .eq('id', salonIdInt)
+          .maybeSingle();
+
+      if (salonResponse == null) return _salonLoaded;
+
+      _salonOpenTimeUtc = salonResponse['open_time'] as String?;
+      _salonCloseTimeUtc = salonResponse['close_time'] as String?;
+
+      final timezone = salonResponse['timezone'] as String?;
+      if (timezone != null && timezone.isNotEmpty) {
+        _salonTimezone = timezone;
+      } else if (!_salonLoaded) {
+        // the row exists but has no timezone: the database default applies
+        _salonTimezone = _kDefaultSalonTimezone;
+        debugPrint('⚠️ Salon TZ empty → default: $_kDefaultSalonTimezone');
+      }
+
+      _salonLoaded = true;
+      debugPrint('✅ Salon timezone loaded: $_salonTimezone');
+      return true;
+    } catch (e) {
+      debugPrint('❌ Error loading salon settings: $e');
+      // keep earlier good settings on a failed refresh
+      return _salonLoaded;
+    }
+  }
+
   Future<void> _loadData() async {
     if (!mounted) return;
-    setState(() => _isLoading = true);
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+    });
 
     try {
       if (widget.salonId == null) {
@@ -287,29 +422,16 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
         return;
       }
 
-      // ✅ Salon default BEFORE query (NOT user timezone)
-      _salonTimezone = _kDefaultSalonTimezone;
-
-      final salonResponse = await supabase
-          .from('salons')
-          .select('open_time, close_time, timezone')
-          .eq('id', salonIdInt)
-          .maybeSingle();
-
-      if (salonResponse != null) {
-        _salonOpenTimeUtc = salonResponse['open_time'] as String?;
-        _salonCloseTimeUtc = salonResponse['close_time'] as String?;
-
-        final timezone = salonResponse['timezone'] as String?;
-        if (timezone != null && timezone.isNotEmpty) {
-          _salonTimezone = timezone;
-        } else {
-          debugPrint(
-            '⚠️ Salon TZ empty → default: $_kDefaultSalonTimezone',
-          );
-        }
-
-        debugPrint('✅ Salon timezone loaded: $_salonTimezone');
+      final settingsOk = await _loadSalonSettings(salonIdInt);
+      if (!settingsOk) {
+        if (!mounted) return;
+        setState(() {
+          _barbers = [];
+          _leaves = [];
+          _loadError =
+              'Could not load the salon settings (timezone and opening hours).\n\nPlease check your connection and try again.';
+        });
+        return;
       }
 
       final holidaysResponse = await supabase
@@ -319,6 +441,15 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
           .order('holiday_date', ascending: false);
 
       _holidays = List<Map<String, dynamic>>.from(holidaysResponse);
+      final byDate = <String, String>{};
+      for (final h in _holidays) {
+        final d = h['holiday_date']?.toString();
+        if (d == null || d.isEmpty) continue;
+        try {
+          byDate[_dateKey(_dateFromDb(d))] = (h['name'] ?? 'Holiday').toString();
+        } catch (_) {}
+      }
+      _holidayByDate = byDate;
 
       final salonBarbersResponse = await supabase
           .from('salon_barbers')
@@ -405,9 +536,9 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
         query = query.eq('barber_id', _selectedBarberId!);
       }
 
-      if (_selectedLocalDate != null) {
-        final utcDateStr = _localDateToUtcDateString(_selectedLocalDate!);
-        query = query.eq('leave_date', utcDateStr);
+      if (_selectedDate != null) {
+        // leave_date is a plain salon-local date: compared as it is
+        query = query.eq('leave_date', _dateKey(_selectedDate!));
       }
 
       if (_selectedStatus != 'all') {
@@ -459,7 +590,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
   Future<void> _clearFilters() async {
     setState(() {
       _selectedBarberId = null;
-      _selectedLocalDate = null;
+      _selectedDate = null;
       _selectedStatus = 'all';
       _selectedType = 'all';
     });
@@ -512,746 +643,618 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
   }
 
   // ============================================
-  // CUSTOMER CHOICE HANDLING
+  // SMALL UI HELPERS
   // ============================================
 
-  Future<void> _handleAffectedAppointment(
-    Map<String, dynamic> appointment,
-    String utcDateStr,
-    String barberId,
-  ) async {
+  void _showSnack(String message, {Color? color, int seconds = 3}) {
     if (!mounted) return;
-
-    try {
-      final customerId = appointment['customer_id'];
-      final startTimeUtc = appointment['start_time'];
-
-      final localDate = _utcDateStringToLocalDate(utcDateStr);
-      final timeFormatted = _formatUtcToSalonTime(startTimeUtc);
-      final dateFormatted = _formatDateForDisplay(localDate);
-
-      final customer = await supabase
-          .from('profiles')
-          .select('full_name, email, fcm_token')
-          .eq('id', customerId)
-          .maybeSingle();
-
-      if (customer == null) return;
-
-      final priority = _getAppointmentPriority(appointment);
-
-      final availableBarber = await _findAvailableBarber(
-        salonId: widget.salonId!,
-        appointmentDate: utcDateStr,
-        startTime: appointment['start_time'],
-        endTime: appointment['end_time'],
-        excludeBarberId: barberId,
-        appointmentPriority: priority,
-      );
-
-      final serviceName = await _getServiceNameForAppointment(
-        appointment['id'] as int,
-      );
-
-      if (!mounted) return;
-      final choice = await showDialog<String>(
-        context: context,
-        barrierDismissible: false,
-        builder: (dialogContext) => CustomerChoiceDialog(
-          customerName: customer['full_name'] ?? 'Customer',
-          appointmentDate: dateFormatted,
-          appointmentTime: timeFormatted,
-          serviceName: serviceName,
-          availableBarber: availableBarber,
-          onAcceptNewBarber: () => Navigator.pop(dialogContext, 'accept'),
-          onMoveToNextDay: () => Navigator.pop(dialogContext, 'next_day'),
-          onCancel: () => Navigator.pop(dialogContext, 'cancel'),
-        ),
-      );
-
-      if (!mounted) return;
-
-      switch (choice) {
-        case 'accept':
-          if (availableBarber != null) {
-            await _reassignToBarber(appointment, availableBarber, barberId);
-            await _notificationService.sendAppointmentReassigned(
-              customerId: customerId,
-              newBarberName: availableBarber['name'],
-              appointmentDate: dateFormatted,
-              appointmentTime: timeFormatted,
-              appointmentId: appointment['id'],
-              bookingNumber: appointment['booking_number'] ?? '',
-            );
-          }
-          break;
-
-        case 'next_day':
-          final newDate = await _moveToNextDay(appointment);
-          final newLocalDate = _utcDateStringToLocalDate(newDate);
-          await _notificationService.sendAppointmentMoved(
-            customerId: customerId,
-            newDate: _formatDateForDisplay(newLocalDate),
-            queueNumber: 1,
-            appointmentId: appointment['id'],
-            bookingNumber: appointment['booking_number'] ?? '',
-            oldDate: dateFormatted,
-          );
-          break;
-
-        case 'cancel':
-          await _cancelAppointment(
-            appointment['id'],
-            'Customer cancelled due to barber leave',
-          );
-          await _notificationService.sendAppointmentCancelled(
-            customerId: customerId,
-            reason: 'Customer cancelled due to barber leave',
-            appointmentId: appointment['id'],
-            bookingNumber: appointment['booking_number'] ?? '',
-            cancelledBy: 'System',
-          );
-          break;
-      }
-    } catch (e) {
-      debugPrint('❌ Error handling affected appointment: $e');
-    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: color ?? (_isDark ? Colors.green[800] : Colors.green),
+        duration: Duration(seconds: seconds),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
   }
 
-  /// ✅ Batch choice handler for ALL affected appointments
-  Future<void> _handleAffectedAppointmentsBatch(
-    List<Map<String, dynamic>> appointments,
-    String utcDateStr,
-    String barberId,
-  ) async {
-    if (!mounted || appointments.isEmpty) return;
-
-    try {
-      Map<String, dynamic>? commonAvailableBarber;
-      if (appointments.length == 1) {
-        await _handleAffectedAppointment(
-          appointments.first,
-          utcDateStr,
-          barberId,
-        );
-        return;
-      }
-
-      final firstAppt = appointments.first;
-      commonAvailableBarber = await _findAvailableBarber(
-        salonId: widget.salonId!,
-        appointmentDate: utcDateStr,
-        startTime: firstAppt['start_time'],
-        endTime: firstAppt['end_time'],
-        excludeBarberId: barberId,
-        appointmentPriority: _getAppointmentPriority(firstAppt),
-      );
-
-      if (!mounted) return;
-
-      final choice = await showDialog<String>(
-        context: context,
-        barrierDismissible: false,
-        builder: (dialogContext) => AlertDialog(
-          backgroundColor: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: Text(
-            '${appointments.length} Appointments Affected',
-            style: TextStyle(
-              fontWeight: FontWeight.bold,
-              color: _isDark ? Colors.white : Colors.black87,
-            ),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'How would you like to handle all affected appointments?',
-                style: TextStyle(
-                  color: _isDark ? Colors.white70 : Colors.black87,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.orange.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.info_outline,
-                        size: 16, color: Colors.orange),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'This decision will be applied to all ${appointments.length} appointments.',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: Colors.orange,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            if (commonAvailableBarber != null)
-              TextButton.icon(
-                onPressed: () => Navigator.pop(dialogContext, 'accept_all'),
-                icon: const Icon(Icons.swap_horiz, size: 16),
-                label: Text(
-                  'Reassign to ${commonAvailableBarber['name']}',
-                  style: const TextStyle(fontSize: 12),
-                ),
-              ),
-            TextButton.icon(
-              onPressed: () => Navigator.pop(dialogContext, 'next_day_all'),
-              icon: const Icon(Icons.event_available, size: 16),
-              label: const Text(
-                'Move all to next day',
-                style: TextStyle(fontSize: 12),
-              ),
-            ),
-            TextButton.icon(
-              onPressed: () => Navigator.pop(dialogContext, 'cancel_all'),
-              icon: const Icon(Icons.cancel_outlined, size: 16),
-              label: const Text(
-                'Cancel all',
-                style: TextStyle(fontSize: 12),
-              ),
-            ),
-          ],
-        ),
-      );
-
-      if (!mounted || choice == null) return;
-
-      int processedCount = 0;
-      int failedCount = 0;
-
-      for (var appointment in appointments) {
-        try {
-          switch (choice) {
-            case 'accept_all':
-              if (commonAvailableBarber != null) {
-                await _reassignToBarber(
-                  appointment,
-                  commonAvailableBarber,
-                  barberId,
-                );
-                if (appointment['customer_id'] != null) {
-                  final localDate = _utcDateStringToLocalDate(utcDateStr);
-                  await _notificationService.sendAppointmentReassigned(
-                    customerId: appointment['customer_id'],
-                    newBarberName: commonAvailableBarber['name'],
-                    appointmentDate: _formatDateForDisplay(localDate),
-                    appointmentTime:
-                        _formatUtcToSalonTime(appointment['start_time']),
-                    appointmentId: appointment['id'],
-                    bookingNumber: appointment['booking_number'] ?? '',
-                  );
-                }
-              }
-              break;
-
-            case 'next_day_all':
-              final newDate = await _moveToNextDay(appointment);
-              final newLocalDate = _utcDateStringToLocalDate(newDate);
-              if (appointment['customer_id'] != null) {
-                await _notificationService.sendAppointmentMoved(
-                  customerId: appointment['customer_id'],
-                  newDate: _formatDateForDisplay(newLocalDate),
-                  queueNumber: 1,
-                  appointmentId: appointment['id'],
-                  bookingNumber: appointment['booking_number'] ?? '',
-                  oldDate: _formatDateForDisplay(
-                    _utcDateStringToLocalDate(utcDateStr),
-                  ),
-                );
-              }
-              break;
-
-            case 'cancel_all':
-              await _cancelAppointment(
-                appointment['id'],
-                'Cancelled due to barber leave (batch)',
-              );
-              if (appointment['customer_id'] != null) {
-                await _notificationService.sendAppointmentCancelled(
-                  customerId: appointment['customer_id'],
-                  reason: 'Cancelled due to barber leave',
-                  appointmentId: appointment['id'],
-                  bookingNumber: appointment['booking_number'] ?? '',
-                  cancelledBy: 'System',
-                );
-              }
-              break;
-          }
-          processedCount++;
-        } catch (e) {
-          debugPrint(
-              '❌ Error processing appointment ${appointment['id']}: $e');
-          failedCount++;
-        }
-      }
-
-      if (!mounted) return;
-      final message = failedCount > 0
-          ? '$processedCount processed, $failedCount failed'
-          : '$processedCount appointments processed';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(message),
-          backgroundColor: failedCount > 0
-              ? (_isDark ? Colors.orange[800] : Colors.orange)
-              : (_isDark ? Colors.green[800] : Colors.green),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-    } catch (e) {
-      debugPrint('❌ Error in batch handling: $e');
-    }
+  void _showErrorSnack(String message) {
+    _showSnack(message, color: _isDark ? Colors.red[800] : Colors.red, seconds: 4);
   }
 
-  int _getAppointmentPriority(Map<String, dynamic> appointment) {
-    try {
-      final vipPriority = appointment['vip_priority'];
-      if (vipPriority is int) return vipPriority;
-      return 4;
-    } catch (e) {
-      debugPrint('❌ Error getting appointment priority: $e');
-      return 4;
-    }
-  }
-
-  Future<Map<String, dynamic>?> _findAvailableBarber({
-    required String salonId,
-    required String appointmentDate,
-    required String startTime,
-    required String endTime,
-    required String excludeBarberId,
-    required int appointmentPriority,
-  }) async {
-    try {
-      final salonIdInt = int.tryParse(salonId);
-      if (salonIdInt == null) return null;
-
-      final salonBarbers = await supabase
-          .from('salon_barbers')
-          .select('''
-            barber_id,
-            profiles:barber_id (
-                user_roles!inner (
-                    status
-                )
-            )
-        ''')
-          .eq('salon_id', salonIdInt)
-          .eq('status', 'active')
-          // ✅ desk-only (cashier/admin) staff never take appointments
-          .eq('takes_appointments', true)
-          .eq('profiles.user_roles.role_id', 2)
-          .eq('profiles.user_roles.status', 'active');
-
-      final List<String> barberIds = [];
-      for (var entry in salonBarbers) {
-        final dynamic profileData = entry['profiles'];
-        if (profileData != null) {
-          final Map<String, dynamic> profile =
-              Map<String, dynamic>.from(profileData);
-          final userRoles = profile['user_roles'] as List? ?? [];
-          bool isActive = false;
-          for (var role in userRoles) {
-            if (role['status'] == 'active') {
-              isActive = true;
-              break;
-            }
-          }
-          if (isActive) {
-            final barberId = entry['barber_id']?.toString();
-            if (barberId != null && barberId.isNotEmpty) {
-              barberIds.add(barberId);
-            }
-          }
-        }
-      }
-
-      final availableBarberIds =
-          barberIds.where((id) => id != excludeBarberId).toList();
-
-      if (availableBarberIds.isEmpty) return null;
-
-      for (String barberId in availableBarberIds) {
-        if (await _isBarberAvailable(
-          barberId,
-          appointmentDate,
-          startTime,
-          endTime,
-        )) {
-          final profile = await supabase
-              .from('profiles')
-              .select('full_name')
-              .eq('id', barberId)
-              .maybeSingle();
-
-          return {
-            'barber_id': barberId,
-            'name': profile?['full_name']?.toString() ?? 'Another barber',
-          };
-        }
-      }
-
-      return null;
-    } catch (e) {
-      debugPrint('❌ Error finding available barber: $e');
-      return null;
-    }
-  }
-
-  /// ✅ FIXED: check all active appointment statuses
-  Future<bool> _isBarberAvailable(
-    String barberId,
-    String appointmentDate,
-    String startTime,
-    String endTime,
-  ) async {
-    try {
-      final roleCheck = await supabase
-          .from('user_roles')
-          .select('status')
-          .eq('user_id', barberId)
-          .eq('role_id', 2)
-          .maybeSingle();
-
-      if (roleCheck == null || roleCheck['status'] != 'active') {
-        return false;
-      }
-
-      final localDate = _utcDateStringToLocalDate(appointmentDate);
-      final dayOfWeek = localDate.weekday;
-
-      final schedule = await supabase
-          .from('barber_schedules')
-          .select()
-          .eq('barber_id', barberId)
-          .eq('day_of_week', dayOfWeek)
-          .maybeSingle();
-
-      if (schedule == null) return false;
-      if (schedule['is_working'] != true) return false;
-
-      final leave = await supabase
-          .from('barber_leaves')
-          .select()
-          .eq('barber_id', barberId)
-          .eq('leave_date', appointmentDate)
-          .eq('status', 'approved')
-          .maybeSingle();
-
-      if (leave != null) return false;
-
-      // ✅ FIX: include pending / in_progress / waiting_list (was only 'confirmed')
-      final appointments = await supabase
-          .from('appointments')
-          .select('start_time, end_time')
-          .eq('barber_id', barberId)
-          .eq('appointment_date', appointmentDate)
-          .inFilter('status', ['pending', 'confirmed', 'in_progress']);
-
-      for (final appt in appointments) {
-        final existingStart = appt['start_time'] as String?;
-        final existingEnd = appt['end_time'] as String?;
-        if (existingStart == null || existingEnd == null) continue;
-
-        final noOverlap = endTime.compareTo(existingStart) <= 0 ||
-            startTime.compareTo(existingEnd) >= 0;
-
-        if (!noOverlap) {
-          return false;
-        }
-      }
-
-      return true;
-    } catch (e) {
-      debugPrint('❌ Error checking barber availability: $e');
-      return false;
-    }
-  }
-
-  Future<void> _reassignToBarber(
-    Map<String, dynamic> appointment,
-    Map<String, dynamic> newBarber,
-    String oldBarberId,
-  ) async {
-    try {
-      await supabase
-          .from('appointments')
-          .update({
-            'barber_id': newBarber['barber_id'],
-            'reassigned_from': oldBarberId,
-            'status': 'confirmed',
-            'notes': 'Reassigned due to barber leave',
-          })
-          .eq('id', appointment['id']);
-
-      // ✅ NEW: server RPC for queue + time shift (after reassignment)
-      await _adjustQueueNumbers(
-        barberId: newBarber['barber_id'],
-        date: appointment['appointment_date'],
-        newAppointment: appointment,
-      );
-    } catch (e) {
-      debugPrint('❌ Error reassigning to barber: $e');
-      rethrow;
-    }
-  }
-
-  Future<int> _getAppointmentDuration(int appointmentId) async {
-    try {
-      final response = await supabase
-          .from('appointment_services')
-          .select('duration')
-          .eq('appointment_id', appointmentId);
-
-      if (response.isEmpty) return 30;
-
-      int totalDuration = 0;
-      for (var item in response) {
-        final dur = item['duration'] as int?;
-        if (dur != null) totalDuration += dur;
-      }
-
-      return totalDuration > 0 ? totalDuration : 30;
-    } catch (e) {
-      debugPrint('❌ Error getting appointment duration: $e');
-      return 30;
-    }
-  }
-
-  /// ✅ FIXED: now checks salon holiday + barber leave + schedule
-  Future<bool> _isNonWorkingDay(String barberId, DateTime localDate) async {
-    try {
-      if (widget.salonId == null) return false;
-      final salonIdInt = int.tryParse(widget.salonId!);
-      if (salonIdInt == null) return false;
-
-      final utcDateStr = _localDateToUtcDateString(localDate);
-
-      // 1. Holiday check
-      final holiday = await supabase
-          .from('salon_holidays')
-          .select('id')
-          .eq('salon_id', salonIdInt)
-          .eq('holiday_date', utcDateStr)
-          .maybeSingle();
-
-      if (holiday != null) return true;
-
-      // ✅ NEW: 2. Approved full-day leave check
-      final leave = await supabase
-          .from('barber_leaves')
-          .select('leave_type')
-          .eq('barber_id', barberId)
-          .eq('leave_date', utcDateStr)
-          .eq('status', 'approved')
-          .maybeSingle();
-
-      if (leave != null) {
-        final leaveType = leave['leave_type'] as String?;
-        // full_day / emergency → not working the whole day
-        if (leaveType == 'full_day' || leaveType == 'emergency') {
-          return true;
-        }
-      }
-
-      // 3. Barber schedule check
-      final dayOfWeek = localDate.weekday;
-      final schedule = await supabase
-          .from('barber_schedules')
-          .select('is_working')
-          .eq('barber_id', barberId)
-          .eq('salon_id', salonIdInt)
-          .eq('day_of_week', dayOfWeek)
-          .maybeSingle();
-
-      if (schedule == null) return true;
-      return schedule['is_working'] != true;
-    } catch (e) {
-      debugPrint('❌ Error checking non-working day: $e');
-      return false;
-    }
-  }
-
-  /// ✅ FIXED: uses salon open time instead of hardcoded '09:00:00'
-  Future<String> _moveToNextDay(Map<String, dynamic> appointment) async {
-    try {
-      final barberId = appointment['barber_id'] as String;
-      final duration = await _getAppointmentDuration(appointment['id'] as int);
-
-      DateTime nextLocalDate =
-          _utcDateStringToLocalDate(appointment['appointment_date'])
-              .add(const Duration(days: 1));
-
-      int loopGuard = 0;
-      while (await _isNonWorkingDay(barberId, nextLocalDate)) {
-        nextLocalDate = nextLocalDate.add(const Duration(days: 1));
-        loopGuard++;
-        if (loopGuard > 30) {
-          throw Exception(
-              'No working day found within 30 days for this barber');
-        }
-      }
-
-      final nextUtcDateStr = _localDateToUtcDateString(nextLocalDate);
-
-      // ✅ FIX: use salon open time (not hardcoded 09:00:00 UTC)
-      final salonOpenUtc =
-          (_salonOpenTimeUtc != null && _salonOpenTimeUtc!.isNotEmpty)
-              ? _salonOpenTimeUtc!
-              : _fallbackSalonOpenUtc();
-
-      final endTime = _calculateEndTimeWithDuration(salonOpenUtc, duration);
-
-      // Shift existing appointments on the target day
-      final appointmentsToShift = await supabase
-          .from('appointments')
-          .select('id, queue_number')
-          .eq('barber_id', barberId)
-          .eq('appointment_date', nextUtcDateStr)
-          .eq('status', 'confirmed')
-          .order('queue_number', ascending: false);
-
-      for (var appt in appointmentsToShift) {
-        final qn = appt['queue_number'] as int?;
-        if (qn == null) continue;
-        await supabase
-            .from('appointments')
-            .update({'queue_number': qn + 1})
-            .eq('id', appt['id']);
-      }
-
-      await supabase
-          .from('appointments')
-          .update({
-            'appointment_date': nextUtcDateStr,
-            'start_time': salonOpenUtc, // ✅ salon open time
-            'end_time': endTime,
-            'queue_number': 1,
-            'status': 'confirmed',
-            'notes':
-                'Moved from ${appointment['appointment_date']} due to barber leave',
-          })
-          .eq('id', appointment['id']);
-
-      // ✅ Server RPC for full time-shift + queue reorder
-      await _adjustQueueNumbers(
-        barberId: barberId,
-        date: nextUtcDateStr,
-        newAppointment: appointment,
-      );
-
-      debugPrint(
-        '✅ Appointment moved to $nextUtcDateStr at salon open ($salonOpenUtc UTC)',
-      );
-      return nextUtcDateStr;
-    } catch (e) {
-      debugPrint('❌ Error moving to next day: $e');
-      rethrow;
-    }
-  }
-
-  /// ✅ Fallback salon open time (salon TZ 09:00 → UTC)
-  ///    Used only if the salon row had no open_time.
-  String _fallbackSalonOpenUtc() {
-    try {
-      return TimezoneService.localToUtcTimeRecurringWithTimezone(
-        '09:00',
-        _salonTimezone.isNotEmpty
-            ? _salonTimezone
-            : _kDefaultSalonTimezone,
-      );
-    } catch (_) {
-      return '03:30:00'; // Asia/Colombo 09:00 fallback
-    }
-  }
-
-  String _calculateEndTimeWithDuration(String startTime, int durationMinutes) {
-    try {
-      final parts = startTime.split(':');
-      final hour = int.parse(parts[0]);
-      final minute = int.parse(parts[1]);
-
-      final totalMinutes = hour * 60 + minute + durationMinutes;
-      final newHour = (totalMinutes ~/ 60) % 24;
-      final newMinute = totalMinutes % 60;
-
-      return '${newHour.toString().padLeft(2, '0')}:${newMinute.toString().padLeft(2, '0')}:00';
-    } catch (e) {
-      debugPrint('❌ Error calculating end time: $e');
-      return '09:30:00';
-    }
-  }
-
-  /// ✅ FIXED: delegates to server RPC `assign_queue_numbers_with_shift`
-  ///          which handles time shift + queue numbers + VIP priority
-  Future<void> _adjustQueueNumbers({
-    required String barberId,
-    required String date,
-    required Map<String, dynamic> newAppointment,
-  }) async {
-    try {
-      await supabase.rpc('assign_queue_numbers_with_shift', params: {
-        'p_barber_id': barberId,
-        'p_appointment_date': date,
-      });
-      debugPrint('✅ Queue adjusted via server RPC');
-    } catch (e) {
-      debugPrint('❌ Error adjusting queue via RPC: $e');
-      // Non-fatal: appointment is still reassigned / moved
-    }
-  }
-
-  Future<void> _cancelAppointment(int appointmentId, String reason) async {
-    try {
-      await supabase
-          .from('appointments')
-          .update({
-            'status': 'cancelled',
-            'cancel_reason': reason,
-            'cancelled_by': supabase.auth.currentUser?.id,
-          })
-          .eq('id', appointmentId);
-    } catch (e) {
-      debugPrint('❌ Error cancelling appointment: $e');
-      rethrow;
-    }
-  }
-
-  // ============================================
-  // LEAVE APPROVAL WITH REASSIGN
-  // ============================================
-
-  Future<void> _approveLeaveWithReassign(
-    int leaveId,
-    String barberId,
-    String utcDateStr,
-    String leaveType,
-  ) async {
-    if (!mounted) return;
-
-    final loadingDialogFuture = showDialog(
+  void _showLoader() {
+    if (!mounted || _loaderOpen) return;
+    _loaderOpen = true;
+    showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (dialogCtx) => Center(
-        child: CircularProgressIndicator(color: AppTheme.primary),
+      builder: (dialogCtx) => PopScope(
+        canPop: false,
+        child: Center(
+          child: CircularProgressIndicator(color: AppTheme.primary),
+        ),
+      ),
+    ).then((_) => _loaderOpen = false);
+  }
+
+  void _hideLoader() {
+    if (!_loaderOpen) return;
+    _loaderOpen = false;
+    if (mounted) Navigator.of(context, rootNavigator: true).pop();
+  }
+
+  // ============================================
+  // ✅ BOOKINGS OF A LEAVE (database does the work)
+  // ============================================
+
+  /// The pending / confirmed bookings that overlap the leave.
+  /// Returns null when the database could not be asked.
+  Future<List<Map<String, dynamic>>?> _loadAffectedAppointments(
+    int leaveId,
+  ) async {
+    try {
+      final rows = await supabase.rpc(
+        'get_leave_affected_appointments',
+        params: {'p_leave_id': leaveId},
+      );
+      return (rows as List)
+          .map((r) => Map<String, dynamic>.from(r as Map))
+          .toList();
+    } catch (e) {
+      debugPrint('❌ Error loading affected appointments: $e');
+      return null;
+    }
+  }
+
+  /// The other barbers who take appointments (desk-only staff excluded).
+  /// Whether they are really free is decided per booking by the database.
+  Future<List<Map<String, dynamic>>> _loadCandidateBarbers(
+    String excludeBarberId,
+  ) async {
+    try {
+      final salonIdInt = int.tryParse(widget.salonId ?? '');
+      if (salonIdInt == null) return [];
+
+      final rows = await supabase
+          .from('salon_barbers')
+          .select('barber_id, profiles:barber_id (full_name)')
+          .eq('salon_id', salonIdInt)
+          .eq('status', 'active')
+          .eq('takes_appointments', true);
+
+      final list = <Map<String, dynamic>>[];
+      for (final r in rows) {
+        final id = r['barber_id']?.toString() ?? '';
+        if (id.isEmpty || id == excludeBarberId) continue;
+        final p = r['profiles'];
+        var name = 'Another barber';
+        if (p is Map && p['full_name'] != null) {
+          name = p['full_name'].toString();
+        }
+        list.add({'barber_id': id, 'name': name});
+      }
+      return list;
+    } catch (e) {
+      debugPrint('❌ Error loading candidate barbers: $e');
+      return [];
+    }
+  }
+
+  /// The first other barber who is free for this booking (database check:
+  /// schedule, breaks, leave, other bookings, salon hours).
+  Future<Map<String, dynamic>?> _findFreeBarber(
+    Map<String, dynamic> appointment,
+    List<Map<String, dynamic>> candidates, {
+    Set<String> exclude = const {},
+  }) async {
+    final salonIdInt = int.tryParse(widget.salonId ?? '');
+    if (salonIdInt == null) return null;
+
+    final list = candidates
+        .where((c) => !exclude.contains(c['barber_id']))
+        .toList();
+    if (list.isEmpty) return null;
+
+    final results = await Future.wait(
+      list.map((c) async {
+        try {
+          final free = await supabase.rpc(
+            'is_barber_free_for',
+            params: {
+              'p_barber_id': c['barber_id'],
+              'p_salon_id': salonIdInt,
+              'p_date': appointment['appointment_date'].toString(),
+              'p_start': appointment['start_time'],
+              'p_end': appointment['end_time'],
+            },
+          );
+          return free == true;
+        } catch (e) {
+          debugPrint('⚠️ is_barber_free_for failed: $e');
+          return false;
+        }
+      }),
+    );
+
+    for (var i = 0; i < list.length; i++) {
+      if (results[i]) return list[i];
+    }
+    return null;
+  }
+
+  Future<Map<String, String>> _loadCustomerNames(List<String> ids) async {
+    if (ids.isEmpty) return {};
+    try {
+      final rows = await supabase
+          .from('profiles')
+          .select('id, full_name')
+          .inFilter('id', ids);
+      final map = <String, String>{};
+      for (final r in rows) {
+        final id = r['id']?.toString();
+        if (id != null) map[id] = (r['full_name'] ?? '').toString();
+      }
+      return map;
+    } catch (e) {
+      debugPrint('⚠️ Could not load customer names: $e');
+      return {};
+    }
+  }
+
+  /// Affected bookings + who could take them + customer names.
+  /// null = the database could not be asked.
+  Future<_LeaveImpact?> _prepareImpact(Map<String, dynamic> leave) async {
+    final leaveId = (leave['id'] as num).toInt();
+    final barberId = leave['barber_id'] as String;
+
+    final affected = await _loadAffectedAppointments(leaveId);
+    if (affected == null) return null;
+    if (affected.isEmpty) {
+      return const _LeaveImpact(
+        affected: [],
+        candidates: [],
+        plan: {},
+        names: {},
+      );
+    }
+
+    final candidates = await _loadCandidateBarbers(barberId);
+
+    final plan = <int, Map<String, dynamic>>{};
+    await Future.wait(
+      affected.map((a) async {
+        final b = await _findFreeBarber(a, candidates);
+        if (b != null) plan[(a['id'] as num).toInt()] = b;
+      }),
+    );
+
+    final customerIds = affected
+        .map((a) => a['customer_id']?.toString())
+        .whereType<String>()
+        .toSet()
+        .toList();
+    final names = await _loadCustomerNames(customerIds);
+
+    return _LeaveImpact(
+      affected: affected,
+      candidates: candidates,
+      plan: plan,
+      names: names,
+    );
+  }
+
+  /// Asks what to do with the affected bookings.
+  /// 'reassign' | 'next_day' | 'cancel' | 'one_by_one' | 'later' | null
+  Future<String?> _chooseDecision(
+    Map<String, dynamic> leave,
+    _LeaveImpact impact, {
+    required bool allowLater,
+  }) {
+    final rows = impact.affected.map((a) {
+      final id = (a['id'] as num).toInt();
+      final date = a['appointment_date']?.toString();
+      final start = _formatApptTime(a['start_time']?.toString(), date);
+      final end = _formatApptTime(a['end_time']?.toString(), date);
+      final name = impact.names[a['customer_id']?.toString()] ?? '';
+      final number = (a['booking_number'] ?? '').toString();
+      return _AffectedRow(
+        time: '$start - $end',
+        title: [
+          if (number.isNotEmpty) '#$number',
+          if (name.isNotEmpty) name,
+        ].join(' · '),
+        isVip: a['is_vip'] == true,
+        canReassign: impact.plan.containsKey(id),
+      );
+    }).toList();
+
+    return showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => _LeaveImpactDialog(
+        isDark: _isDark,
+        leaveText: _leaveWhenText(leave),
+        barberName:
+            (_barberProfiles[leave['barber_id']]?['full_name'] ?? 'The barber')
+                .toString(),
+        rows: rows,
+        reassignCount: impact.plan.length,
+        allowLater: allowLater,
+      ),
+    );
+  }
+
+  Future<bool> _confirmCancelAll(int count) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
+        title: Text(
+          'Cancel $count booking${count == 1 ? '' : 's'}?',
+          style: TextStyle(color: _isDark ? Colors.white : Colors.black87),
+        ),
+        content: Text(
+          'The customers will be notified that their booking was cancelled '
+          'because of the barber leave.',
+          style: TextStyle(color: _isDark ? Colors.white70 : Colors.black87),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Back'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Cancel bookings'),
+          ),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
+  // ---------- one booking: reassign / move / cancel ----------
+
+  Future<bool> _reassignOne(
+    Map<String, dynamic> appointment,
+    Map<String, dynamic> barber,
+  ) async {
+    final id = (appointment['id'] as num).toInt();
+    final res = await supabase.rpc(
+      'reassign_appointment_to_barber',
+      params: {'p_appointment_id': id, 'p_new_barber_id': barber['barber_id']},
+    );
+    if (res is! Map || res['success'] != true) {
+      debugPrint('⚠️ Reassign failed: ${res is Map ? res['message'] : res}');
+      return false;
+    }
+
+    final customerId = appointment['customer_id'];
+    if (customerId != null) {
+      try {
+        final date = appointment['appointment_date']?.toString();
+        await _notificationService.sendAppointmentReassigned(
+          customerId: customerId,
+          newBarberName: barber['name'],
+          appointmentDate: _formatLeaveDate(date),
+          appointmentTime: _formatApptTime(
+            appointment['start_time']?.toString(),
+            date,
+          ),
+          appointmentId: id,
+          bookingNumber: appointment['booking_number'] ?? '',
+        );
+      } catch (e) {
+        debugPrint('⚠️ Notification failed: $e');
+      }
+    }
+    return true;
+  }
+
+  /// Reassign with the planned barber; if he is no longer free (an earlier
+  /// reassignment took the time) look for another free barber once.
+  Future<bool> _reassignWithRetry(
+    Map<String, dynamic> appointment,
+    Map<String, dynamic>? planned,
+    List<Map<String, dynamic>> candidates,
+  ) async {
+    final tried = <String>{};
+    Map<String, dynamic>? target =
+        planned ?? await _findFreeBarber(appointment, candidates);
+
+    for (var attempt = 0; attempt < 2 && target != null; attempt++) {
+      tried.add(target['barber_id'] as String);
+      if (await _reassignOne(appointment, target)) return true;
+      target = await _findFreeBarber(appointment, candidates, exclude: tried);
+    }
+    return false;
+  }
+
+  Future<bool> _moveOne(Map<String, dynamic> appointment) async {
+    final id = (appointment['id'] as num).toInt();
+    final res = await supabase.rpc(
+      'move_appointment_to_next_day',
+      params: {'p_appointment_id': id},
+    );
+    if (res is! Map || res['success'] != true) {
+      debugPrint('⚠️ Move failed: ${res is Map ? res['message'] : res}');
+      return false;
+    }
+
+    final customerId = appointment['customer_id'];
+    if (customerId != null) {
+      try {
+        final newDate = res['new_date']?.toString();
+        int queueNumber = 1;
+        try {
+          final row = await supabase
+              .from('appointments')
+              .select('queue_number')
+              .eq('id', id)
+              .maybeSingle();
+          queueNumber = (row?['queue_number'] as num?)?.toInt() ?? 1;
+        } catch (_) {}
+
+        await _notificationService.sendAppointmentMoved(
+          customerId: customerId,
+          newDate: _formatLeaveDate(newDate),
+          queueNumber: queueNumber,
+          appointmentId: id,
+          bookingNumber: appointment['booking_number'] ?? '',
+          oldDate: _formatLeaveDate(appointment['appointment_date']?.toString()),
+        );
+      } catch (e) {
+        debugPrint('⚠️ Notification failed: $e');
+      }
+    }
+    return true;
+  }
+
+  Future<bool> _cancelOne(
+    Map<String, dynamic> appointment,
+    String barberId,
+    String reason,
+  ) async {
+    final id = (appointment['id'] as num).toInt();
+
+    final updated = await supabase
+        .from('appointments')
+        .update({
+          'status': 'cancelled',
+          'cancel_reason': reason,
+          'cancelled_by': supabase.auth.currentUser?.id,
+        })
+        .eq('id', id)
+        .inFilter('status', ['pending', 'confirmed'])
+        .select('id');
+
+    if ((updated as List).isEmpty) return false;
+
+    // renumber the queue of that day (best effort)
+    try {
+      await supabase.rpc(
+        'assign_queue_numbers_with_shift',
+        params: {
+          'p_barber_id': barberId,
+          'p_appointment_date': appointment['appointment_date'].toString(),
+        },
+      );
+    } catch (e) {
+      debugPrint('⚠️ Queue renumber failed: $e');
+    }
+
+    final customerId = appointment['customer_id'];
+    if (customerId != null) {
+      try {
+        await _notificationService.sendAppointmentCancelled(
+          customerId: customerId,
+          reason: reason,
+          appointmentId: id,
+          bookingNumber: appointment['booking_number'] ?? '',
+          cancelledBy: 'System',
+        );
+      } catch (e) {
+        debugPrint('⚠️ Notification failed: $e');
+      }
+    }
+    return true;
+  }
+
+  // ---------- one by one (customer choice dialog per booking) ----------
+
+  Future<bool> _handleSingleWithDialog(
+    Map<String, dynamic> appointment,
+    Map<String, dynamic> leave,
+    _LeaveImpact impact,
+  ) async {
+    final id = (appointment['id'] as num).toInt();
+    final date = appointment['appointment_date']?.toString();
+    final barberId = leave['barber_id'] as String;
+
+    final customerName =
+        impact.names[appointment['customer_id']?.toString()] ?? '';
+    final serviceName = await _getServiceNameForAppointment(id);
+    final freeBarber = await _findFreeBarber(appointment, impact.candidates);
+
+    if (!mounted) return false;
+    final choice = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => CustomerChoiceDialog(
+        customerName: customerName.isEmpty ? 'Customer' : customerName,
+        appointmentDate: _formatLeaveDate(date),
+        appointmentTime:
+            _formatApptTime(appointment['start_time']?.toString(), date),
+        serviceName: serviceName,
+        availableBarber: freeBarber,
+        onAcceptNewBarber: () => Navigator.pop(dialogContext, 'accept'),
+        onMoveToNextDay: () => Navigator.pop(dialogContext, 'next_day'),
+        onCancel: () => Navigator.pop(dialogContext, 'cancel'),
       ),
     );
 
+    if (!mounted || choice == null) return false;
+
+    try {
+      switch (choice) {
+        case 'accept':
+          if (freeBarber == null) return false;
+          return await _reassignWithRetry(
+            appointment,
+            freeBarber,
+            impact.candidates,
+          );
+        case 'next_day':
+          return await _moveOne(appointment);
+        case 'cancel':
+          return await _cancelOne(
+            appointment,
+            barberId,
+            'Customer cancelled due to barber leave',
+          );
+      }
+    } catch (e) {
+      debugPrint('❌ Error handling appointment $id: $e');
+    }
+    return false;
+  }
+
+  /// Applies the decision to every affected booking and reports the result.
+  Future<void> _applyDecision(
+    String decision,
+    Map<String, dynamic> leave,
+    _LeaveImpact impact,
+  ) async {
+    final barberId = leave['barber_id'] as String;
+    int done = 0;
+    int failed = 0;
+    int notHandled = 0;
+
+    if (decision == 'one_by_one') {
+      for (final a in impact.affected) {
+        final ok = await _handleSingleWithDialog(a, leave, impact);
+        if (!mounted) return;
+        ok ? done++ : notHandled++;
+      }
+    } else {
+      _showLoader();
+      try {
+        for (final a in impact.affected) {
+          final id = (a['id'] as num).toInt();
+          try {
+            bool ok = false;
+            if (decision == 'reassign') {
+              final planned = impact.plan[id];
+              if (planned == null) {
+                notHandled++;
+                continue;
+              }
+              ok = await _reassignWithRetry(a, planned, impact.candidates);
+            } else if (decision == 'next_day') {
+              ok = await _moveOne(a);
+            } else if (decision == 'cancel') {
+              ok = await _cancelOne(
+                a,
+                barberId,
+                'Cancelled due to barber leave',
+              );
+            }
+            ok ? done++ : failed++;
+          } catch (e) {
+            debugPrint('❌ Error processing appointment $id: $e');
+            failed++;
+          }
+        }
+      } finally {
+        _hideLoader();
+      }
+    }
+
+    if (!mounted) return;
+    final stillOpen = failed + notHandled;
+    if (stillOpen == 0) {
+      _showSnack('$done booking${done == 1 ? '' : 's'} processed');
+    } else {
+      _showSnack(
+        '$done processed, $stillOpen still need action. Use "Affected bookings" on the leave to handle them.',
+        color: _isDark ? Colors.orange[800] : Colors.orange,
+        seconds: 5,
+      );
+    }
+  }
+
+  // ============================================
+  // LEAVE APPROVAL (with the bookings decision)
+  // ============================================
+
+  Future<void> _approveLeaveWithReassign(Map<String, dynamic> leave) async {
+    if (!mounted) return;
+    final leaveId = (leave['id'] as num).toInt();
+
+    // 1. which bookings does this leave touch? (works before approval)
+    _showLoader();
+    _LeaveImpact? impact;
+    try {
+      impact = await _prepareImpact(leave);
+    } finally {
+      _hideLoader();
+    }
+    if (!mounted) return;
+
+    if (impact == null) {
+      _showErrorSnack(
+        'Could not check the affected bookings. The leave was not approved.',
+      );
+      await _loadData();
+      return;
+    }
+
+    // 2. nothing affected: approve at once
+    if (impact.affected.isEmpty) {
+      if (await _setApproved(leaveId)) {
+        _showSnack('Leave approved. No bookings affected.');
+      }
+      await _loadData();
+      return;
+    }
+
+    // 3. ask what to do with the bookings BEFORE approving
+    final decision = await _chooseDecision(leave, impact, allowLater: true);
+    if (!mounted) return;
+    if (decision == null) {
+      await _loadData(); // back: the status dropdown shows the real status
+      return;
+    }
+    if (decision == 'cancel' &&
+        !await _confirmCancelAll(impact.affected.length)) {
+      await _loadData();
+      return;
+    }
+
+    // 4. approve, then apply
+    if (!await _setApproved(leaveId)) {
+      await _loadData();
+      return;
+    }
+
+    if (decision == 'later') {
+      _showSnack(
+        'Leave approved. ${impact.affected.length} booking${impact.affected.length == 1 ? '' : 's'} still need action: use "Affected bookings".',
+        color: _isDark ? Colors.orange[800] : Colors.orange,
+        seconds: 5,
+      );
+    } else {
+      await _applyDecision(decision, leave, impact);
+    }
+
+    await _loadData();
+  }
+
+  Future<bool> _setApproved(int leaveId) async {
     try {
       final currentUser = supabase.auth.currentUser;
       if (currentUser == null) throw Exception('No authenticated user');
@@ -1260,97 +1263,46 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
           .from('barber_leaves')
           .update({'status': 'approved', 'approved_by': currentUser.id})
           .eq('id', leaveId);
-
-      String startTime = '00:00:00';
-      String endTime = '23:59:59';
-
-      if (leaveType == 'half_day' || leaveType == 'short_leave') {
-        final leaveRecord = await supabase
-            .from('barber_leaves')
-            .select('start_time, end_time')
-            .eq('id', leaveId)
-            .maybeSingle();
-
-        if (leaveRecord != null) {
-          startTime = leaveRecord['start_time'] as String? ?? '00:00:00';
-          endTime = leaveRecord['end_time'] as String? ?? '23:59:59';
-        }
-      }
-
-      var appointmentsQuery = supabase
-          .from('appointments')
-          .select('''
-            id,
-            customer_id,
-            booking_number,
-            start_time,
-            end_time,
-            is_vip,
-            vip_booking_id,
-            vip_priority,
-            appointment_date
-          ''')
-          .eq('barber_id', barberId)
-          .eq('appointment_date', utcDateStr)
-          .eq('status', 'confirmed');
-
-      // ✅ FIX: correct overlap logic (partial overlaps included)
-      if (leaveType == 'half_day' || leaveType == 'short_leave') {
-        // Any appointment overlapping [startTime, endTime]:
-        //   appt.start < leave.end AND appt.end > leave.start
-        appointmentsQuery = appointmentsQuery
-            .lt('start_time', endTime)
-            .gt('end_time', startTime);
-      }
-
-      final affectedAppointments = await appointmentsQuery;
-
-      if (mounted) Navigator.of(context, rootNavigator: true).pop();
-      await loadingDialogFuture;
-
-      if (affectedAppointments.isEmpty) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text('Leave approved. No appointments affected.'),
-            backgroundColor: _isDark ? Colors.green[800] : Colors.green,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-        await _loadData();
-        return;
-      }
-
-      if (affectedAppointments.length > 1) {
-        await _handleAffectedAppointmentsBatch(
-          List<Map<String, dynamic>>.from(affectedAppointments),
-          utcDateStr,
-          barberId,
-        );
-      } else {
-        await _handleAffectedAppointment(
-          affectedAppointments.first,
-          utcDateStr,
-          barberId,
-        );
-      }
-
-      await _loadData();
+      return true;
     } catch (e) {
-      debugPrint('❌ Error approving leave with reassign: $e');
-      if (mounted) Navigator.of(context, rootNavigator: true).pop();
-      await loadingDialogFuture;
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error: $e'),
-            backgroundColor: _isDark ? Colors.red[800] : Colors.red,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-      }
+      debugPrint('❌ Error approving leave: $e');
+      _showErrorSnack('Error: $e');
+      return false;
     }
+  }
+
+  /// "Affected bookings" button of an approved leave (also after an edit):
+  /// the same decision, without approving.
+  Future<void> _handleExistingLeaveBookings(Map<String, dynamic> leave) async {
+    if (!mounted) return;
+
+    _showLoader();
+    _LeaveImpact? impact;
+    try {
+      impact = await _prepareImpact(leave);
+    } finally {
+      _hideLoader();
+    }
+    if (!mounted) return;
+
+    if (impact == null) {
+      _showErrorSnack('Could not check the affected bookings.');
+      return;
+    }
+    if (impact.affected.isEmpty) {
+      _showSnack('No bookings are affected by this leave.');
+      return;
+    }
+
+    final decision = await _chooseDecision(leave, impact, allowLater: false);
+    if (!mounted || decision == null) return;
+    if (decision == 'cancel' &&
+        !await _confirmCancelAll(impact.affected.length)) {
+      return;
+    }
+
+    await _applyDecision(decision, leave, impact);
+    await _loadData();
   }
 
   Future<void> _showRejectReasonDialog(
@@ -1454,6 +1406,8 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
           reasonController.text.trim(),
           leaveData,
         );
+      } else if (mounted) {
+        await _loadData(); // the status dropdown shows the real status again
       }
     } finally {
       reasonController.dispose();
@@ -1477,7 +1431,8 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
           .update({
             'status': 'rejected',
             'rejection_reason': reason,
-            'rejected_at': DateTime.now().toIso8601String(),
+            // an absolute moment: always UTC
+            'rejected_at': DateTime.now().toUtc().toIso8601String(),
             'rejected_by': currentUser.id,
           })
           .eq('id', leaveId);
@@ -1558,7 +1513,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
 
   bool get _hasActiveFilters {
     return _selectedBarberId != null ||
-        _selectedLocalDate != null ||
+        _selectedDate != null ||
         _selectedStatus != 'all' ||
         _selectedType != 'all';
   }
@@ -1645,16 +1600,20 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
 
   Widget _buildDateFilter() {
     final isDark = _isDark;
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
 
     return GestureDetector(
       onTap: () async {
+        // the SALON's today; the filter also reaches into the past
+        // (old leaves can be looked up)
+        final today = _salonToday;
+        final first = DateTime(today.year - 2, today.month, today.day);
+        final last = DateTime(today.year + 1, today.month, today.day);
+
         final date = await showDatePicker(
           context: context,
-          initialDate: _selectedLocalDate ?? today,
-          firstDate: today,
-          lastDate: now.add(const Duration(days: 365)),
+          initialDate: _selectedDate ?? today,
+          firstDate: first,
+          lastDate: last,
           builder: (dateCtx, child) {
             return MediaQuery(
               data: MediaQuery.of(dateCtx).copyWith(
@@ -1685,7 +1644,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
           },
         );
         if (date != null && mounted) {
-          setState(() => _selectedLocalDate = date);
+          setState(() => _selectedDate = _dateOnly(date));
         }
       },
       child: Container(
@@ -1708,18 +1667,18 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                _selectedLocalDate != null
-                    ? _formatDateForPicker(_selectedLocalDate!)
+                _selectedDate != null
+                    ? _formatDateForPicker(_selectedDate!)
                     : 'Select Date',
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: _selectedLocalDate != null
+                  color: _selectedDate != null
                       ? (isDark ? Colors.white : Colors.black)
                       : (isDark ? Colors.white70 : Colors.grey[500]),
                 ),
               ),
             ),
-            if (_selectedLocalDate != null)
+            if (_selectedDate != null)
               IconButton(
                 icon: Icon(
                   Icons.close,
@@ -1728,7 +1687,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
                 ),
                 onPressed: () {
                   if (mounted) {
-                    setState(() => _selectedLocalDate = null);
+                    setState(() => _selectedDate = null);
                   }
                 },
                 padding: EdgeInsets.zero,
@@ -1900,12 +1859,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
               if (newValue == 'rejected') {
                 _showRejectReasonDialog(leave['id'], leave);
               } else if (newValue == 'approved') {
-                _approveLeaveWithReassign(
-                  leave['id'],
-                  leave['barber_id'],
-                  leave['leave_date'],
-                  leave['leave_type'] ?? 'full_day',
-                );
+                _approveLeaveWithReassign(leave);
               } else {
                 _updateLeaveStatus(leave['id'], newValue);
               }
@@ -2045,10 +1999,17 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
           );
         }
       }
+    } else if (mounted) {
+      await _loadData(); // the dropdown shows the real status again
     }
   }
 
   Future<void> _addLeave() async {
+    if (widget.salonId == null || !_salonLoaded) {
+      _showErrorSnack('The salon settings are not loaded yet. Please retry.');
+      return;
+    }
+
     if (_barbers.isEmpty) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -2070,7 +2031,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
         userTimezone: _userTimezone,
         salonOpenTimeUtc: _salonOpenTimeUtc,
         salonCloseTimeUtc: _salonCloseTimeUtc,
-        holidays: _holidays,
+        holidayByDate: _holidayByDate,
       ),
     );
 
@@ -2087,6 +2048,11 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
   }
 
   Future<void> _editLeave(Map<String, dynamic> leave) async {
+    if (widget.salonId == null || !_salonLoaded) {
+      _showErrorSnack('The salon settings are not loaded yet. Please retry.');
+      return;
+    }
+
     final result = await showDialog<Map<String, dynamic>>(
       context: context,
       builder: (dialogContext) => _AddEditLeaveDialog(
@@ -2097,7 +2063,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
         salonOpenTimeUtc: _salonOpenTimeUtc,
         salonCloseTimeUtc: _salonCloseTimeUtc,
         leaveToEdit: leave,
-        holidays: _holidays,
+        holidayByDate: _holidayByDate,
       ),
     );
 
@@ -2110,6 +2076,17 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
         ),
       );
       await _loadData();
+
+      // an APPROVED leave that now covers other bookings: decide about them
+      if (result['needs_handling'] == true && mounted) {
+        final updated = _leaves.firstWhere(
+          (l) => l['id'] == leave['id'],
+          orElse: () => <String, dynamic>{},
+        );
+        if (updated.isNotEmpty && updated['status'] == 'approved') {
+          await _handleExistingLeaveBookings(updated);
+        }
+      }
     }
   }
 
@@ -2390,6 +2367,45 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
                 'Loading...',
                 style: TextStyle(
                   color: isDark ? Colors.white60 : Colors.grey,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    // the salon settings could not be loaded: nothing is shown or saved
+    // with a guessed timezone
+    if (_loadError != null) {
+      return _scrollableCentered(
+        Padding(
+          padding: EdgeInsets.all(padding),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.cloud_off,
+                size: 64,
+                color: isDark ? Colors.white30 : Colors.grey[400],
+              ),
+              const SizedBox(height: 16),
+              Text(
+                _loadError!,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 15,
+                  color: isDark ? Colors.white60 : Colors.grey[700],
+                ),
+              ),
+              const SizedBox(height: 20),
+              ElevatedButton.icon(
+                onPressed: _loadData,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Retry'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.primary,
+                  foregroundColor: Colors.white,
                 ),
               ),
             ],
@@ -2738,6 +2754,21 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
     );
   }
 
+  /// "Affected bookings" button (approved leave, today or later)
+  Widget _affectedBookingsButton(Map<String, dynamic> leave) {
+    if (leave['status'] != 'approved' || !_isUpcoming(leave)) {
+      return const SizedBox.shrink();
+    }
+    return IconButton(
+      icon: Icon(
+        Icons.event_busy,
+        color: _isDark ? Colors.orange[300] : Colors.orange[800],
+      ),
+      onPressed: () => _handleExistingLeaveBookings(leave),
+      tooltip: 'Affected bookings',
+    );
+  }
+
   Widget _buildWebLeaveRow(Map<String, dynamic> leave) {
     final isDark = _isDark;
     final barberId = leave['barber_id'] as String;
@@ -2745,7 +2776,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
     final barberName = profile['full_name'] ?? 'Unknown';
     final avatarUrl = profile['avatar_url'];
     final hasAvatar = avatarUrl != null && avatarUrl.toString().isNotEmpty;
-    final leaveDate = _formatDateForDisplayFromUtc(leave['leave_date']);
+    final leaveDate = _formatLeaveDate(leave['leave_date']);
     final leaveType = leave['leave_type'] ?? 'full_day';
     final status = leave['status'] ?? 'pending';
     final reason = leave['reason'] ?? 'No reason provided';
@@ -2949,6 +2980,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
               mainAxisAlignment: MainAxisAlignment.center,
               mainAxisSize: MainAxisSize.min,
               children: [
+                _affectedBookingsButton(leave),
                 IconButton(
                   icon: Icon(
                     Icons.edit,
@@ -2980,7 +3012,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
     final barberName = profile['full_name'] ?? 'Unknown';
     final avatarUrl = profile['avatar_url'];
     final hasAvatar = avatarUrl != null && avatarUrl.toString().isNotEmpty;
-    final leaveDate = _formatDateForDisplayFromUtc(leave['leave_date']);
+    final leaveDate = _formatLeaveDate(leave['leave_date']);
     final leaveType = leave['leave_type'] ?? 'full_day';
     final status = leave['status'] ?? 'pending';
     final reason = leave['reason'] ?? 'No reason provided';
@@ -3190,6 +3222,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
               mainAxisAlignment: MainAxisAlignment.end,
               mainAxisSize: MainAxisSize.min,
               children: [
+                _affectedBookingsButton(leave),
                 IconButton(
                   icon: Icon(
                     Icons.edit,
@@ -3230,6 +3263,261 @@ class _StatusDot extends StatelessWidget {
   }
 }
 
+// ==================== LEAVE IMPACT (DECISION) DIALOG ====================
+
+/// What to do with the bookings of a leave.
+/// Returns 'reassign' | 'next_day' | 'one_by_one' | 'cancel' | 'later' | null
+class _LeaveImpactDialog extends StatelessWidget {
+  final bool isDark;
+  final String leaveText;
+  final String barberName;
+  final List<_AffectedRow> rows;
+  final int reassignCount;
+  final bool allowLater;
+
+  const _LeaveImpactDialog({
+    required this.isDark,
+    required this.leaveText,
+    required this.barberName,
+    required this.rows,
+    required this.reassignCount,
+    required this.allowLater,
+  });
+
+  static const int _maxShown = 30;
+
+  @override
+  Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final n = rows.length;
+    final shown = rows.take(_maxShown).toList();
+    final extra = n - shown.length;
+
+    final textColor = isDark ? Colors.white : Colors.black87;
+    final subColor = isDark ? Colors.white60 : Colors.grey[600]!;
+
+    Widget action(
+      String label,
+      String code,
+      IconData icon, {
+      Color? color,
+      bool filled = false,
+    }) {
+      final c = color ?? AppTheme.primary;
+      final child = Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(icon, size: 18),
+          const SizedBox(width: 8),
+          Flexible(child: Text(label, textAlign: TextAlign.center)),
+        ],
+      );
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: SizedBox(
+          width: double.infinity,
+          child: filled
+              ? ElevatedButton(
+                  onPressed: () => Navigator.pop(context, code),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: c,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
+                  child: child,
+                )
+              : OutlinedButton(
+                  onPressed: () => Navigator.pop(context, code),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: c,
+                    side: BorderSide(color: c.withValues(alpha: 0.6)),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
+                  child: child,
+                ),
+        ),
+      );
+    }
+
+    return Dialog(
+      backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 24),
+      child: Container(
+        width: context.isWeb ? 520 : size.width * 0.94,
+        constraints: BoxConstraints(maxHeight: size.height * 0.9),
+        padding: EdgeInsets.all(context.isWeb ? 24 : 16),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: Colors.orange.withValues(alpha: 0.15),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.event_busy,
+                      color: Colors.orange,
+                      size: 24,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      '$n booking${n == 1 ? '' : 's'} affected',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        color: textColor,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '$barberName · $leaveText (salon time)',
+                style: TextStyle(fontSize: 12, color: subColor),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                constraints: const BoxConstraints(maxHeight: 220),
+                decoration: BoxDecoration(
+                  border: Border.all(
+                    color: isDark ? Colors.grey[700]! : Colors.grey[300]!,
+                  ),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: ListView(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.all(10),
+                  children: [
+                    for (final r in shown)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(
+                              r.isVip ? Icons.star : Icons.event,
+                              size: 16,
+                              color: r.isVip ? Colors.amber[700] : subColor,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '${r.time}${r.isVip ? '  ⭐ VIP' : ''}',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      color: textColor,
+                                    ),
+                                  ),
+                                  if (r.title.isNotEmpty)
+                                    Text(
+                                      r.title,
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: subColor,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            Icon(
+                              r.canReassign
+                                  ? Icons.check_circle
+                                  : Icons.remove_circle_outline,
+                              size: 16,
+                              color: r.canReassign
+                                  ? Colors.green
+                                  : Colors.grey,
+                            ),
+                          ],
+                        ),
+                      ),
+                    if (extra > 0)
+                      Text(
+                        '+ $extra more',
+                        style: TextStyle(fontSize: 12, color: subColor),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '✔ another barber is free · ⊖ nobody is free at that time',
+                style: TextStyle(fontSize: 10, color: subColor),
+              ),
+              const SizedBox(height: 14),
+              Text(
+                'What should happen to these bookings?',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: textColor,
+                ),
+              ),
+              const SizedBox(height: 10),
+              if (reassignCount > 0)
+                action(
+                  reassignCount == n
+                      ? 'Reassign to other barbers'
+                      : 'Reassign to other barbers ($reassignCount of $n)',
+                  'reassign',
+                  Icons.swap_horiz,
+                  filled: true,
+                ),
+              action(
+                'Move to the next free day (same barber)',
+                'next_day',
+                Icons.event_available,
+              ),
+              if (n > 1)
+                action(
+                  'Review one by one',
+                  'one_by_one',
+                  Icons.list_alt,
+                ),
+              action(
+                'Cancel the bookings',
+                'cancel',
+                Icons.cancel_outlined,
+                color: Colors.red,
+              ),
+              if (allowLater)
+                action(
+                  'Approve now, handle the bookings later',
+                  'later',
+                  Icons.schedule,
+                  color: Colors.orange[800],
+                ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: Text(
+                    allowLater ? 'Back (do not approve)' : 'Close',
+                    style: TextStyle(color: subColor),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 // ==================== ADD/EDIT LEAVE DIALOG ====================
 
 class _AddEditLeaveDialog extends StatefulWidget {
@@ -3242,7 +3530,8 @@ class _AddEditLeaveDialog extends StatefulWidget {
   final String? salonOpenTimeUtc;
   final String? salonCloseTimeUtc;
   final Map<String, dynamic>? leaveToEdit;
-  final List<Map<String, dynamic>> holidays;
+  // 'yyyy-MM-dd' -> holiday name
+  final Map<String, String> holidayByDate;
 
   const _AddEditLeaveDialog({
     required this.barbers,
@@ -3252,7 +3541,7 @@ class _AddEditLeaveDialog extends StatefulWidget {
     this.salonOpenTimeUtc,
     this.salonCloseTimeUtc,
     this.leaveToEdit,
-    required this.holidays,
+    required this.holidayByDate,
   });
 
   @override
@@ -3263,7 +3552,7 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
   final supabase = Supabase.instance.client;
 
   String? _selectedBarberId;
-  DateTime? _selectedLocalDate;
+  DateTime? _selectedLocalDate; // plain salon-local date
   String _leaveType = 'full_day';
   final TextEditingController _reasonController = TextEditingController();
 
@@ -3296,6 +3585,17 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
         : _AddEditLeaveDialog.kDefaultSalonTimezone;
   }
 
+  /// The salon's today (plain date)
+  DateTime get _salonToday {
+    try {
+      final n = TimezoneService.getNowInTimezone(_effectiveSalonTimezone);
+      return DateTime(n.year, n.month, n.day);
+    } catch (_) {
+      final n = DateTime.now();
+      return DateTime(n.year, n.month, n.day);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -3303,16 +3603,16 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
 
     if (widget.leaveToEdit != null) {
       _isEditMode = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _loadLeaveData();
-      });
+      // set BEFORE the first build, so the barber dropdown (which reads its
+      // initial value once) shows the leave's barber
+      _loadLeaveData();
     }
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final screenWidth = MediaQuery.of(context).size.width;
+    final screenWidth = MediaQuery.sizeOf(context).width;
     _isWeb = screenWidth > 800;
     _isDark = context.isDarkMode;
   }
@@ -3379,7 +3679,7 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
     }
   }
 
-  /// ✅ FIXED: direct TimeOfDay conversion (no `_parseTimeString`)
+  /// Reads the leave to edit (no setState: runs from initState).
   void _loadLeaveData() {
     final leave = widget.leaveToEdit!;
 
@@ -3390,14 +3690,11 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
 
     if (leave['leave_date'] != null) {
       try {
-        final utcDate = DateTime.parse(leave['leave_date']);
-        _selectedLocalDate =
-            TimezoneService.utcToLocalDateTimeForDateWithTimezone(
-          '12:00:00',
-          utcDate,
-          _effectiveSalonTimezone,
-        );
-        _checkHoliday(_selectedLocalDate!, showSnackBar: false);
+        // a plain salon-local date: NO timezone conversion
+        _selectedLocalDate = _dateFromDb(leave['leave_date'].toString());
+        final name = widget.holidayByDate[_dateKey(_selectedLocalDate!)];
+        _isHoliday = name != null;
+        _holidayName = name;
       } catch (e) {
         debugPrint('Error parsing leave_date: $e');
       }
@@ -3405,7 +3702,7 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
 
     if (leave['start_time'] != null && leave['end_time'] != null) {
       try {
-        // ✅ Direct TimeOfDay conversion (UTC → salon TZ)
+        // recurring UTC time -> salon wall-clock time
         _startLocalTime = TimezoneService.utcToTimeOfDayWithTimezone(
           leave['start_time'],
           _effectiveSalonTimezone,
@@ -3421,18 +3718,12 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
   }
 
   void _checkHoliday(DateTime localDate, {bool showSnackBar = true}) {
-    final localDateStr = _formatDateForDb(localDate);
-
-    final holiday = widget.holidays.firstWhere((h) {
-      final holidayLocalDate = _utcDateStringToLocalDate(h['holiday_date']);
-      final holidayLocalStr = _formatDateForDb(holidayLocalDate);
-      return holidayLocalStr == localDateStr;
-    }, orElse: () => {});
+    final name = widget.holidayByDate[_dateKey(localDate)];
 
     if (mounted) {
       setState(() {
-        _isHoliday = holiday.isNotEmpty;
-        _holidayName = holiday['name'];
+        _isHoliday = name != null;
+        _holidayName = name;
       });
 
       if (_isHoliday && showSnackBar) {
@@ -3448,46 +3739,7 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
     }
   }
 
-  DateTime _utcDateStringToLocalDate(String utcDateStr) {
-    try {
-      final utcDateTime = DateTime.parse(utcDateStr);
-      final localDateTime =
-          TimezoneService.utcToLocalDateTimeForDateWithTimezone(
-        '12:00:00',
-        utcDateTime,
-        _effectiveSalonTimezone,
-      );
-      return DateTime(
-        localDateTime.year,
-        localDateTime.month,
-        localDateTime.day,
-      );
-    } catch (e) {
-      debugPrint('Error converting UTC date to local: $e');
-      final now = DateTime.now();
-      return DateTime(now.year, now.month, now.day);
-    }
-  }
-
-  String _localDateToUtcDateString(DateTime localDate) {
-    try {
-      final utcDateTime = DateTime.utc(
-        localDate.year,
-        localDate.month,
-        localDate.day,
-      );
-      return '${utcDateTime.year.toString().padLeft(4, '0')}-${utcDateTime.month.toString().padLeft(2, '0')}-${utcDateTime.day.toString().padLeft(2, '0')}';
-    } catch (e) {
-      debugPrint('Error converting local date to UTC: $e');
-      return '${localDate.year}-${localDate.month.toString().padLeft(2, '0')}-${localDate.day.toString().padLeft(2, '0')}';
-    }
-  }
-
-  String _formatDateForDb(DateTime date) {
-    return '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
-  }
-
-  String _localTimeToUtcTimeString(TimeOfDay localTime, DateTime localDate) {
+  String _localTimeToUtcTimeString(TimeOfDay localTime) {
     try {
       final timeString =
           '${localTime.hour.toString().padLeft(2, '0')}:${localTime.minute.toString().padLeft(2, '0')}';
@@ -3503,7 +3755,7 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final screenSize = MediaQuery.of(context).size;
+    final screenSize = MediaQuery.sizeOf(context);
 
     final double maxDialogHeight = math.max(
       0.0,
@@ -3701,8 +3953,6 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
 
   Widget _buildDateSelector() {
     final isDark = _isDark;
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -3717,11 +3967,28 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
         const SizedBox(height: 8),
         GestureDetector(
           onTap: () async {
+            // the SALON's today (not the phone's); date-only arithmetic
+            final today = _salonToday;
+            final selected = _selectedLocalDate;
+            // an old leave being edited may be in the past
+            final first = (selected != null && selected.isBefore(today))
+                ? selected
+                : today;
+            final last = DateTime(today.year + 1, today.month, today.day);
+
             final date = await showDatePicker(
               context: context,
-              initialDate: _selectedLocalDate ?? today,
-              firstDate: today,
-              lastDate: now.add(const Duration(days: 365)),
+              initialDate: selected ?? today,
+              firstDate: first,
+              lastDate: last,
+              // holidays are greyed out (the salon is closed); the leave's
+              // own current date stays selectable
+              selectableDayPredicate: (d) {
+                final key = _dateKey(d);
+                final isCurrent =
+                    selected != null && _dateKey(selected) == key;
+                return isCurrent || !widget.holidayByDate.containsKey(key);
+              },
               builder: (dateCtx, child) {
                 return MediaQuery(
                   data: MediaQuery.of(dateCtx).copyWith(
@@ -3753,11 +4020,12 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
               },
             );
             if (date != null && mounted) {
+              final picked = _dateOnly(date);
               setState(() {
-                _selectedLocalDate = date;
+                _selectedLocalDate = picked;
                 _errorMessage = null;
               });
-              _checkHoliday(date);
+              _checkHoliday(picked);
             }
           },
           child: Container(
@@ -4011,6 +4279,19 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
                   ],
                 ),
         ),
+        // the same hours on the user's clock (reference only)
+        if (!_isSameTimezone)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(
+              'Your time: ${_formatTimeOfDay(_convertSalonTimeToUserTime(_startLocalTime))} - ${_formatTimeOfDay(_convertSalonTimeToUserTime(_endLocalTime))}',
+              style: TextStyle(
+                fontSize: 11,
+                fontStyle: FontStyle.italic,
+                color: _isDark ? Colors.blue[300] : Colors.blue[700],
+              ),
+            ),
+          ),
         if (_leaveType == 'short_leave')
           _buildInfoCard(
             icon: Icons.timer,
@@ -4289,13 +4570,12 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
       }
 
       if (_leaveType == 'half_day' || _leaveType == 'short_leave') {
-        final startMinutes =
-            _startLocalTime.hour * 60 + _startLocalTime.minute;
-        final endMinutes = _endLocalTime.hour * 60 + _endLocalTime.minute;
+        final startMinutes = _minOfDay(_startLocalTime);
+        // an END at 12:00 AM means midnight (24:00)
+        final endMinutes = _minOfDay(_endLocalTime, isEnd: true);
 
         if (_minLocalTime != null) {
-          final minMinutes =
-              _minLocalTime!.hour * 60 + _minLocalTime!.minute;
+          final minMinutes = _minOfDay(_minLocalTime!);
           if (startMinutes < minMinutes) {
             setState(() {
               _errorMessage =
@@ -4307,8 +4587,7 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
         }
 
         if (_maxLocalTime != null) {
-          final maxMinutes =
-              _maxLocalTime!.hour * 60 + _maxLocalTime!.minute;
+          final maxMinutes = _minOfDay(_maxLocalTime!, isEnd: true);
           if (endMinutes > maxMinutes) {
             setState(() {
               _errorMessage =
@@ -4357,17 +4636,18 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
         }
       }
 
-      final utcDateStr = _localDateToUtcDateString(_selectedLocalDate!);
+      // the leave date is a plain salon-local date: saved as it is
+      final dateStr = _dateKey(_selectedLocalDate!);
 
       if (!_isEditMode) {
         final existingLeave = await supabase
             .from('barber_leaves')
-            .select()
+            .select('id')
             .eq('barber_id', _selectedBarberId!)
-            .eq('leave_date', utcDateStr)
-            .maybeSingle();
+            .eq('leave_date', dateStr)
+            .limit(1);
 
-        if (existingLeave != null) {
+        if ((existingLeave as List).isNotEmpty) {
           setState(() {
             _errorMessage =
                 'This barber already has a leave on this date.';
@@ -4384,20 +4664,14 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
       String? endTimeUtc;
 
       if (_leaveType == 'half_day' || _leaveType == 'short_leave') {
-        startTimeUtc = _localTimeToUtcTimeString(
-          _startLocalTime,
-          _selectedLocalDate!,
-        );
-        endTimeUtc = _localTimeToUtcTimeString(
-          _endLocalTime,
-          _selectedLocalDate!,
-        );
+        startTimeUtc = _localTimeToUtcTimeString(_startLocalTime);
+        endTimeUtc = _localTimeToUtcTimeString(_endLocalTime);
       }
 
       Map<String, dynamic> leaveData = {
         'barber_id': _selectedBarberId!,
         'salon_id': int.parse(widget.salonId),
-        'leave_date': utcDateStr,
+        'leave_date': dateStr,
         'leave_type': _leaveType,
         'reason': _reasonController.text.trim(),
         'status': _isEditMode ? widget.leaveToEdit!['status'] : 'pending',
@@ -4423,11 +4697,14 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
             (b) => b['id'] == _selectedBarberId,
             orElse: () => {'name': 'Unknown'},
           )['name'],
-          'leave_date': utcDateStr,
+          'leave_date': dateStr,
           'leave_type': _leaveType,
           'reason': _reasonController.text.trim(),
           'start_time': startTimeUtc,
           'end_time': endTimeUtc,
+          // an APPROVED leave that was changed may now cover other bookings
+          'needs_handling':
+              _isEditMode && widget.leaveToEdit!['status'] == 'approved',
         });
       }
     } catch (e) {
