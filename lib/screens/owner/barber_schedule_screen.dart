@@ -1235,6 +1235,7 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
     required String confirmMessage,
     required String doneMessage,
     Future<_ImpactResult> Function()? impactLoader,
+    Future<void> Function()? deleter,
   }) async {
     bool? confirm;
 
@@ -1256,7 +1257,11 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
     if (confirm != true || !mounted) return;
 
     try {
-      await supabase.from(table).delete().eq('id', item['id']);
+      if (deleter != null) {
+        await deleter();
+      } else {
+        await supabase.from(table).delete().eq('id', item['id']);
+      }
       if (!mounted) return;
 
       final barberId = item['barber_id'] as String?;
@@ -1537,15 +1542,33 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
   }
 
   /// Without the special break the normal breaks of that weekday apply again.
+  ///
+  /// A row made from the weekly breaks (a "day copy": the barber started,
+  /// skipped or moved a break on that day) is not a special break of its own:
+  /// deleting it removes all the day copies of that date, so the weekly
+  /// breaks apply again as a whole.
   Future<void> _deleteSpecialBreak(Map<String, dynamic> breakItem) {
     final date = DateTime.parse(breakItem['break_date']);
+    final isCopy = breakItem['source_break_id'] != null;
     return _deleteItem(
       table: 'barber_special_breaks',
       item: breakItem,
-      confirmTitle: 'Delete Special Break',
-      confirmMessage:
-          'Delete special break for ${DateFormat('yyyy-MM-dd').format(date)}?\n\nThe normal breaks of that weekday apply again on that date.',
-      doneMessage: 'Special break deleted',
+      confirmTitle: isCopy ? 'Back to the normal breaks' : 'Delete Special Break',
+      confirmMessage: isCopy
+          ? 'On ${DateFormat('yyyy-MM-dd').format(date)} the barber changed, skipped or started a break. Remove these one-day changes?\n\nThe normal breaks of that weekday apply again on that date.'
+          : 'Delete special break for ${DateFormat('yyyy-MM-dd').format(date)}?\n\nThe normal breaks of that weekday apply again on that date.',
+      doneMessage: isCopy ? 'Normal breaks restored' : 'Special break deleted',
+      deleter: !isCopy
+          ? null
+          : () async {
+              await supabase
+                  .from('barber_special_breaks')
+                  .delete()
+                  .eq('barber_id', breakItem['barber_id'])
+                  .eq('salon_id', breakItem['salon_id'])
+                  .eq('break_date', breakItem['break_date'])
+                  .not('source_break_id', 'is', null);
+            },
       impactLoader: () => _loadImpacts(
         supabase: supabase,
         salonId: int.parse(widget.salonId!),
@@ -2198,6 +2221,18 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
   }
 
   /// "Salon holiday - not applied" tag for a special row on a holiday date
+  Widget _breakTag(String text, Color color) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 2),
+      child: Text(
+        text,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 9, fontWeight: FontWeight.w600, color: color),
+      ),
+    );
+  }
+
   Widget _holidayTag(String holidayName) {
     return Padding(
       padding: const EdgeInsets.only(top: 2),
@@ -2370,6 +2405,15 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
                   style: TextStyle(fontSize: 9, color: Colors.teal[600]),
                 ),
                 if (holidayName != null) _holidayTag(holidayName),
+                if (breakItem['is_skipped'] == true)
+                  _breakTag('Skipped on this day', Colors.grey)
+                else if (breakItem['source_break_id'] != null)
+                  _breakTag(
+                    breakItem['is_fixed'] == true
+                        ? 'Day copy • time set on the day'
+                        : 'Day copy of the weekly break',
+                    Colors.blueGrey,
+                  ),
               ],
             ),
           ),
@@ -5207,6 +5251,7 @@ class _EditSpecialBreakDialogState extends State<_EditSpecialBreakDialog> {
             'start_time': startTimeString,
             'end_time': endTimeString,
             'break_type': _selectedBreakType,
+            'is_skipped': false, // an edited break is taken on that day
           })
           .eq('id', widget.breakItem['id']);
       if (mounted) Navigator.pop(context, {'success': true});

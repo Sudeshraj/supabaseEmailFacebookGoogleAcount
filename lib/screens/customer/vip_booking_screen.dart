@@ -25,13 +25,15 @@ import 'package:flutter_application_1/screens/subscription/widgets/pro_gate.dart
 //    salon-local date (TimezoneService *ForDate* methods).
 //
 // VIP RULES (decided by the database, this screen only shows them)
-//  - Customers pick their own start time. The candidate times (every 15 min,
-//    inside the barber's work window) are built here and checked by ONE
-//    database call: get_vip_start_options(). It uses the SAME function as
-//    create_vip_booking() (find_barber_slot), so a time that is shown as
-//    free is accepted at confirm, including the "VIP push" case: a time that
-//    squeezes in before a not-started VIP (<= 15 min overlap) is allowed and
-//    that VIP starts a few minutes later (marked with a clock icon).
+//  - Customers pick their own start time. The database sends ONLY the free
+//    "smart" start times with ONE call: get_vip_slots(). A time that would
+//    overlap a booking, VIP, break or leave is not offered at all, and every
+//    time is long enough for ALL the selected services.
+//  - Nothing already booked is ever moved by a new booking.
+//  - No grace time: a start time that has passed can not be booked.
+//  - Calendar days come from get_booking_calendar(p_is_vip: true) (holidays,
+//    schedules, leave and the salon's VIP window: 60 days unless changed).
+//  - One active booking per person per day, max 3 upcoming per salon.
 //  - create_vip_booking() validates the picked start again at confirm
 //    (SLOT_TAKEN / SLOT_PASSED / NO_SLOT / SALON_CLOSED / BARBER_UNAVAILABLE)
 //    -> back to the time step.
@@ -43,14 +45,12 @@ import 'package:flutter_application_1/screens/subscription/widgets/pro_gate.dart
 //  - STAFF MODE (owner / barber, extra 'staff_mode'): no customer Pro; the
 //    database checks the salon owner's package (see staff_booking.dart).
 //
-// SAFETY NETS (the app keeps working if the database is not fully updated)
-//  - get_vip_start_options missing -> falls back to is_barber_free_for()
-//    per time (strict: no VIP push).
+// SAFETY NETS
 //  - salons.timezone missing from the salon list -> read from the salons
 //    table. A salon whose timezone is unknown shows NO hours (never a wrong
 //    time).
 //  - The salon settings (timezone / currency) must be loaded before slots
-//    are built; if they can not be loaded the customer gets an error
+//    are shown; if they can not be loaded the customer gets an error
 //    instead of slots in the wrong timezone.
 // =====================================================================
 class VIPBookingScreen extends StatefulWidget {
@@ -99,8 +99,10 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
   bool _isDateUnavailable = false;
   String? _unavailableReason;
   bool _isCheckingDate = false;
-  bool _scheduleLoaded = false;
-  Set<int> _workingWeekdays = {};
+  bool _scheduleLoaded = false; // true = _openDates came from the database
+  Set<DateTime> _openDates = {};
+  DateTime? _lastBookableDate;
+  int? _calendarSalonId;
   int _calendarVersion = 0;
 
   // Step 3: Barber
@@ -124,10 +126,13 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
   bool get _staffMode => widget.initialSalon?['staff_mode'] == true;
   int get _firstStep => _staffMode ? 1 : 0;
   Timer? _dupDebounce;
+  Timer? _clockTick; // greys out slots whose time passes while the screen is open
   int _dupRequestId = 0; // ignores answers of an older duplicate check
 
   // Step 5: Time Slot (VIP)
   List<Map<String, dynamic>> _allTimeSlots = [];
+  // time that cannot be booked (passed / booked / break / leave): ONE block each
+  List<Map<String, dynamic>> _blockedParts = [];
   Map<String, dynamic>? _selectedSlot;
   bool _isLoadingSlots = false;
   String? _slotErrorMessage;
@@ -135,9 +140,6 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
   int _slotRequestId = 0; // ignores answers of an older request
   int _generatedVipNumber =
       0; // PREVIEW only; the DB gives the final number at confirm
-
-  /// Gap between the start times offered to the customer (minutes).
-  static const int _slotStepMinutes = 15;
 
   // Step 6: Confirm
   bool _isBooking = false;
@@ -160,10 +162,8 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
   String _userTimezone = '';
   String _selectedSalonTimezone = _kDefaultSalonTimezone;
 
-  /// How many days ahead a customer can book (calendar limit).
-  /// Must be >= the biggest "advance booking" offer the owner can create
-  /// (create offer screen: max 300 days).
-  static const int _kMaxBookingDays = 365;
+  /// Used only until the database sent the real VIP window of the salon.
+  static const int _kDefaultBookingDays = 60;
 
   /// "Try next day" never scans more than this many days after the picked date.
   static const int _kNextDaySearchDays = 30;
@@ -204,6 +204,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
     'NO_SLOT',
     'SALON_CLOSED',
     'BARBER_UNAVAILABLE',
+    'TOO_FAR',
   };
 
   // ═══════════════════════════════════════════════════
@@ -302,6 +303,9 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
   @override
   void initState() {
     super.initState();
+    _clockTick = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (mounted) setState(() {});
+    });
     _extractPreselectedFromInitialSalon();
     if (_staffMode) _currentStep = 1;
     _initialize();
@@ -322,6 +326,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
     _scrollController.dispose();
     _salonSearchDebounce?.cancel();
     _dupDebounce?.cancel();
+    _clockTick?.cancel();
     super.dispose();
   }
 
@@ -848,7 +853,9 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
       _isDateUnavailable = false;
       _isCheckingDate = false;
       _scheduleLoaded = false;
-      _workingWeekdays = {};
+      _openDates = {};
+      _lastBookableDate = null;
+      _calendarSalonId = null;
       _calendarVersion++;
       _barberAvailability = {};
       _childNameController.clear();
@@ -1451,74 +1458,101 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
 
   // ==================== STEP 2: DATE ====================
 
+  /// last day the calendar shows (the salon's booking window)
+  DateTime get _maxDate =>
+      _lastBookableDate ?? _addDays(_todayDate, _kDefaultBookingDays);
+
+  /// Holidays (for their names) + the bookable days of the salon.
   Future<void> _loadHolidays() async {
     if (_selectedSalon == null) return;
+    final salonId = _selectedSalon!['id'] as int;
+
+    if (_calendarSalonId != salonId) {
+      setState(() {
+        _calendarSalonId = salonId;
+        _scheduleLoaded = false;
+        _openDates = {};
+        _lastBookableDate = null;
+        _holidays = {};
+        _holidayNames = {};
+      });
+    }
+
     try {
       final response = await supabase
           .from('salon_holidays')
-          .select('holiday_date, name')
-          .eq('salon_id', _selectedSalon!['id']);
-      if (!mounted) return;
+          .select('holiday_date, name, is_recurring')
+          .eq('salon_id', salonId);
+      if (!mounted || _selectedSalon?['id'] != salonId) return;
       setState(() {
         _holidays.clear();
         _holidayNames.clear();
+        final year = _todayDate.year;
         for (var holiday in response) {
           // plain salon-local date (no timezone maths)
           final date = DateTime.parse(holiday['holiday_date']);
-          _holidays.add(date);
-          _holidayNames[date] = holiday['name'];
+          // a recurring holiday repeats on the same day every year
+          final dates = holiday['is_recurring'] == true
+              ? [
+                  DateTime(year, date.month, date.day),
+                  DateTime(year + 1, date.month, date.day),
+                ]
+              : [date];
+          for (final d in dates) {
+            _holidays.add(d);
+            _holidayNames[d] = holiday['name']?.toString() ?? '';
+          }
         }
       });
-
-      try {
-        final schedules = await supabase
-            .from('barber_schedules')
-            .select('day_of_week')
-            .eq('salon_id', _selectedSalon!['id'])
-            .eq('is_working', true);
-        if (!mounted) return;
-        setState(() {
-          _workingWeekdays = schedules
-              .map<int>((r) => (r['day_of_week'] as num).toInt())
-              .toSet();
-          _scheduleLoaded = true;
-        });
-      } catch (e) {
-        debugPrint('Error loading working weekdays: $e');
-        _scheduleLoaded = false;
-      }
-
-      await _ensureDefaultDate();
     } catch (e) {
       debugPrint('Error loading holidays: $e');
     }
+
+    try {
+      final calendar = await supabase.rpc(
+        'get_booking_calendar',
+        params: {'p_salon_id': salonId, 'p_is_vip': true},
+      );
+      if (!mounted || _selectedSalon?['id'] != salonId) return;
+      setState(() {
+        _openDates = (calendar['open_dates'] as List)
+            .map((d) => DateTime.parse(d.toString()))
+            .toSet();
+        _lastBookableDate = DateTime.parse(calendar['max_date'].toString());
+        _scheduleLoaded = true;
+        _calendarVersion++;
+      });
+    } catch (e) {
+      debugPrint('Error loading booking calendar: $e');
+    }
+
+    if (!mounted) return;
+    await _ensureDefaultDate();
   }
 
-  /// A day can be picked when it is not past (SALON time), not a holiday
-  /// and (if the schedule is known) at least one barber works that weekday.
+  /// A day can be picked when it is inside the booking window (SALON time) and
+  /// the database says somebody works on it.
   bool _isDaySelectable(DateTime date) {
     final d = DateTime(date.year, date.month, date.day);
-    if (d.isBefore(_todayDate)) return false;
-    if (_holidays.contains(d)) return false;
-    if (_scheduleLoaded && !_workingWeekdays.contains(d.weekday)) return false;
-    return true;
+    if (d.isBefore(_todayDate) || d.isAfter(_maxDate)) return false;
+    if (_scheduleLoaded) return _openDates.contains(d);
+    return !_holidays.contains(d);
   }
 
   DateTime? _firstSelectableDate() {
-    for (int i = 0; i <= _kMaxBookingDays; i++) {
-      final d = _addDays(_todayDate, i);
+    var d = _todayDate;
+    while (!d.isAfter(_maxDate)) {
       if (_isDaySelectable(d)) return d;
+      d = _addDays(d, 1);
     }
     return null;
   }
 
-  /// The next day AFTER [from] that can be booked
-  /// (skips holidays and non-working weekdays; max _kMaxBookingDays from today,
-  ///  the same limit as the calendar).
+  /// The next day AFTER [from] that can be booked (same limits as the
+  /// calendar).
   DateTime? _nextSelectableAfter(DateTime from) {
-    final maxDate = _addDays(_todayDate, _kMaxBookingDays);
     var d = _addDays(DateTime(from.year, from.month, from.day), 1);
-    while (!d.isAfter(maxDate)) {
+    while (!d.isAfter(_maxDate)) {
       if (_isDaySelectable(d)) return d;
       d = _addDays(d, 1);
     }
@@ -1543,34 +1577,19 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
   }
 
   Future<void> _checkDateAvailability(DateTime date) async {
-    if (_selectedSalon == null) return;
-    if (mounted) setState(() => _isCheckingDate = true);
-    try {
-      final schedules = await supabase
-          .from('barber_schedules')
-          .select('barber_id')
-          .eq('salon_id', _selectedSalon!['id'])
-          .eq('day_of_week', date.weekday)
-          .eq('is_working', true);
-      if (!mounted) return;
-      if (_selectedDate != null && !DateUtils.isSameDay(_selectedDate, date)) {
-        return;
-      }
-      setState(() {
-        _isCheckingDate = false;
-        _isDateUnavailable = schedules.isEmpty;
-        _unavailableReason = schedules.isEmpty
-            ? 'No barbers working on ${DateFormat('EEEE').format(date)}'
-            : null;
-        _barbersLoaded = false;
-        _availableBarbers = [];
-        _barberAvailability = {};
-        _selectedBarber = null;
-      });
-    } catch (e) {
-      debugPrint('Error checking date availability: $e');
-      if (mounted) setState(() => _isCheckingDate = false);
-    }
+    if (_selectedSalon == null || !mounted) return;
+    final closed = !_isDaySelectable(date);
+    setState(() {
+      _isCheckingDate = false;
+      _isDateUnavailable = closed;
+      _unavailableReason = closed
+          ? 'No barbers working on ${DateFormat('EEEE, MMM dd').format(date)}'
+          : null;
+      _barbersLoaded = false;
+      _availableBarbers = [];
+      _barberAvailability = {};
+      _selectedBarber = null;
+    });
   }
 
   // ==================== STEP 3: BARBER ====================
@@ -1829,7 +1848,8 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
           .select('id')
           .eq('customer_id', user.id)
           .eq('appointment_date', dateStr)
-          .not('status', 'in', '("cancelled","no_show")');
+          // only ACTIVE bookings count (a finished one does not)
+          .not('status', 'in', '("cancelled","no_show","completed")');
 
       final existing = childName.isEmpty
           ? await query.or('child_name.is.null,child_name.eq.')
@@ -1839,7 +1859,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
       if (!mounted || reqId != _dupRequestId) return;
       setState(() {
         _duplicateError = existing.isNotEmpty
-            ? '⚠️ You already have a booking for '
+            ? '⚠️ You already have an active booking for '
                   '${childName.isEmpty ? "yourself" : childName} '
                   'on ${DateFormat('MMM dd').format(_selectedDate!)}.'
             : null;
@@ -1868,166 +1888,12 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
 
   // ==================== STEP 5: TIME SLOT ====================
 
-  /// recurring UTC TIME text ('03:30:00', reference date) -> salon-local minutes
-  int _recurringLocalMin(String utcTime) {
-    final dt = TimezoneService.utcToLocalDateTimeRecurringWithTimezone(
-      utcTime,
-      _salonTz,
-    );
-    return dt.hour * 60 + dt.minute;
-  }
-
-  /// same, but an END time at local midnight means 24:00
-  int _recurringLocalEndMin(String utcTime) {
-    final m = _recurringLocalMin(utcTime);
-    return m == 0 ? 1440 : m;
-  }
-
-  String _hhmm(int minutes) =>
-      '${(minutes ~/ 60).toString().padLeft(2, '0')}:${(minutes % 60).toString().padLeft(2, '0')}';
-
   String _formatMin12(int minutes) {
     final h = (minutes ~/ 60) % 24;
     final m = minutes % 60;
     final period = h >= 12 ? 'PM' : 'AM';
     final displayHour = h % 12 == 0 ? 12 : h % 12;
     return '$displayHour:${m.toString().padLeft(2, '0')} $period';
-  }
-
-  /// Asks the DATABASE which candidate start times are free. ONE call.
-  /// It uses the same function as create_vip_booking(), so a time marked free
-  /// is accepted at confirm (including a "VIP push": the time squeezes in
-  /// before a not-started VIP, which then starts a few minutes later).
-  /// Returns a blocking reason ('SALON_CLOSED' / 'BARBER_UNAVAILABLE') when
-  /// the whole day is blocked, else null.
-  Future<String?> _markSlotsFromDb({
-    required List<Map<String, dynamic>> toCheck,
-    required String barberId,
-    required dynamic salonId,
-    required String dateStr,
-    required int duration,
-    required int requestId,
-  }) async {
-    if (toCheck.isEmpty) return null;
-
-    try {
-      final rows = await supabase
-          .rpc(
-            'get_vip_start_options',
-            params: {
-              'p_barber_id': barberId,
-              'p_salon_id': salonId,
-              'p_date': dateStr,
-              'p_duration': duration,
-              'p_start_mins': toCheck
-                  .map((s) => s['start_min'] as int)
-                  .toList(),
-            },
-          )
-          .timeout(const Duration(seconds: 20));
-
-      if (!mounted || requestId != _slotRequestId) return null;
-
-      final Map<int, Map<String, dynamic>> byMin = {};
-      for (final r in (rows as List)) {
-        final m = Map<String, dynamic>.from(r as Map);
-        byMin[(m['start_min'] as num).toInt()] = m;
-      }
-
-      final reasons = <String>{};
-      for (final slot in toCheck) {
-        final r = byMin[slot['start_min'] as int];
-        final status = r?['status']?.toString() ?? 'TAKEN';
-        reasons.add(status);
-
-        if (status == 'FREE') {
-          slot['is_available'] = true;
-          slot['is_push'] = r?['push'] == true;
-        } else if (status == 'SLOT_PASSED') {
-          slot['is_past'] = true;
-          slot['status_text'] = 'Time Passed';
-        } else {
-          slot['is_booked'] = true;
-          slot['status_text'] = 'Booked';
-        }
-      }
-
-      if (reasons.length == 1) {
-        final only = reasons.first;
-        if (only == 'SALON_CLOSED' || only == 'BARBER_UNAVAILABLE') {
-          return only;
-        }
-      }
-      return null;
-    } on PostgrestException catch (e) {
-      final bool missing =
-          e.code == 'PGRST202' ||
-          e.code == '42883' ||
-          e.message.contains('get_vip_start_options');
-      if (!missing) rethrow;
-
-      // database not fully updated: strict per-time check (no VIP push)
-      debugPrint('⚠️ [VIP] get_vip_start_options missing → legacy check');
-      await _markSlotsLegacy(
-        toCheck: toCheck,
-        barberId: barberId,
-        salonId: salonId,
-        dateStr: dateStr,
-        requestId: requestId,
-      );
-      return null;
-    }
-  }
-
-  /// Fallback: one is_barber_free_for() call per time (no VIP push).
-  Future<void> _markSlotsLegacy({
-    required List<Map<String, dynamic>> toCheck,
-    required String barberId,
-    required dynamic salonId,
-    required String dateStr,
-    required int requestId,
-  }) async {
-    int failedChecks = 0;
-    const int batchSize = 6;
-
-    for (int i = 0; i < toCheck.length; i += batchSize) {
-      final chunk = toCheck.skip(i).take(batchSize).toList();
-      await Future.wait(
-        chunk.map((slot) async {
-          try {
-            final free = await supabase
-                .rpc(
-                  'is_barber_free_for',
-                  params: {
-                    'p_barber_id': barberId,
-                    'p_salon_id': salonId,
-                    'p_date': dateStr,
-                    'p_start': slot['utc_start_time'],
-                    'p_end': slot['utc_end_time'],
-                  },
-                )
-                .timeout(const Duration(seconds: 15));
-            if (free == true) {
-              slot['is_available'] = true;
-              slot['is_push'] = false;
-            } else {
-              slot['is_booked'] = true;
-              slot['status_text'] = 'Booked';
-            }
-          } catch (e) {
-            failedChecks++;
-            debugPrint('⚠️ [VIP] is_barber_free_for failed: $e');
-            slot['is_booked'] = true;
-            slot['status_text'] = 'Unavailable';
-          }
-        }),
-      );
-      if (!mounted || requestId != _slotRequestId) return;
-    }
-
-    if (toCheck.isNotEmpty && failedChecks == toCheck.length) {
-      throw Exception('Could not check the barber availability');
-    }
   }
 
   Future<void> _loadAvailableSlots() async {
@@ -2114,136 +1980,33 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
           .toString();
       final salonId = _selectedSalon!['id'];
 
-      // ---- 1. the barber's work window for this date (salon rules) ----
-      final scheduleResult = await supabase
+      // the DATABASE builds the free start times (same rules as the confirm)
+      final result = await supabase
           .rpc(
-            'get_barber_effective_schedule',
+            'get_vip_slots',
             params: {
               'p_barber_id': barberId,
               'p_salon_id': salonId,
               'p_date': dateStr,
+              'p_duration': totalDuration,
             },
           )
-          .timeout(const Duration(seconds: 15));
+          .timeout(const Duration(seconds: 20));
 
       if (!mounted || requestId != _slotRequestId) return;
+      if (result == null) throw Exception('No response');
 
-      Map<String, dynamic> schedule = {};
-      if (scheduleResult is List && scheduleResult.isNotEmpty) {
-        final first = scheduleResult[0];
-        if (first is Map) schedule = Map<String, dynamic>.from(first);
-      } else if (scheduleResult is Map) {
-        schedule = Map<String, dynamic>.from(scheduleResult);
-      }
-
-      if (schedule['is_salon_holiday'] == true ||
-          schedule['salon_open_time'] == null) {
-        setState(() {
-          _slotErrorMessage =
-              'Salon is closed on $dayText.\n\nPlease select another date.';
-          _slotErrorType = 'salon_closed';
-          _isLoadingSlots = false;
-        });
-        return;
-      }
-
-      if (schedule['leave_type'] == 'full_day') {
-        setState(() {
-          _slotErrorMessage =
-              '${_selectedBarber!['full_name']} is on leave on $dayText.\n\nPlease select another barber.';
-          _slotErrorType = 'barber';
-          _isLoadingSlots = false;
-        });
-        return;
-      }
-
-      final String? workStartUtc = schedule['work_start']?.toString();
-      final String? workEndUtc = schedule['work_end']?.toString();
-      if (workStartUtc == null || workEndUtc == null) {
-        setState(() {
-          _slotErrorMessage =
-              '${_selectedBarber!['full_name']} is not working on $dayText.\n\nPlease select another barber.';
-          _slotErrorType = 'barber';
-          _isLoadingSlots = false;
-        });
-        return;
-      }
-
-      // work window, clamped to the salon's own opening hours
-      int winStart = _recurringLocalMin(workStartUtc);
-      int winEnd = _recurringLocalEndMin(workEndUtc);
-
-      final String? salonOpenUtc = schedule['salon_open_time']?.toString();
-      final String? salonCloseUtc = schedule['salon_close_time']?.toString();
-      if (salonOpenUtc != null && salonOpenUtc.isNotEmpty) {
-        final so = _recurringLocalMin(salonOpenUtc);
-        if (so > winStart) winStart = so;
-      }
-      if (salonCloseUtc != null && salonCloseUtc.isNotEmpty) {
-        final sc = _recurringLocalEndMin(salonCloseUtc);
-        if (sc < winEnd) winEnd = sc;
-      }
-
-      // Break (only used to LABEL a time as "Break")
-      int? breakStartMin;
-      int? breakEndMin;
-      final String? bStart = schedule['lunch_break_start']?.toString();
-      final String? bEnd = schedule['lunch_break_end']?.toString();
-      if (bStart != null &&
-          bStart.isNotEmpty &&
-          bEnd != null &&
-          bEnd.isNotEmpty) {
-        breakStartMin = _recurringLocalMin(bStart);
-        breakEndMin = _recurringLocalEndMin(bEnd);
-      }
-      final bool specialBreak = schedule['has_special_break'] == true;
-
-      // ---- 2. candidate start times (salon-local minutes) ----
-      // the work start itself + clean times (every 15 min) inside the window
-      final bool isToday = DateUtils.isSameDay(date, _todayDate);
-      final now = _salonNow;
-      final int nowMin = isToday ? now.hour * 60 + now.minute : -1;
-
-      final Set<int> startSet = {winStart};
-      final int firstAligned =
-          ((winStart + _slotStepMinutes - 1) ~/ _slotStepMinutes) *
-          _slotStepMinutes;
-      for (int s = firstAligned; s < winEnd; s += _slotStepMinutes) {
-        startSet.add(s);
-      }
-      final List<int> starts =
-          startSet
-              .where(
-                (s) =>
-                    s + totalDuration <= winEnd && // fits before closing
-                    s + totalDuration < 1440, // the DB can not take midnight
-              )
-              .toList()
-            ..sort();
+      final data = Map<String, dynamic>.from(result as Map);
+      final status = data['status']?.toString() ?? '';
+      final rows = (data['slots'] as List?) ?? const [];
 
       final List<Map<String, dynamic>> slots = [];
-      for (final int start in starts) {
+      for (final r in rows) {
+        final row = Map<String, dynamic>.from(r as Map);
+        final int start = (row['start_min'] as num).toInt();
         final int end = start + totalDuration;
-
-        // the database allows a start up to 15 min in the past; clearly
-        // passed times are labelled here, the rest is decided by the database
-        final bool isPast = isToday && start < nowMin - 15;
-        final bool isBreak =
-            breakStartMin != null &&
-            breakEndMin != null &&
-            start < breakEndMin &&
-            end > breakStartMin;
-
-        final utcStart = TimezoneService.localToUtcTimeForDateWithTimezone(
-          _hhmm(start),
-          date,
-          tz,
-        );
-        final utcEnd = TimezoneService.localToUtcTimeForDateWithTimezone(
-          _hhmm(end),
-          date,
-          tz,
-        );
+        final String utcStart = row['start_utc'].toString();
+        final String utcEnd = row['end_utc'].toString();
 
         String? userStart;
         String? userEnd;
@@ -2271,78 +2034,70 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
           'user_end_time': userEnd,
           'utc_start_time': utcStart,
           'utc_end_time': utcEnd,
-          'is_past': isPast,
-          'is_break': isBreak && !isPast,
-          'is_booked': false,
-          'is_available': false,
-          'is_push': false,
-          'status_text': isPast
-              ? 'Time Passed'
-              : (isBreak ? (specialBreak ? 'Special Break' : 'Break') : ''),
           'duration': totalDuration,
         });
       }
 
-      // ---- 3. ask the database which candidates are really free ----
-      final toCheck = slots
-          .where((s) => s['is_past'] != true && s['is_break'] != true)
-          .toList();
-
-      final String? dayBlock = await _markSlotsFromDb(
-        toCheck: toCheck,
-        barberId: barberId,
-        salonId: salonId,
-        dateStr: dateStr,
-        duration: totalDuration,
-        requestId: requestId,
-      );
-      if (!mounted || requestId != _slotRequestId) return;
-
-      if (dayBlock == 'SALON_CLOSED') {
-        setState(() {
-          _slotErrorMessage =
-              'Salon is closed on $dayText.\n\nPlease select another date.';
-          _slotErrorType = 'salon_closed';
-          _isLoadingSlots = false;
-        });
-        return;
+      // unavailable parts of the day: same kind, touching / overlapping -> one block
+      final List<Map<String, dynamic>> blocked = [];
+      final rawBlocked = ((data['blocked'] as List?) ?? const [])
+          .map((b) => Map<String, dynamic>.from(b as Map))
+          .toList()
+        ..sort(
+          (a, b) =>
+              (a['start_min'] as num).compareTo(b['start_min'] as num),
+        );
+      for (final b in rawBlocked) {
+        final int bs = (b['start_min'] as num).toInt();
+        final int be = (b['end_min'] as num).toInt();
+        final String kind = b['kind']?.toString() ?? 'booked';
+        final int at = blocked.lastIndexWhere((x) => x['kind'] == kind);
+        if (at >= 0 && (blocked[at]['end_min'] as int) >= bs) {
+          if (be > (blocked[at]['end_min'] as int)) {
+            blocked[at]['end_min'] = be;
+          }
+        } else {
+          blocked.add({'kind': kind, 'start_min': bs, 'end_min': be});
+        }
       }
-      if (dayBlock == 'BARBER_UNAVAILABLE') {
-        setState(() {
-          _slotErrorMessage =
-              '${_selectedBarber!['full_name']} is not available on $dayText.\n\nPlease select another barber.';
-          _slotErrorType = 'barber';
-          _isLoadingSlots = false;
-        });
-        return;
-      }
-
-      final availableSlots = slots
-          .where((s) => s['is_available'] == true)
-          .toList();
 
       String? errorMessage;
       String? errorType;
 
-      if (slots.isEmpty) {
-        errorMessage =
-            'Your $totalDuration min of services do not fit into the working hours on $dayText.\n\nPlease try another date or fewer services.';
-        errorType = 'date_full';
-      } else if (availableSlots.isEmpty) {
-        final allPast = slots.every((s) => s['is_past'] == true);
-        if (allPast) {
+      switch (status) {
+        case 'SALON_CLOSED':
+          errorMessage =
+              'Salon is closed on $dayText.\n\nPlease select another date.';
+          errorType = 'salon_closed';
+          break;
+        case 'BARBER_UNAVAILABLE':
+          errorMessage =
+              '${_selectedBarber!['full_name']} is not available on $dayText.\n\nPlease select another barber.';
+          errorType = 'barber';
+          break;
+        case 'TOO_FAR':
+          errorMessage =
+              'VIP bookings are not open for $dayText yet.\n\nPlease select an earlier date.';
+          errorType = 'date';
+          unawaited(_loadHolidays());
+          break;
+        case 'PAST_DATE':
+        case 'PASSED':
           errorMessage =
               'All VIP times on $dayText have passed.\n\nPlease select another date.';
-          errorType = 'overflow';
-        } else {
-          errorMessage =
-              'No free VIP time on $dayText for your $totalDuration min of services.\n\nPlease try the next day or choose another date or barber.';
           errorType = 'date_full';
-        }
+          break;
+        default:
+          if (slots.isEmpty) {
+            errorMessage =
+                'No free VIP time on $dayText for your $totalDuration min of services.\n\nPlease try the next day or choose another date or barber.';
+            errorType = 'date_full';
+          }
       }
 
       setState(() {
         _allTimeSlots = slots;
+        _blockedParts = blocked;
         _slotErrorMessage = errorMessage;
         _slotErrorType = errorType;
         _isLoadingSlots = false;
@@ -2356,6 +2111,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
             'Failed to load time slots.\n\nError: ${e.toString().replaceFirst('Exception: ', '')}';
         _slotErrorType = 'general';
         _allTimeSlots = [];
+        _blockedParts = [];
       });
     } finally {
       if (mounted && requestId == _slotRequestId && _isLoadingSlots) {
@@ -2368,11 +2124,20 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
   /// (Other customers' bookings are private, so the number is calculated by
   ///  get_vip_preview_number(). The FINAL number is given at confirm.)
   Future<void> _selectSlot(Map<String, dynamic> slot) async {
-    if (slot['is_available'] != true) return;
     if (_selectedBarber == null ||
         _selectedSalon == null ||
         _selectedDate == null) {
       return;
+    }
+
+    // no grace time for VIP: the screen was open while this time passed
+    if (DateUtils.isSameDay(_selectedDate, _todayDate)) {
+      final now = _salonNow;
+      if ((slot['start_min'] as int) < now.hour * 60 + now.minute) {
+        _showInfoSnack(_slotRecoveryMessage('SLOT_PASSED'));
+        await _loadAvailableSlots();
+        return;
+      }
     }
 
     setState(() {
@@ -2393,6 +2158,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
           'p_salon_id': _selectedSalon!['id'],
           'p_date': DateFormat('yyyy-MM-dd').format(_selectedDate!),
           'p_utc_start': slot['utc_start_time'],
+          'p_duration': slot['duration'],
         },
       );
 
@@ -2923,6 +2689,8 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
         return 'The salon is closed on this date.';
       case 'BARBER_UNAVAILABLE':
         return 'The barber is not available on this date.';
+      case 'TOO_FAR':
+        return 'VIP bookings are not open for this date yet.';
       default:
         return 'Please pick the time again.';
     }
@@ -3233,6 +3001,13 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
             oldTotalNow,
             _finalTotalPrice,
           );
+          return;
+        }
+
+        // booking rules: show the database message as it is
+        if (errorCode == 'BOOKING_LIMIT' || errorCode == 'DUPLICATE_BOOKING') {
+          setState(() => _isBooking = false);
+          _showErrorSnack(errorMessage);
           return;
         }
 
@@ -5711,7 +5486,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
   Widget _buildDateSelectionStep() {
     final isDark = context.isDarkMode;
     final today = _todayDate;
-    final maxDate = _addDays(today, _kMaxBookingDays);
+    final maxDate = _maxDate;
 
     final firstSelectable = _firstSelectableDate();
     final noDatesAvailable = _scheduleLoaded && firstSelectable == null;
@@ -5888,7 +5663,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                         const SizedBox(width: 10),
                         Expanded(
                           child: Text(
-                            'No dates available in the next $_kMaxBookingDays days.',
+                            'No dates available until ${DateFormat('MMM dd').format(maxDate)}.',
                             style: TextStyle(
                               color: isDark
                                   ? Colors.orange.shade300
@@ -6130,10 +5905,18 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
   ) {
     final reasons = <String>[];
 
-    if (_scheduleLoaded) {
+    if (_scheduleLoaded && _openDates.isNotEmpty) {
+      reasons.add(
+        'VIP bookings are open until ${DateFormat('MMM dd').format(maxDate)}',
+      );
+    }
+
+    // weekdays on which no date of the booking window is open
+    if (_scheduleLoaded && maxDate.difference(today).inDays >= 13) {
+      final openWeekdays = _openDates.map((d) => d.weekday).toSet();
       final closedDays = <int>[
         for (int d = 1; d <= 7; d++)
-          if (!_workingWeekdays.contains(d)) d,
+          if (!openWeekdays.contains(d)) d,
       ];
       if (closedDays.isNotEmpty && closedDays.length < 7) {
         final names = closedDays
@@ -7016,15 +6799,9 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
 
   Widget _buildTimeSlotStep() {
     final isDark = context.isDarkMode;
-    final availableSlots = _allTimeSlots
-        .where((s) => s['is_available'] == true)
-        .toList();
-    final unavailableSlots = _allTimeSlots
-        .where((s) => s['is_available'] != true)
-        .toList();
+    final availableSlots = _allTimeSlots; // the database sends free times only
     final canContinue =
         _selectedSlot != null && !_isLoadingSlots && _slotErrorMessage == null;
-    final bool anyPushSlot = availableSlots.any((s) => s['is_push'] == true);
 
     return Column(
       children: [
@@ -7035,9 +6812,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
               ? Center(
                   child: CircularProgressIndicator(color: AppTheme.primary),
                 )
-              : (_slotErrorMessage != null ||
-                    _allTimeSlots.isEmpty ||
-                    _allTimeSlots.every((s) => s['is_available'] != true))
+              : (_slotErrorMessage != null || _allTimeSlots.isEmpty)
               ? _buildNoSlotsState(isDark)
               : SingleChildScrollView(
                   padding: const EdgeInsets.all(16),
@@ -7157,21 +6932,6 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                                         ),
                                       ),
                                     ),
-                                  if (_selectedSlot!['is_push'] == true)
-                                    Padding(
-                                      padding: const EdgeInsets.only(top: 8),
-                                      child: Text(
-                                        '⏱ The VIP booked right after this time will start a few minutes later.',
-                                        textAlign: TextAlign.center,
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          color: isDark
-                                              ? Colors.orange.shade300
-                                              : Colors.orange.shade800,
-                                          fontWeight: FontWeight.w500,
-                                        ),
-                                      ),
-                                    ),
                                   const SizedBox(height: 12),
                                   Text(
                                     _generatedVipNumber > 0
@@ -7207,17 +6967,87 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                           alignment: WrapAlignment.center,
                           spacing: 12,
                           runSpacing: 12,
-                          children: availableSlots.map((slot) {
+                          children: (<Map<String, dynamic>>[
+                            ...availableSlots,
+                            ..._blockedParts.map((b) => {...b, 'blocked': true}),
+                          ]..sort(
+                              (a, b) => (a['start_min'] as int).compareTo(
+                                b['start_min'] as int,
+                              ),
+                            )).map((slot) {
+                            if (slot['blocked'] == true) {
+                              final String kind = slot['kind'] as String;
+                              final String label = kind == 'passed'
+                                  ? 'Time passed'
+                                  : kind == 'break'
+                                  ? 'Break'
+                                  : kind == 'leave'
+                                  ? 'Not available'
+                                  : 'Booked';
+                              return Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 12,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: isDark
+                                      ? const Color(0xFF1E1E1E)
+                                      : Colors.grey.shade200,
+                                  borderRadius: BorderRadius.circular(25),
+                                  border: Border.all(
+                                    color: isDark
+                                        ? Colors.white12
+                                        : Colors.grey.shade300,
+                                  ),
+                                ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      '${_formatMin12(slot['start_min'] as int)} - ${_formatMin12(slot['end_min'] as int)}',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        color: isDark
+                                            ? Colors.white38
+                                            : Colors.grey.shade500,
+                                        decoration: TextDecoration.lineThrough,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      label,
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        color: isDark
+                                            ? Colors.white38
+                                            : Colors.grey.shade500,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }
                             final isSelected =
                                 _selectedSlot != null &&
                                 _selectedSlot!['start_min'] ==
                                     slot['start_min'];
                             final displayTime = slot['start_time_display'];
                             final displayEnd = slot['end_time_display'];
-                            final bool isPush = slot['is_push'] == true;
+                            // today: a start that has passed is shown disabled
+                            final nowSalon = _salonNow;
+                            final isPassed =
+                                _selectedDate != null &&
+                                DateUtils.isSameDay(
+                                  _selectedDate,
+                                  _todayDate,
+                                ) &&
+                                (slot['start_min'] as int) <
+                                    nowSalon.hour * 60 + nowSalon.minute;
 
                             return ElevatedButton(
-                              onPressed: () => _selectSlot(slot),
+                              onPressed: isPassed
+                                  ? null
+                                  : () => _selectSlot(slot),
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: isSelected
                                     ? AppTheme.primary
@@ -7232,11 +7062,9 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                                   side: BorderSide(
                                     color: isSelected
                                         ? AppTheme.primary
-                                        : (isPush
-                                              ? Colors.orange.shade400
-                                              : AppTheme.primary.withValues(
-                                                  alpha: 0.5,
-                                                )),
+                                        : AppTheme.primary.withValues(
+                                            alpha: 0.5,
+                                          ),
                                     width: 1.5,
                                   ),
                                 ),
@@ -7265,9 +7093,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
-                                    isPush
-                                        ? 'until $displayEnd ⏱'
-                                        : 'until $displayEnd',
+                                    'until $displayEnd',
                                     style: TextStyle(
                                       fontSize: 10,
                                       color: isSelected
@@ -7277,116 +7103,6 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                                             ),
                                     ),
                                   ),
-                                ],
-                              ),
-                            );
-                          }).toList(),
-                        ),
-                        if (anyPushSlot) ...[
-                          const SizedBox(height: 14),
-                          Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(
-                              color: Colors.orange.withValues(alpha: 0.08),
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(
-                                color: Colors.orange.withValues(alpha: 0.3),
-                              ),
-                            ),
-                            child: Text(
-                              '⏱  Times marked ⏱ fit in just before the next VIP. That VIP will start a few minutes later (they are notified).',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: isDark
-                                    ? Colors.orange.shade300
-                                    : Colors.orange.shade800,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                      if (unavailableSlots.isNotEmpty) ...[
-                        const SizedBox(height: 24),
-                        Text(
-                          'Unavailable Slots',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                            color: isDark ? Colors.white60 : Colors.grey,
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        Wrap(
-                          alignment: WrapAlignment.center,
-                          spacing: 12,
-                          runSpacing: 12,
-                          children: unavailableSlots.map((slot) {
-                            final displayTime = slot['start_time_display'];
-                            final statusText = slot['status_text'] ?? '';
-                            final isBooked = slot['is_booked'] == true;
-                            final isBreak = slot['is_break'] == true;
-                            final isPast = slot['is_past'] == true;
-
-                            String displayStatus = '';
-                            Color statusColor = Colors.grey[500]!;
-
-                            if (isBooked) {
-                              displayStatus = statusText.toString().isNotEmpty
-                                  ? statusText.toString()
-                                  : 'Booked';
-                              statusColor = Colors.red.shade400;
-                            } else if (isBreak) {
-                              displayStatus = 'Break';
-                              statusColor = Colors.orange.shade600;
-                            } else if (isPast) {
-                              displayStatus = 'Time Passed';
-                              statusColor = Colors.grey[500]!;
-                            } else if (statusText.toString().isNotEmpty) {
-                              displayStatus = statusText.toString();
-                            }
-
-                            return Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                                vertical: 10,
-                              ),
-                              decoration: BoxDecoration(
-                                color: isDark
-                                    ? const Color(0xFF2A2A2A)
-                                    : Colors.grey[100],
-                                borderRadius: BorderRadius.circular(25),
-                                border: Border.all(
-                                  color: isDark
-                                      ? Colors.grey[700]!
-                                      : Colors.grey[300]!,
-                                ),
-                              ),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    displayTime,
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      color: isDark
-                                          ? Colors.white70
-                                          : Colors.grey[500],
-                                      decoration: TextDecoration.lineThrough,
-                                    ),
-                                  ),
-                                  if (displayStatus.isNotEmpty)
-                                    Padding(
-                                      padding: const EdgeInsets.only(top: 2),
-                                      child: Text(
-                                        displayStatus,
-                                        style: TextStyle(
-                                          fontSize: 10,
-                                          color: statusColor,
-                                          fontWeight: FontWeight.w500,
-                                        ),
-                                      ),
-                                    ),
                                 ],
                               ),
                             );
@@ -7421,7 +7137,6 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
     final errorType = _slotErrorType ?? 'general';
     final showDateButtons =
         errorType == 'date' ||
-        errorType == 'overflow' ||
         errorType == 'salon_closed' ||
         errorType == 'date_full';
     final showBarberButton = errorType == 'barber';

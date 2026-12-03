@@ -5,7 +5,6 @@ import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:intl/intl.dart';
-import '../../services/notification_service.dart';
 import '../../services/timezone_service.dart';
 import '../../widgets/customer_choice_dialog.dart';
 import '../../extensions/context_extensions.dart';
@@ -131,7 +130,6 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
   static const String _kDefaultSalonTimezone = 'Asia/Colombo';
 
   final supabase = Supabase.instance.client;
-  final NotificationService _notificationService = NotificationService();
 
   bool _isLoading = true;
   // set when the salon settings / leaves could not be loaded
@@ -933,25 +931,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
       return false;
     }
 
-    final customerId = appointment['customer_id'];
-    if (customerId != null) {
-      try {
-        final date = appointment['appointment_date']?.toString();
-        await _notificationService.sendAppointmentReassigned(
-          customerId: customerId,
-          newBarberName: barber['name'],
-          appointmentDate: _formatLeaveDate(date),
-          appointmentTime: _formatApptTime(
-            appointment['start_time']?.toString(),
-            date,
-          ),
-          appointmentId: id,
-          bookingNumber: appointment['booking_number'] ?? '',
-        );
-      } catch (e) {
-        debugPrint('⚠️ Notification failed: $e');
-      }
-    }
+    // the customer is told by the database (reassign_appointment_to_barber)
     return true;
   }
 
@@ -985,32 +965,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
       return false;
     }
 
-    final customerId = appointment['customer_id'];
-    if (customerId != null) {
-      try {
-        final newDate = res['new_date']?.toString();
-        int queueNumber = 1;
-        try {
-          final row = await supabase
-              .from('appointments')
-              .select('queue_number')
-              .eq('id', id)
-              .maybeSingle();
-          queueNumber = (row?['queue_number'] as num?)?.toInt() ?? 1;
-        } catch (_) {}
-
-        await _notificationService.sendAppointmentMoved(
-          customerId: customerId,
-          newDate: _formatLeaveDate(newDate),
-          queueNumber: queueNumber,
-          appointmentId: id,
-          bookingNumber: appointment['booking_number'] ?? '',
-          oldDate: _formatLeaveDate(appointment['appointment_date']?.toString()),
-        );
-      } catch (e) {
-        debugPrint('⚠️ Notification failed: $e');
-      }
-    }
+    // the customer is told by the database (move_appointment_to_next_day)
     return true;
   }
 
@@ -1020,46 +975,20 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
     String reason,
   ) async {
     final id = (appointment['id'] as num).toInt();
+    final user = supabase.auth.currentUser;
+    if (user == null) return false;
 
-    final updated = await supabase
-        .from('appointments')
-        .update({
-          'status': 'cancelled',
-          'cancel_reason': reason,
-          'cancelled_by': supabase.auth.currentUser?.id,
-        })
-        .eq('id', id)
-        .inFilter('status', ['pending', 'confirmed'])
-        .select('id');
-
-    if ((updated as List).isEmpty) return false;
-
-    // renumber the queue of that day (best effort)
-    try {
-      await supabase.rpc(
-        'assign_queue_numbers_with_shift',
-        params: {
-          'p_barber_id': barberId,
-          'p_appointment_date': appointment['appointment_date'].toString(),
-        },
-      );
-    } catch (e) {
-      debugPrint('⚠️ Queue renumber failed: $e');
-    }
-
-    final customerId = appointment['customer_id'];
-    if (customerId != null) {
-      try {
-        await _notificationService.sendAppointmentCancelled(
-          customerId: customerId,
-          reason: reason,
-          appointmentId: id,
-          bookingNumber: appointment['booking_number'] ?? '',
-          cancelledBy: 'System',
-        );
-      } catch (e) {
-        debugPrint('⚠️ Notification failed: $e');
-      }
+    // the database cancels, restores offers, keeps queue numbers right and
+    // tells the customer (a direct table update is blocked on purpose)
+    final res = await supabase.rpc('cancel_booking_and_reorder', params: {
+      'p_appointment_id': id,
+      'p_cancelled_by': user.id,
+      'p_cancel_reason': reason,
+      'p_role': 'owner',
+    });
+    if (res is! Map || res['success'] != true) {
+      debugPrint('⚠️ Cancel failed: ${res is Map ? res['message'] : res}');
+      return false;
     }
     return true;
   }

@@ -3,8 +3,10 @@
 // so both screens look and behave exactly the same (mobile + web).
 // MOVE and REASSIGN show only on a screen that passes those handlers (owner).
 //
-// START asks about a running customer and about breaks / leave in the way
-// (dialogs: widgets/day_timeline_ui.dart).
+// START asks about a running customer, about earlier customers who have not
+// arrived (Next / Later / No-show) and about breaks / leave in the way.
+// END pressed long after the expected end asks when it really ended.
+// (dialogs: widgets/day_timeline_ui.dart)
 //
 // Required pubspec: cached_network_image, supabase_flutter, pdf, printing
 // (bill_service.dart is the same file from the previous step)
@@ -132,9 +134,11 @@ class ApptFlags {
   final bool isToday;
   final bool isPastDate;
   final bool timeReached;
+  final String? _passedAt;
 
   ApptFlags(Appt a)
       : status = (a['status'] as String?) ?? 'pending',
+        _passedAt = a['passed_at'] as String?,
         payment = (a['payment_status'] as String?) ?? 'unpaid',
         isToday = a['is_today'] != false,
         isPastDate = a['is_past_date'] == true,
@@ -151,7 +155,12 @@ class ApptFlags {
   bool get isLive => isWaiting || isInProgress || isCompleted;
   bool get isPendingPayment => isCompleted && !isPaid;
 
+  /// "Passed": a later customer was started first because this one had not
+  /// arrived. The booking stays open.
+  bool get isPassed => isWaiting && !isPastDate && _passedAt != null;
+
   bool get canStart => isWaiting && isToday;
+  bool get canReturn => isPassed && isToday;
   bool get canNoShow => isWaiting && timeReached;
   bool get canMove => isWaiting;
   bool get canReassign => isWaiting && !isPastDate;
@@ -572,7 +581,8 @@ class ApptHandlers {
       onBill,
       onServices,
       onNoShow,
-      onCancel;
+      onCancel,
+      onReturn; // passed customer is back in the queue
 
   /// Owner only: leave these out to hide the buttons.
   final VoidCallback? onMove, onReassign;
@@ -585,6 +595,7 @@ class ApptHandlers {
     required this.onServices,
     required this.onNoShow,
     required this.onCancel,
+    required this.onReturn,
     this.onMove,
     this.onReassign,
   });
@@ -661,6 +672,8 @@ class ApptActionBar extends StatelessWidget {
       if (f.canEdit)
         _outlined('SERVICES', Icons.add_circle_outline, AppTheme.primary,
             h.onServices),
+      if (f.canReturn)
+        _outlined('BACK TO QUEUE', Icons.undo_rounded, Colors.blue, h.onReturn),
       if (f.canNoShow)
         _outlined('NO-SHOW', Icons.person_off_outlined, Colors.deepOrange,
             h.onNoShow),
@@ -1135,6 +1148,8 @@ class ApptCard extends StatelessWidget {
 List<Widget> _warningChips(Appt a) {
   if (!ApptFlags(a).isWaiting) return const [];
   return [
+    if (ApptFlags(a).isPassed)
+      const ApptChip('PASSED', Colors.brown, icon: Icons.directions_walk),
     if (a['needs_attention'] == true)
       const ApptChip('NEEDS ATTENTION', Colors.red, icon: Icons.warning_amber),
     if (a['past_close'] == true)
@@ -1252,6 +1267,7 @@ void showApptDetails(
         onServices: wrap(h.onServices),
         onNoShow: wrap(h.onNoShow),
         onCancel: wrap(h.onCancel),
+        onReturn: wrap(h.onReturn),
         onMove: h.onMove == null ? null : wrap(h.onMove!),
         onReassign: h.onReassign == null ? null : wrap(h.onReassign!),
       );
@@ -1421,6 +1437,9 @@ class _DetailsBody extends StatelessWidget {
               ),
           ],
         ),
+        if (f.isPassed)
+          _warningText(
+              'Not here when the time came, so another customer was started first. The booking is still open: please come as soon as possible.'),
         if (f.isWaiting && apt['needs_attention'] == true)
           _warningText(
               'A holiday, leave or schedule change affects this booking.'),
@@ -1797,11 +1816,11 @@ class ApptActions {
     );
     if (!ok || !context.mounted) return false;
 
-    // answers about breaks / leave, collected one by one
+    // answers about earlier customers and breaks / leave, collected one by one
     final choices = <Map<String, String>>[];
     var changed = false; // something else was saved on the way
     try {
-      for (var round = 0; round < 8; round++) {
+      for (var round = 0; round < 12; round++) {
         final res = await _sb.rpc('adjust_on_appointment_start', params: {
           'p_appointment_id': apt['id'],
           'p_actual_start_time': null, // the server clock, not the phone's
@@ -1813,13 +1832,20 @@ class ApptActions {
           final d = (res['start_delay_minutes'] as num?)?.toInt() ?? 0;
           // server action succeeded; screen may be gone -> still report change
           if (!context.mounted) return true;
+          final passed = (res['passed_count'] as num?)?.toInt() ?? 0;
+          final noShows = (res['no_show_count'] as num?)?.toInt() ?? 0;
+          final extra = [
+            if (passed > 0) '$passed customer(s) marked PASSED',
+            if (noShows > 0) '$noShows marked no-show',
+          ].join(', ');
+          final msg = d > 0
+              ? '⚠️ Started $d min late. Next appointments adjusted.'
+              : d < 0
+                  ? '✅ Started ${d.abs()} min early.'
+                  : '✅ Appointment started!';
           snack(
             context,
-            d > 0
-                ? '⚠️ Started $d min late. Next appointments adjusted.'
-                : d < 0
-                    ? '✅ Started ${d.abs()} min early.'
-                    : '✅ Appointment started!',
+            extra.isEmpty ? msg : '$msg\n$extra.',
             d > 0 ? Colors.orange : Colors.green,
           );
           return true;
@@ -1836,6 +1862,22 @@ class ApptActions {
           );
           if (!ended || !context.mounted) return changed;
           changed = true;
+          continue;
+        }
+
+        // earlier customers who have not arrived: Next / Later / No-show
+        if (res['needs_choice'] == true && res['choice_type'] == 'customers') {
+          final picks = await DayActions.askEarlierCustomers(
+            context,
+            customers: res['customers'] as List,
+            isDark: isDark,
+          );
+          if (picks == null || !context.mounted) return changed;
+          if (picks.every((p) => choices.any((c) => c['key'] == p['key']))) {
+            break;
+          }
+          choices.removeWhere((c) => picks.any((p) => p['key'] == c['key']));
+          choices.addAll(picks);
           continue;
         }
 
@@ -1911,10 +1953,15 @@ class ApptActions {
     );
     if (!ok || !context.mounted) return false;
 
+    // pressed long after the expected end: when did it really end?
+    final when = await DayActions.askEndTime(context,
+        id: (apt['id'] as num).toInt(), isDark: isDark);
+    if (when == null || !context.mounted) return false;
+
     try {
       final res = await _sb.rpc('adjust_queue_on_appointment_end', params: {
         'p_appointment_id': apt['id'],
-        'p_actual_end_time': null, // the server clock, not the phone's
+        'p_actual_end_time': when.endUtc, // null = the server clock
         'p_customer_decision': null,
       });
       if (res['success'] != true) {
@@ -1986,7 +2033,28 @@ class ApptActions {
     );
     if (!ok || !context.mounted) return false;
 
+    // paying a running appointment ends it: if that is late, ask when it ended
+    String? endedAt;
+    if (inProgress) {
+      final when = await DayActions.askEndTime(context,
+          id: (apt['id'] as num).toInt(), isDark: isDark);
+      if (when == null || !context.mounted) return false;
+      endedAt = when.endUtc;
+    }
+
+    var endedFirst = false;
     try {
+      if (endedAt != null) {
+        final done = await _sb.rpc('adjust_queue_on_appointment_end', params: {
+          'p_appointment_id': apt['id'],
+          'p_actual_end_time': endedAt,
+          'p_customer_decision': null,
+        });
+        if (done['success'] != true) {
+          throw Exception(done['message'] ?? 'Failed to complete appointment');
+        }
+        endedFirst = true;
+      }
       final res = await _sb.rpc('mark_appointment_payment', params: {
         'p_appointment_id': apt['id'],
         'p_payment_status': 'paid',
@@ -1995,7 +2063,7 @@ class ApptActions {
       if (res['success'] != true) {
         throw Exception(res['message'] ?? 'Failed to mark as paid');
       }
-      final ended = res['auto_completed'] == true;
+      final ended = endedFirst || res['auto_completed'] == true;
       final paidTotal = (res['paid_amount'] as num?)?.toDouble() ?? price;
 
       // server action succeeded; screen may be gone -> still report change
@@ -2024,7 +2092,7 @@ class ApptActions {
       return true;
     } catch (e) {
       if (context.mounted) snack(context, _errorText(e), Colors.red);
-      return false;
+      return endedFirst; // it was ended, only the payment failed
     }
   }
 
@@ -2056,13 +2124,62 @@ class ApptActions {
     );
     if (!ok || !context.mounted) return false;
 
+    var changed = false;
     try {
+      // a break that waited for this customer: take it now, or already taken?
+      final breaks =
+          await DayActions.settleWaitingBreaks(context, apt, isDark: isDark);
+      if (breaks == null || !context.mounted) return false;
+      changed = breaks;
       final res = await _sb.rpc('mark_appointment_no_show',
           params: {'p_appointment_id': apt['id']});
       if (res['success'] != true) {
         throw Exception(res['message'] ?? 'Failed to mark as no-show');
       }
       if (context.mounted) snack(context, 'Marked as no-show', Colors.orange);
+      return true;
+    } catch (e) {
+      if (context.mounted) snack(context, _errorText(e), Colors.red);
+      return changed;
+    }
+  }
+
+  // ---------------- PASSED CUSTOMER IS BACK ----------------
+  static Future<bool> returnToQueue(
+    BuildContext context,
+    Appt apt, {
+    required bool isDark,
+    Future<bool> Function()? guard,
+  }) async {
+    if (!await _guarded(context, guard)) return false;
+    if (!context.mounted) return false;
+
+    final ok = await _confirm(
+      context,
+      isDark: isDark,
+      icon: Icons.undo_rounded,
+      color: Colors.blue,
+      title: 'Back to the queue?',
+      message: 'Is ${apt['customer_name']} here now?',
+      rows: [
+        (Icons.access_time,
+            'Booked: ${apt['local_start_time'] ?? ''} - ${apt['local_end_time'] ?? ''}'),
+      ],
+      note:
+          'The customer is served when you are next free. A break that already started is not moved. The customer is told the expected time.',
+      confirmLabel: 'YES, ADD BACK',
+    );
+    if (!ok || !context.mounted) return false;
+
+    try {
+      final res = await _sb.rpc('return_passed_appointment',
+          params: {'p_appointment_id': apt['id']});
+      if (res['success'] != true) {
+        throw Exception(res['message'] ?? 'Could not add the customer back');
+      }
+      if (context.mounted) {
+        snack(context, '✅ ${res['message']}', Colors.green);
+      }
       return true;
     } catch (e) {
       if (context.mounted) snack(context, _errorText(e), Colors.red);
@@ -2232,7 +2349,12 @@ class ApptActions {
     );
     if (reason == null || !context.mounted) return false;
 
+    var changed = false;
     try {
+      final breaks =
+          await DayActions.settleWaitingBreaks(context, apt, isDark: isDark);
+      if (breaks == null || !context.mounted) return false;
+      changed = breaks;
       final user = _sb.auth.currentUser;
       if (user == null) throw Exception('User not found');
       final res = await _sb.rpc('cancel_booking_and_reorder', params: {
@@ -2252,7 +2374,7 @@ class ApptActions {
       return true;
     } catch (e) {
       if (context.mounted) snack(context, _errorText(e), Colors.red);
-      return false;
+      return changed;
     }
   }
 

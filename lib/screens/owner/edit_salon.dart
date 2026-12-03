@@ -1279,10 +1279,18 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
 
     final phoneE164 = _buildE164();
 
+    // bookings that the NEW hours would leave outside the business hours
+    final hoursWarning = await _buildHoursImpactWarning();
+    if (!mounted) {
+      _isConfirmDialogOpen = false;
+      return;
+    }
+
     final confirmed = await showCustomAlert(
       context: context,
       title: "Save Changes?",
       message:
+          '$hoursWarning'
           'Do you want to save changes to "${_nameController.text.trim()}"?\n\n'
           '${_selectedBusinessTypeName != null ? 'Type: $_selectedBusinessTypeName\n' : ''}'
           'Location: ${_titleCase(_cityController.text)}, $_countryName\n'
@@ -1303,6 +1311,69 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
     if (confirmed != true) return;
 
     await _performUpdateSalon();
+  }
+
+  /// "9:05 AM" from salon-local minutes
+  String _fmtLocalMin(int m) {
+    final h24 = (m ~/ 60) % 24;
+    final min = m % 60;
+    final h12 = h24 % 12 == 0 ? 12 : h24 % 12;
+    final ap = h24 < 12 ? 'AM' : 'PM';
+    return '$h12:${min.toString().padLeft(2, '0')} $ap';
+  }
+
+  /// Read only: which upcoming bookings would be outside the NEW business
+  /// hours? Nothing is changed here. The bookings stay as they are; the
+  /// customers and the salon are told after saving (the owner can then move,
+  /// reassign or cancel them). A failure here never blocks saving.
+  Future<String> _buildHoursImpactWarning() async {
+    try {
+      if (_openTimeLocal == null || _closeTimeLocal == null) return '';
+      final newOpen = TimezoneService.timeOfDayToUtcWithTimezone(
+        _openTimeLocal!,
+        _salonTimezone,
+      );
+      final newClose = TimezoneService.timeOfDayToUtcWithTimezone(
+        _closeTimeLocal!,
+        _salonTimezone,
+      );
+      // nothing changed → nothing to check
+      if (newOpen == _openTimeUtc && newClose == _closeTimeUtc) return '';
+
+      final rows = await supabase.rpc(
+        'get_salon_hours_affected_appointments',
+        params: {
+          'p_salon_id': widget.salonId,
+          'p_new_open': newOpen,
+          'p_new_close': newClose,
+        },
+      );
+      final list = (rows as List?) ?? const [];
+      if (list.isEmpty) return '';
+
+      final b = StringBuffer(
+        '⚠️ ${list.length} upcoming booking(s) will be outside the new '
+        'business hours.\n'
+        'They are NOT cancelled or moved. The customers and your staff will '
+        'be told, and you can move, reassign or cancel them.\n\n',
+      );
+      for (final r in list.take(6)) {
+        final m = Map<String, dynamic>.from(r as Map);
+        final barber = (m['barber_name'] ?? '').toString();
+        b.writeln(
+          '• ${m['appointment_date']} '
+          '${_fmtLocalMin((m['start_min'] as num).toInt())}-'
+          '${_fmtLocalMin((m['end_min'] as num).toInt())}'
+          '${barber.isEmpty ? '' : ' · $barber'}',
+        );
+      }
+      if (list.length > 6) b.writeln('• … and ${list.length - 6} more');
+      b.writeln();
+      return b.toString();
+    } catch (e) {
+      debugPrint('⚠️ Could not check bookings for the new hours: $e');
+      return '';
+    }
   }
 
   Future<void> _performUpdateSalon() async {

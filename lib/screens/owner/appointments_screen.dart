@@ -287,7 +287,7 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
         extra_charge, extra_charge_note, offer_id,
         queue_number, regular_queue_number, vip_queue_number, queue_token,
         queue_position, is_vip, is_started, is_completed, child_name,
-        travel_time_minutes, estimated_start_time, estimated_end_time,
+        travel_time_minutes, estimated_start_time, estimated_end_time, passed_at,
         created_at, notes,
         profiles!appointments_customer_id_fkey (
           id, full_name, email, phone, avatar_url, is_active, is_blocked
@@ -483,6 +483,7 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
       'local_start_time': ls,
       'local_end_time': le,
       'user_time': userTime,
+      'passed_at': apt['passed_at'],
       'est_display':
           _fmt(apptUtcClock(apt['estimated_start_time'] as String?), date, tz),
       'est_end_display':
@@ -519,6 +520,8 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
             _run(() => ApptActions.reassign(context, a, isDark: _isDark)),
         onCancel: () => _run(() =>
             ApptActions.cancel(context, a, isDark: _isDark, role: 'owner')),
+        onReturn: () =>
+            _run(() => ApptActions.returnToQueue(context, a, isDark: _isDark)),
       );
 
   // ---------------- break / leave / end of work ----------------

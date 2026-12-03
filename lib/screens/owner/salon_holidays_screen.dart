@@ -1439,11 +1439,22 @@ class _AddEditHolidayDialogState extends State<_AddEditHolidayDialog> {
                           today = DateTime(now.year, now.month, now.day);
                         }
 
+                        // a holiday of a past date can still be edited: the picker
+                        // must start at the saved date (never before firstDate)
+                        final saved = _selectedLocalDate;
+                        final first = (saved != null && saved.isBefore(today))
+                            ? saved
+                            : today;
+                        final last = today.add(const Duration(days: 365));
+                        var initial = saved ?? today;
+                        if (initial.isBefore(first)) initial = first;
+                        if (initial.isAfter(last)) initial = last;
+
                         final date = await showDatePicker(
                           context: context,
-                          initialDate: _selectedLocalDate ?? today,
-                          firstDate: today,
-                          lastDate: today.add(const Duration(days: 365)),
+                          initialDate: initial,
+                          firstDate: first,
+                          lastDate: last,
                         );
 
                         if (date != null && mounted) {

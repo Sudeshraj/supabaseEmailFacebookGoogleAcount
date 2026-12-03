@@ -40,12 +40,10 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
   late TabController _tabController;
 
   List<Appt> _all = [];
-  List<Appt> _overflow = [];
   ApptCounts _counts = ApptCounts.from(const []);
 
   bool _isLoading = true;
   String? _error;
-  bool _isProcessingOverflow = false;
   final Set<int> _cancellingIds = {};
 
   // view mode: all bookings (last 90 days + upcoming) or one selected date
@@ -185,7 +183,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
       _userCurrencyCode = await _currencySettings.getUserCurrency();
     } catch (_) {}
 
-    await Future.wait([_loadBookings(), _loadOverflowNotifications()]);
+    await _loadBookings();
     if (mounted) setState(() => _isLoading = false);
   }
 
@@ -221,6 +219,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
       var q = supabase.from('appointments').select('''
         id, booking_number, customer_id, barber_id, salon_id,
         appointment_date, start_time, end_time, status,
+        estimated_start_time, estimated_end_time, passed_at,
         payment_status, paid_amount, payment_paid_at, payment_note,
         price, original_price, discount_amount, extra_charge, extra_charge_note,
         currency_code, exchange_rate_at_booking,
@@ -350,6 +349,11 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
           'local_start_time': ls,
           'local_end_time': le,
           'user_time': userTime,
+          'passed_at': b['passed_at'],
+          'est_display': _fmtTime(
+              apptUtcClock(b['estimated_start_time'] as String?), date, salonTz),
+          'est_end_display': _fmtTime(
+              apptUtcClock(b['estimated_end_time'] as String?), date, salonTz),
           'display_date': DateFormat('MMM dd, yyyy').format(date),
           'has_review': reviewed.contains(b['id']),
         });
@@ -380,108 +384,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
     return l;
   }
 
-  // ============================================================
-  // OVERFLOW NOTIFICATIONS
-  // ============================================================
-  Future<void> _loadOverflowNotifications() async {
-    try {
-      final user = supabase.auth.currentUser;
-      if (user == null) return;
-
-      final result = await supabase
-          .from('overflow_notifications')
-          .select('''
-            id, excess_minutes, estimated_end, salon_close, notified_at, status,
-            appointments!inner (
-              id, booking_number, appointment_date, start_time, end_time, status,
-              barber_id, salon_id, is_vip, vip_queue_number, regular_queue_number,
-              queue_number, queue_position, child_name, travel_time_minutes,
-              currency_code,
-              salons!inner ( id, name, address, currency_code, currency_symbol, timezone ),
-              barber_profile:profiles!appointments_barber_id_fkey ( id, full_name ),
-              appointment_services ( id, service_name )
-            )
-          ''')
-          .eq('customer_id', user.id)
-          .eq('status', 'PENDING')
-          .order('notified_at', ascending: false);
-      if (!mounted) return;
-
-      final out = <Appt>[];
-      for (final n in result) {
-        final apt = n['appointments'] as Map?;
-        if (apt == null) continue;
-        final salon = apt['salons'] as Map?;
-        final barber = apt['barber_profile'] as Map?;
-        final date = _parseDate(apt['appointment_date']);
-        final tz = (salon?['timezone'] as String?) ?? _kDefaultSalonTimezone;
-
-        final names = [
-          for (final s in (apt['appointment_services'] as List?) ?? const [])
-            '${s['service_name']}'
-        ];
-        final isVip = apt['is_vip'] == true;
-        final qn = isVip
-            ? (apt['vip_queue_number'] ?? apt['queue_number'])
-            : (apt['regular_queue_number'] ?? apt['queue_number']);
-
-        out.add({
-          '_overflow': true,
-          'id': n['id'],
-          'excess_minutes': n['excess_minutes'],
-          'estimated_end_local':
-              _fmtTime(n['estimated_end'] as String?, date, tz),
-          'salon_close_local': _fmtTime(n['salon_close'] as String?, date, tz),
-          'appointment': {
-            'id': apt['id'],
-            'appointment_date': apt['appointment_date'],
-            'start_time': _fmtTime(apt['start_time'] as String?, date, tz),
-            'end_time': _fmtTime(apt['end_time'] as String?, date, tz),
-            'display_queue_number': qn == null ? '' : (isVip ? 'VIP-$qn' : 'Q$qn'),
-            'is_vip': isVip,
-            'salon_name': salon?['name'] ?? 'Salon',
-            'service_name': names.isEmpty
-                ? 'Service'
-                : names.length == 1
-                    ? names.first
-                    : '${names.first} +${names.length - 1} more',
-            'barber_name': barber?['full_name'] ?? 'Barber',
-          },
-        });
-      }
-      if (mounted) setState(() => _overflow = out);
-    } catch (e) {
-      debugPrint('❌ Error loading overflow notifications: $e');
-      if (mounted) setState(() => _overflow = []);
-    }
-  }
-
-  Future<void> _respondToOverflow(int id, String response) async {
-    if (!mounted) return;
-    setState(() => _isProcessingOverflow = true);
-    try {
-      final user = supabase.auth.currentUser;
-      if (user == null) return;
-      final result = await supabase.rpc('handle_overflow_response', params: {
-        'p_notification_id': id,
-        'p_customer_id': user.id,
-        'p_response': response,
-      });
-      if (!mounted) return;
-      if (result['success'] == true) {
-        _snack(result['message'] ?? 'Success',
-            response == 'MOVE' ? Colors.green : Colors.orange);
-        await _loadData();
-      } else {
-        _snack(result['message'] ?? 'Failed', Colors.red);
-      }
-    } catch (e) {
-      _snack('Error: $e', Colors.red);
-    } finally {
-      if (mounted) setState(() => _isProcessingOverflow = false);
-    }
-  }
-
   void _snack(String m, Color c) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -493,146 +395,12 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
     );
   }
 
-  void _showOverflowDecisionDialog(Appt n) {
-    final dark = context.isDarkMode;
-    final apt = n['appointment'] as Map;
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: dark ? const Color(0xFF1E1E1E) : Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Row(
-          children: [
-            Icon(Icons.warning_amber_rounded, color: Colors.orange.shade700, size: 28),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text('Appointment Overflow',
-                  style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                      color: dark ? Colors.white : Colors.black87)),
-            ),
-          ],
-        ),
-        content: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 400),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Colors.orange.withValues(alpha: dark ? 0.1 : 0.08),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.orange.withValues(alpha: 0.3)),
-                  ),
-                  child: Text(
-                    '⚠️ Delay of ${n['excess_minutes']} minutes detected.\n'
-                    'Your appointment on ${apt['appointment_date']} at ${apt['start_time']} may finish after closing time.\n'
-                    'Estimated end: ${n['estimated_end_local']} | Salon closes: ${n['salon_close_local']}',
-                    style: TextStyle(
-                        color: dark ? Colors.orange.shade300 : Colors.orange.shade800),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                _choiceTile(Icons.calendar_today, 'Move to next day',
-                    'Reschedule your appointment to tomorrow', Colors.green, dark),
-                const SizedBox(height: 8),
-                _choiceTile(Icons.cancel, 'Cancel appointment',
-                    'Cancel this appointment (no charges)', Colors.red, dark),
-                const SizedBox(height: 12),
-                Text(
-                  '⚠️ If there is no response within 30 minutes, the appointment is auto-cancelled.',
-                  style: TextStyle(
-                      fontSize: 12,
-                      color: dark ? Colors.orange.shade300 : Colors.orange.shade700),
-                ),
-              ],
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('DECIDE LATER')),
-          ElevatedButton(
-            onPressed: () async {
-              Navigator.pop(ctx);
-              await _showMoveCancelOptions(n['id'] as int);
-            },
-            style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.orange, foregroundColor: Colors.white),
-            child: const Text('PROCEED'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _choiceTile(
-      IconData icon, String title, String sub, Color color, bool dark) {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: dark ? 0.1 : 0.07),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
-        children: [
-          Icon(icon, color: color),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title,
-                    style: TextStyle(fontWeight: FontWeight.bold, color: color)),
-                Text(sub, style: TextStyle(fontSize: 12, color: color)),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _showMoveCancelOptions(int id) async {
-    final dark = context.isDarkMode;
-    final r = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: dark ? const Color(0xFF1E1E1E) : Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Text('Choose action',
-            style: TextStyle(color: dark ? Colors.white : Colors.black87)),
-        content: Text('What would you like to do?',
-            style: TextStyle(color: dark ? Colors.white70 : Colors.black87)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, 'CANCEL'),
-            child: const Text('CANCEL BOOKING', style: TextStyle(color: Colors.red)),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, 'MOVE'),
-            style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.green, foregroundColor: Colors.white),
-            child: const Text('MOVE TO NEXT DAY'),
-          ),
-        ],
-      ),
-    );
-    if (r != null) await _respondToOverflow(id, r);
-  }
-
   // ============================================================
   // CANCEL BOOKING
   // ============================================================
   Future<void> _cancelBooking(Appt b) async {
     final dark = context.isDarkMode;
     final id = b['id'] as int;
-    final hasOverflow = _overflow.any((n) => (n['appointment'] as Map)['id'] == id);
 
     final cur = b['currency_code'] as String?;
     final total = (b['price'] as num?)?.toDouble() ?? 0.0;
@@ -735,14 +503,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
                             color: dark ? Colors.orange.shade300 : Colors.orange.shade800),
                       ),
                     ),
-                  ),
-                if (hasOverflow)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 12),
-                    child: Text('⚠️ Cancelling now will resolve the overflow notice.',
-                        style: TextStyle(
-                            fontSize: 12,
-                            color: dark ? Colors.orange.shade300 : Colors.orange.shade700)),
                   ),
               ],
             ),
@@ -1142,6 +902,27 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
                                   fontSize: 12, fontWeight: FontWeight.w600, color: fg)),
                         ],
                       ),
+                      // new expected time when the salon is running late
+                      if (apptTimeNote(b) != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Row(
+                            children: [
+                              Icon(Icons.update,
+                                  size: 13, color: Colors.orange.shade800),
+                              const SizedBox(width: 4),
+                              Expanded(
+                                child: Text(
+                                  apptTimeNote(b)!,
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.orange.shade800),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       if (userTime.isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.only(top: 4),
@@ -1419,117 +1200,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
   }
 
   // ============================================================
-  // OVERFLOW CARD
-  // ============================================================
-  Widget _buildOverflowCard(Appt n) {
-    final dark = context.isDarkMode;
-    final apt = n['appointment'] as Map;
-    final isVip = apt['is_vip'] == true;
-    final qc = isVip ? _vipColor : _regularColor;
-
-    return Card(
-      margin: EdgeInsets.zero,
-      elevation: 2,
-      color: dark ? const Color(0xFF2A2A2A) : Colors.white,
-      clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: Colors.orange.withValues(alpha: 0.6), width: 1.5),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            padding: const EdgeInsets.all(14),
-            color: Colors.orange.withValues(alpha: dark ? 0.15 : 0.12),
-            child: Row(
-              children: [
-                const Icon(Icons.warning_amber, color: Colors.orange, size: 26),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text('⚠️ ACTION REQUIRED',
-                          style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.orange)),
-                      Text('${apt['salon_name']}',
-                          style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.bold,
-                              color: dark ? Colors.white : Colors.black87)),
-                    ],
-                  ),
-                ),
-                ApptChip('${n['excess_minutes']} min overflow', Colors.red),
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('${apt['appointment_date']}  •  ${apt['start_time']} - ${apt['end_time']}',
-                    style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
-                        color: dark ? Colors.white : Colors.black87)),
-                if ('${apt['display_queue_number']}'.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Text('Queue: ${apt['display_queue_number']}',
-                        style: TextStyle(fontWeight: FontWeight.w500, color: qc)),
-                  ),
-                const SizedBox(height: 8),
-                Text(
-                  'Your appointment may be delayed by about ${n['excess_minutes']} minutes.\n'
-                  'Estimated end: ${n['estimated_end_local']} | Salon closes: ${n['salon_close_local']}',
-                  style: TextStyle(
-                      fontSize: 12, color: dark ? Colors.white70 : Colors.grey.shade700),
-                ),
-                const SizedBox(height: 12),
-                SizedBox(
-                  width: double.infinity,
-                  height: 46,
-                  child: OutlinedButton.icon(
-                    onPressed: _isProcessingOverflow
-                        ? null
-                        : () => _showOverflowDecisionDialog(n),
-                    icon: _isProcessingOverflow
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Icon(Icons.check_circle, size: 18),
-                    label: const Text('RESPOND NOW'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.orange,
-                      side: const BorderSide(color: Colors.orange, width: 1.4),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12)),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  '⚠️ If there is no response within 30 minutes, this appointment is auto-cancelled.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                      fontSize: 11,
-                      color: dark ? Colors.orange.shade300 : Colors.orange.shade700),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ============================================================
   // DETAILS SHEET
   // ============================================================
   void _showBookingDetails(Appt b) {
@@ -1630,6 +1300,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
               _detailRow('Salon', '${b['salon_name']}'),
               _detailRow('Address', '${b['salon_address'] ?? 'N/A'}'),
               _detailRow('Barber', '${b['barber_name']}'),
+              if (apptTimeNote(b) != null)
+                _detailRow('Time update', apptTimeNote(b)!),
               if (userTime.isNotEmpty) _detailRow('Your time', userTime),
 
               if (services.isNotEmpty) ...[
@@ -1965,10 +1637,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
 
   Widget _tabPage(int tab) {
     final dark = context.isDarkMode;
-    final items = <Appt>[
-      if (tab == 0) ..._overflow,
-      ..._bookingsFor(tab),
-    ];
+    final items = _bookingsFor(tab);
     const empty = [
       'No pending bookings',
       'No pending payments',
@@ -1981,9 +1650,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
       onRefresh: _loadData,
       emptyText: empty[tab],
       emptySub: _byDate ? 'for $_selectedDateDisplay' : 'in the last 90 days & upcoming',
-      cardBuilder: (a) => a['_overflow'] == true
-          ? _buildOverflowCard(a)
-          : _buildBookingCard(a, tab == 0),
+      cardBuilder: (a) => _buildBookingCard(a, tab == 0),
     );
   }
 

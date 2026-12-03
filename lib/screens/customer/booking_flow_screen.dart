@@ -105,7 +105,9 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
   // Step 5: Time Slot
   int _selectedTravelTime = 0;
   bool _showTravelTimeSelector = false;
-  final List<int> _travelTimeOptions = [5, 10, 15, 20, 25, 30, 45, 60];
+  // false until the customer answered the travel question (0 min is an answer too)
+  bool _travelChosen = false;
+  final List<int> _travelTimeOptions = [0, 5, 10, 15, 20, 25, 30, 45, 60];
   List<Map<String, dynamic>> _availableSlots = [];
   Map<String, dynamic>? _selectedSlot;
   bool _isLoadingSlots = false;
@@ -605,6 +607,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
         _scheduleReevaluateOffers();
         _showTravelTimeSelector = false;
         _selectedTravelTime = 0;
+        _travelChosen = false;
         _slotErrorMessage = null;
         _slotErrorType = null;
         _isLoadingSlots = true;
@@ -774,6 +777,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       _selectedSlot = null;
       _scheduleReevaluateOffers();
       _selectedTravelTime = 0;
+      _travelChosen = false;
       _showTravelTimeSelector = false;
       _searchController.clear();
       _searchResults = List.from(_allSalons);
@@ -1865,7 +1869,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       }
 
       if (data['needs_travel_selector'] == true &&
-          _selectedTravelTime == 0 &&
+          !_travelChosen &&
           isToday) {
         setState(() {
           _showTravelTimeSelector = true;
@@ -2394,6 +2398,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       _slotErrorType = null;
       _showTravelTimeSelector = false;
       _selectedTravelTime = 0;
+      _travelChosen = false;
       _availableSlots = [];
       _selectedSlot = null;
       _scheduleReevaluateOffers();
@@ -6319,6 +6324,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                 _currentStep = 5;
                 _showTravelTimeSelector = false;
                 _selectedTravelTime = 0;
+                _travelChosen = false;
                 _availableSlots = [];
                 _selectedSlot = null;
                 _scheduleReevaluateOffers();
@@ -6668,6 +6674,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                         _currentStep = 2;
                         _showTravelTimeSelector = false;
                         _selectedTravelTime = 0;
+                        _travelChosen = false;
                         _availableSlots = [];
                         _selectedSlot = null;
                         _scheduleReevaluateOffers();
@@ -6820,11 +6827,12 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
             spacing: 12,
             runSpacing: 12,
             children: _travelTimeOptions.map((time) {
-              final isSelected = _selectedTravelTime == time;
+              final isSelected = _travelChosen && _selectedTravelTime == time;
               return ElevatedButton(
                 onPressed: () async {
                   setState(() {
                     _selectedTravelTime = time;
+                    _travelChosen = true;
                     _isLoadingSlots = true;
                   });
                   await _loadAvailableSlots();
@@ -6877,9 +6885,11 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    _selectedTravelTime > 0
+                    !_travelChosen
+                        ? 'Select travel time to add to your appointment start time'
+                        : _selectedTravelTime > 0
                         ? '✓ Travel time $_selectedTravelTime min added to your appointment'
-                        : 'Select travel time to add to your appointment start time',
+                        : '✓ No travel time added',
                     style: TextStyle(
                       fontSize: 12,
                       color: isDark

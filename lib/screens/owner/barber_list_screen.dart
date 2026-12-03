@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter_application_1/extensions/context_extensions.dart';
+import 'package:flutter_application_1/services/timezone_service.dart';
 import 'package:flutter_application_1/theme/app_theme.dart';
 
 class BarberListScreen extends StatefulWidget {
@@ -397,14 +399,6 @@ class _BarberListScreenState extends State<BarberListScreen> {
           .update({'status': 'active'})
           .eq('id', salonBarberId);
 
-      await supabase
-          .from('user_roles')
-          .update({
-            'status': 'active',
-            'updated_at': DateTime.now().toIso8601String(),
-          })
-          .eq('user_id', barberId)
-          .eq('role_id', _barberRoleId!);
 
       _updateLocalBarberStatus(salonBarberId, 'active');
       if (mounted) context.showSuccessSnackBar('✅ $barberName activated');
@@ -414,14 +408,51 @@ class _BarberListScreenState extends State<BarberListScreen> {
     }
   }
 
+  /// Open bookings of this barber in THIS salon from today on. The database
+  /// tells those customers and the owner when the barber is taken off the
+  /// salon; the owner then reassigns / moves / cancels them (Appointments).
+  Future<int> _upcomingBookingCount(String barberId) async {
+    final salonId = int.tryParse(widget.salonId ?? '');
+    if (salonId == null) return 0;
+    try {
+      final salon = await supabase
+          .from('salons')
+          .select('timezone')
+          .eq('id', salonId)
+          .maybeSingle();
+      final tz = (salon?['timezone'] as String?) ?? 'Asia/Colombo';
+      final today = DateFormat('yyyy-MM-dd')
+          .format(TimezoneService.getNowInTimezone(tz));
+      final rows = await supabase
+          .from('appointments')
+          .select('id')
+          .eq('salon_id', salonId)
+          .eq('barber_id', barberId)
+          .inFilter('status', ['pending', 'confirmed'])
+          .gte('appointment_date', today);
+      return (rows as List).length;
+    } catch (e) {
+      debugPrint('upcoming bookings: $e');
+      return 0;
+    }
+  }
+
+  String _bookingWarning(int n) => n == 0
+      ? ''
+      : '\n\n⚠️ $n upcoming booking(s) of this barber will need attention. '
+          'The customers and the owner are notified automatically; please '
+          'reassign, move or cancel them in Appointments.';
+
   Future<void> _deactivateBarber(
     int salonBarberId,
     String barberName,
     String barberId,
   ) async {
+    final open = await _upcomingBookingCount(barberId);
+    if (!mounted) return;
     final confirm = await _showConfirmDialog(
       title: 'Deactivate Barber',
-      message: 'Temporarily deactivate $barberName?',
+      message: 'Temporarily deactivate $barberName?${_bookingWarning(open)}',
       confirmText: 'Deactivate',
       confirmColor: AppTheme.warning,
     );
@@ -433,14 +464,6 @@ class _BarberListScreenState extends State<BarberListScreen> {
             .update({'status': 'inactive'})
             .eq('id', salonBarberId);
 
-        await supabase
-            .from('user_roles')
-            .update({
-              'status': 'inactive',
-              'updated_at': DateTime.now().toIso8601String(),
-            })
-            .eq('user_id', barberId)
-            .eq('role_id', _barberRoleId!);
 
         _updateLocalBarberStatus(salonBarberId, 'inactive');
         if (mounted) context.showWarningSnackBar('⏸️ $barberName deactivated');
@@ -456,10 +479,12 @@ class _BarberListScreenState extends State<BarberListScreen> {
     String barberName,
     String barberId,
   ) async {
+    final open = await _upcomingBookingCount(barberId);
+    if (!mounted) return;
     final confirm = await _showConfirmDialog(
       title: 'Delete Barber',
       message:
-          'Permanently delete $barberName from this salon?\n\n• They will be hidden from all lists\n• All their data will be kept\n• This action can be reversed',
+          'Permanently delete $barberName from this salon?\n\n• They will be hidden from all lists\n• All their data will be kept\n• This action can be reversed${_bookingWarning(open)}',
       confirmText: 'Delete',
       confirmColor: AppTheme.error,
     );
@@ -471,14 +496,6 @@ class _BarberListScreenState extends State<BarberListScreen> {
             .update({'status': 'deleted'})
             .eq('id', salonBarberId);
 
-        await supabase
-            .from('user_roles')
-            .update({
-              'status': 'deleted',
-              'updated_at': DateTime.now().toIso8601String(),
-            })
-            .eq('user_id', barberId)
-            .eq('role_id', _barberRoleId!);
 
         _updateLocalBarberStatus(salonBarberId, 'deleted');
         if (mounted) context.showErrorSnackBar('🗑️ $barberName deleted');
@@ -543,14 +560,6 @@ class _BarberListScreenState extends State<BarberListScreen> {
             .update({'status': 'inactive'})
             .eq('id', salonBarberId);
 
-        await supabase
-            .from('user_roles')
-            .update({
-              'status': 'inactive',
-              'updated_at': DateTime.now().toIso8601String(),
-            })
-            .eq('user_id', barberId)
-            .eq('role_id', _barberRoleId!);
 
         _updateLocalBarberStatus(salonBarberId, 'inactive');
         if (mounted) context.showSnackBar('🔄 $barberName restored');

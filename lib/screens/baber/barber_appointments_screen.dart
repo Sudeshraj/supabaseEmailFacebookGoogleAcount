@@ -280,7 +280,7 @@ class _BarberAppointmentsScreenState extends State<BarberAppointmentsScreen>
             is_vip, is_started, is_completed,
             queue_number, queue_token, regular_queue_number,
             vip_queue_number, queue_position,
-            estimated_start_time, estimated_end_time,
+            estimated_start_time, estimated_end_time, passed_at,
             child_name, notes, travel_time_minutes,
             payment_status, payment_paid_at, payment_note, created_at,
             profiles!appointments_customer_id_fkey (
@@ -479,6 +479,7 @@ class _BarberAppointmentsScreenState extends State<BarberAppointmentsScreen>
       'local_start_time': ls,
       'local_end_time': le,
       'user_time': userTime,
+      'passed_at': apt['passed_at'],
       'est_display': est,
       'est_end_display': estEnd,
       'duration': services.fold<int>(0, (a, s) => a + (s['duration'] as int)),
@@ -513,6 +514,8 @@ class _BarberAppointmentsScreenState extends State<BarberAppointmentsScreen>
             isDark: _isDark, guard: _checkBarberActive)),
         onCancel: () => _run(() => ApptActions.cancel(context, a,
             isDark: _isDark, role: 'barber', guard: _checkBarberActive)),
+        onReturn: () => _run(() => ApptActions.returnToQueue(context, a,
+            isDark: _isDark, guard: _checkBarberActive)),
       );
 
   // ---------------- break / leave / end of work ----------------

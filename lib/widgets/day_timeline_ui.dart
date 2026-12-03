@@ -437,11 +437,13 @@ class DayActions {
       note: 'If it is not paid yet it moves to PENDING PAYMENT.',
       confirmLabel: 'END IT',
     );
-    if (!ok) return false;
+    if (!ok || !context.mounted) return false;
+    final when = await askEndTime(context, id: id, isDark: isDark);
+    if (when == null) return false;
     try {
       final res = await _sb.rpc('adjust_queue_on_appointment_end', params: {
         'p_appointment_id': id,
-        'p_actual_end_time': null, // the server clock
+        'p_actual_end_time': when.endUtc, // null = the server clock
         'p_customer_decision': null,
       });
       if (res['success'] != true) {
@@ -454,6 +456,335 @@ class DayActions {
       }
       return false;
     }
+  }
+
+  // ---------------- late END ----------------
+  /// END pressed this long after the expected end -> ask when it ended
+  static const _lateEndMinutes = 15;
+
+  /// Asked before an appointment is ended. Normally returns at once with
+  /// endUtc = null ("now", the server clock). Pressed long after the expected
+  /// end: the user says when it really ended. null = cancelled.
+  static Future<({String? endUtc})?> askEndTime(
+    BuildContext context, {
+    required int id,
+    required bool isDark,
+  }) async {
+    DateTime? started, expected;
+    try {
+      final r = await _sb
+          .from('appointments')
+          .select(
+              'status, start_time, end_time, actual_start_time, estimated_end_time')
+          .eq('id', id)
+          .maybeSingle();
+      if (r == null || r['status'] != 'in_progress') return (endUtc: null);
+      started = DateTime.tryParse('${r['actual_start_time'] ?? ''}')?.toUtc();
+      expected = DateTime.tryParse('${r['estimated_end_time'] ?? ''}')?.toUtc();
+      if (expected == null && started != null) {
+        int minutes(dynamic t) {
+          final p = '$t'.split(':');
+          return p.length < 2 ? 0 : int.parse(p[0]) * 60 + int.parse(p[1]);
+        }
+
+        final length =
+            (minutes(r['end_time']) - minutes(r['start_time']) + 1440) % 1440;
+        expected = started.add(Duration(minutes: length == 0 ? 30 : length));
+      }
+    } catch (e) {
+      debugPrint('late end check: $e'); // end it "now", as before
+    }
+    if (started == null || expected == null) return (endUtc: null);
+
+    final now = DateTime.now().toUtc();
+    final over = now.difference(expected).inMinutes;
+    if (over < _lateEndMinutes) return (endUtc: null);
+    if (!context.mounted) return null;
+
+    final running = now.difference(started).inMinutes;
+    var other = '';
+    return showDialog<({String? endUtc})>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) {
+          void done(String? end) => Navigator.pop(ctx, (endUtc: end));
+          String ago(int m) =>
+              now.subtract(Duration(minutes: m)).toIso8601String();
+          Widget option(String title, String sub, IconData icon,
+                  VoidCallback f) =>
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(icon, color: AppTheme.primary),
+                title: Text(title,
+                    style: TextStyle(
+                        fontWeight: FontWeight.w600, color: _fg(isDark))),
+                subtitle: sub.isEmpty
+                    ? null
+                    : Text(sub,
+                        style:
+                            TextStyle(fontSize: 12, color: _muted(isDark))),
+                onTap: f,
+              );
+          final m = int.tryParse(other) ?? -1;
+          final otherOk = m >= 0 && m <= running;
+
+          return AlertDialog(
+            backgroundColor: _panel(isDark),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            title: Text('When did it end?',
+                style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    color: _fg(isDark))),
+            content: SizedBox(
+              width: 380,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'It was expected to end $over minutes ago. A wrong time moves the next customers and breaks.',
+                      style: TextStyle(
+                          color: isDark ? Colors.white70 : Colors.black87),
+                    ),
+                    const SizedBox(height: 8),
+                    option('Just now', '', Icons.play_arrow_rounded,
+                        () => done(null)),
+                    option(
+                        'On time',
+                        'About $over minutes ago',
+                        Icons.check_circle_outline,
+                        () => done(expected!.toIso8601String())),
+                    for (final x in const [15, 30, 60])
+                      if (x < over)
+                        option('$x minutes ago', '', Icons.history,
+                            () => done(ago(x))),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            keyboardType: TextInputType.number,
+                            style: TextStyle(color: _fg(isDark)),
+                            decoration: InputDecoration(
+                              labelText: 'Other: minutes ago',
+                              errorText: other.isNotEmpty && !otherOk
+                                  ? '0 - $running'
+                                  : null,
+                            ),
+                            onChanged: (v) => setD(() => other = v.trim()),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        TextButton(
+                          onPressed: otherOk ? () => done(ago(m)) : null,
+                          child: const Text('USE'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('CANCEL')),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  // ---------------- earlier customers not started ----------------
+  /// [customers] come from adjust_on_appointment_start. Returns the answers
+  /// [{'key': 'a:12', 'action': 'next'|'later'|'no_show'}] or null.
+  static Future<List<Map<String, String>>?> askEarlierCustomers(
+    BuildContext context, {
+    required List customers,
+    required bool isDark,
+  }) {
+    final rows = [for (final c in customers) c as Map];
+    final answers = <String, String>{
+      for (final c in rows) '${c['key']}': 'later',
+    };
+    const help = {
+      'next': 'Is here: keeps the place, served right after this customer.',
+      'later': 'Not here yet: others go first, served after arriving.',
+      'no_show': 'Not coming: the booking is closed.',
+    };
+
+    return showDialog<List<Map<String, String>>>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          backgroundColor: _panel(isDark),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Text('Earlier customers not started',
+              style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: _fg(isDark))),
+          content: SizedBox(
+            width: 420,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final c in rows)
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: _subtle(isDark),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                              '${c['customer_name']}  •  #${c['booking_number']}',
+                              style: TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  color: _fg(isDark))),
+                          Text('Booked ${_clockText(c['booked'])}',
+                              style: TextStyle(
+                                  fontSize: 12, color: _muted(isDark))),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              for (final o in const [
+                                ('next', 'NEXT'),
+                                ('later', 'LATER'),
+                                ('no_show', 'NO-SHOW'),
+                              ])
+                                ChoiceChip(
+                                  label: Text(o.$2),
+                                  selected: answers['${c['key']}'] == o.$1,
+                                  onSelected: (_) => setD(
+                                      () => answers['${c['key']}'] = o.$1),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(help[answers['${c['key']}']]!,
+                              style: TextStyle(
+                                  fontSize: 12, color: _muted(isDark))),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('CANCEL')),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, [
+                for (final e in answers.entries)
+                  {'key': e.key, 'action': e.value}
+              ]),
+              style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.primary,
+                  foregroundColor: Colors.white),
+              child: const Text('START'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ---------------- a break waiting for a removed customer ----------------
+  /// Before a staff no-show / cancel. A break that is waiting for this
+  /// customer starts by itself (full length) once the customer is removed. If
+  /// the barber already took it, it is skipped first so it is not given twice.
+  /// null = cancelled, true = something was saved, false = nothing to do.
+  static Future<bool?> settleWaitingBreaks(
+    BuildContext context,
+    Appt apt, {
+    required bool isDark,
+  }) async {
+    if (apt['is_today'] == false) return false;
+    final barberId = apt['barber_id'] as String?;
+    final salonId = (apt['salon_id'] as num?)?.toInt();
+    final id = (apt['id'] as num?)?.toInt();
+    if (barberId == null || salonId == null || id == null) return false;
+
+    final day = await DayTimeline.load(
+        barberId: barberId,
+        salonId: salonId,
+        date: '${apt['appointment_date']}');
+    if (day == null || !day.isToday) return false;
+
+    var changed = false;
+    for (final item in day.items) {
+      if (item['type'] != 'break') continue;
+      final b = DayBlock.from(item);
+      if (b.waitingId != id) continue;
+      if (!context.mounted) return null;
+      final taken = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: _panel(isDark),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Text('${b.title} was waiting',
+              style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: _fg(isDark))),
+          content: Text(
+            'The ${b.title.toLowerCase()} was waiting for this customer. Take it now (full time), or was it already taken?',
+            style: TextStyle(color: isDark ? Colors.white70 : Colors.black87),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('CANCEL')),
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('ALREADY TAKEN')),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.primary,
+                  foregroundColor: Colors.white),
+              child: const Text('TAKE IT NOW'),
+            ),
+          ],
+        ),
+      );
+      if (taken == null) return changed ? true : null;
+      if (!taken) continue; // the database starts it
+      final r = await _sb.rpc('barber_day_action', params: {
+        'p_barber_id': barberId,
+        'p_salon_id': salonId,
+        'p_date': day.date,
+        'p_key': b.key,
+        'p_action': 'skip',
+        'p_start': null,
+        'p_end': null,
+        'p_dry_run': false,
+        'p_tell_earlier': false,
+      });
+      if (r['success'] != true) {
+        throw Exception(r['message'] ?? 'Could not skip the break');
+      }
+      changed = true;
+    }
+    return changed;
   }
 
   // ---------------- dialogs ----------------
