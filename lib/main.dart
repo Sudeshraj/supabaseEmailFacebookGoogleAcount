@@ -251,6 +251,7 @@ bool _resolveIsDark() {
   }
 }
 
+
 // ====================
 // APP LIFECYCLE
 // ====================
@@ -261,6 +262,8 @@ class AppLifecycleObserver with WidgetsBindingObserver {
       case AppLifecycleState.resumed:
         appState.refreshState(silent: true);
         _validateSessionOnResume();
+        // ✅ App එකට ආපහු එද්දී network status එක verify කරන්න
+        NetworkService.instanceOrNull?.recheckNow();
         break;
       case AppLifecycleState.paused:
         debugPrint('App backgrounded');
@@ -1812,7 +1815,17 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   }
 
   void _initNetworkMonitoring() {
-    _networkService = NetworkService();
+    // ✅ Supabase url + key දෙනවා - ඒ server එකම ping කරන්න.
+    // (Singleton - වෙන තැනක NetworkService() කිව්වත් මේ instance එකමයි.)
+    _networkService = NetworkService(
+      supabaseUrl: environment.supabaseUrl,
+      apiKey: environment.supabaseAnonKey,
+    );
+
+    // ✅ Service එක "changes only" emit කරන නිසා, මුල් status එක
+    // (ඉතා කලාතුරකින් offline start) ගන්නත් isOnline බලනවා.
+    _offline = !_networkService.isOnline;
+
     _networkSub = _networkService.onStatusChange.listen((online) {
       debugPrint('🌐 MyApp network listener: online=$online');
       final wasOffline = _offline;
@@ -1865,13 +1878,10 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           return Stack(
             children: [
               // ✅ EDGE-TO-EDGE: SafeArea for Android 16
-              SafeArea(
-                bottom: false,
-                child: AbsorbPointer(
-                  absorbing: _offline,
-                  child: child ?? const SizedBox(),
-                ),
-              ),
+              // ✅ FIX: AbsorbPointer REMOVED. කලින් false "offline" එකක්
+              // ආවොත් මුළු app එකම touch කරන්න බැරි වුණා. දැන් banner එක
+              // විතරක් පෙන්නනවා; app එක සාමාන්‍ය විදියට වැඩ කරනවා.
+              SafeArea(bottom: false, child: child ?? const SizedBox()),
               if (_offline)
                 Positioned(
                   bottom: 0,
