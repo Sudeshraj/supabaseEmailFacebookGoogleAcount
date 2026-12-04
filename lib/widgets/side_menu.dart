@@ -10,6 +10,7 @@ import 'package:flutter_application_1/services/timezone_service.dart';
 import 'package:flutter_application_1/utils/app_version.dart';
 import 'package:flutter_application_1/theme/app_theme.dart';
 import 'package:flutter_application_1/extensions/context_extensions.dart';
+import 'package:flutter_application_1/utils/legal_links.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -2176,13 +2177,13 @@ class _SideMenuState extends State<SideMenu> {
       {
         'icon': Icons.privacy_tip_outlined,
         'title': 'Privacy Policy',
-        'route': '/privacy',
+        'legalPath': '/privacy',
         'color': Colors.grey,
       },
       {
         'icon': Icons.description_outlined,
         'title': 'Terms & Conditions',
-        'route': '/terms',
+        'legalPath': '/terms',
         'color': Colors.grey,
       },
     ];
@@ -2439,6 +2440,18 @@ class _SideMenuState extends State<SideMenu> {
             // of the (still-open) drawer instead of navigating.
             if (item['isTimezoneSelector'] == true) {
               _changeTimezone();
+              return;
+            }
+
+            // ✅ Privacy / Terms -> static pages from the web folder
+            // (web: same tab, mobile: in-app browser)
+            if (item['legalPath'] != null) {
+              final legalPath = item['legalPath'] as String;
+              Navigator.pop(context);
+              if (widget.onMenuItemSelected != null) {
+                widget.onMenuItemSelected!();
+              }
+              openLegalPage(context, legalPath);
               return;
             }
 

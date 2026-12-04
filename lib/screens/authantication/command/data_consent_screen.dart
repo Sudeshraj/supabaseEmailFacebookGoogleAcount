@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_application_1/utils/legal_links.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_application_1/services/signup_serivce.dart';
 import 'package:flutter_application_1/extensions/context_extensions.dart';
@@ -181,17 +182,7 @@ class _DataConsentScreenState extends State<DataConsentScreen>
   }
 
   void _showPolicyDetails(bool isPrivacyPolicy) {
-    final route = isPrivacyPolicy ? '/privacy' : '/terms';
-
-    GoRouter.of(context).push(
-      route,
-      extra: {
-        'email': widget.email,
-        'password': widget.password,
-        'returnRoute': '/data-consent',
-        'from': 'data-consent',
-      },
-    );
+    openLegalPage(context, isPrivacyPolicy ? '/privacy' : '/terms');
   }
 
   @override

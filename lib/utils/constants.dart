@@ -421,9 +421,9 @@ class AppConstants {
   // App Store URLs
   static const String appStoreUrl = 'https://apps.apple.com/app/idYOUR_APP_ID';
   static const String playStoreUrl = 'https://play.google.com/store/apps/details?id=YOUR_PACKAGE_NAME';
-  static const String privacyPolicyUrl = 'https://yourapp.com/privacy';
-  static const String termsOfServiceUrl = 'https://yourapp.com/terms';
-  static const String supportUrl = 'https://yourapp.com/support';
+  static const String privacyPolicyUrl = 'https://beautibooker.com/privacy';
+  static const String termsOfServiceUrl = 'https://beautibooker.com/terms';
+  static const String supportUrl = 'https://beautibooker.com/support';
   
   // Social Media
   static const String twitterUrl = 'https://twitter.com/yourapp';

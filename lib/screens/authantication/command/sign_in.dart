@@ -12,6 +12,7 @@ import 'package:flutter_application_1/main.dart';
 import 'package:flutter_application_1/alertBox/show_custom_alert.dart';
 import 'package:flutter_application_1/utils/app_version.dart';
 import 'package:flutter_application_1/extensions/context_extensions.dart';
+import 'package:flutter_application_1/utils/legal_links.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:flutter_application_1/services/session_manager.dart';
@@ -835,7 +836,7 @@ class _SignInScreenState extends State<SignInScreen>
                               onPressed: () {
                                 Navigator.pop(context);
                                 if (mounted) {
-                                  context.push('/terms');
+                                  openLegalPage(this.context, '/terms');
                                 }
                               },
                               icon: Icon(
@@ -857,7 +858,7 @@ class _SignInScreenState extends State<SignInScreen>
                               onPressed: () {
                                 Navigator.pop(context);
                                 if (mounted) {
-                                  context.push('/privacy');
+                                  openLegalPage(this.context, '/privacy');
                                 }
                               },
                               icon: Icon(
@@ -2241,8 +2242,7 @@ $provider OAuth Configuration Required:
             style: TextStyle(color: secondaryTextColor, fontSize: 11),
           ),
           GestureDetector(
-            onTap: () =>
-                context.push('/terms?from=${Uri.encodeComponent('/login')}'),
+            onTap: () => openLegalPage(context, '/terms'),
             child: Text(
               'Terms of Service',
               style: TextStyle(
@@ -2257,8 +2257,7 @@ $provider OAuth Configuration Required:
             style: TextStyle(color: secondaryTextColor, fontSize: 11),
           ),
           GestureDetector(
-            onTap: () =>
-                context.push('/privacy?from=${Uri.encodeComponent('/login')}'),
+            onTap: () => openLegalPage(context, '/privacy'),
             child: Text(
               'Privacy Policy',
               style: TextStyle(
@@ -2457,7 +2456,7 @@ $provider OAuth Configuration Required:
                                         CrossAxisAlignment.start,
                                     children: [
                                       Text(
-                                        'Log in to your account',
+                                        'Log in to Beautibooker',
                                         style: TextStyle(
                                           color: textColor,
                                           fontSize: 17,
@@ -2561,16 +2560,18 @@ $provider OAuth Configuration Required:
     );
   }
 
+  /// Web: open the static legal page (/privacy, /terms) so the user sees the
+
+
   /// Footer: Privacy Policy · Terms of Service · Help (+ app version)
   Widget _buildWebFooter() {
     final secondaryTextColor = context.secondaryTextColor;
     final primaryColor = context.primaryColor;
 
-    Widget link(String label, String route) {
+    Widget link(String label, VoidCallback onTap) {
       return InkWell(
         borderRadius: BorderRadius.circular(6),
-        onTap: () =>
-            context.push('$route?from=${Uri.encodeComponent('/login')}'),
+        onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           child: Text(
@@ -2591,9 +2592,12 @@ $provider OAuth Configuration Required:
         alignment: WrapAlignment.center,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          link('Privacy Policy', '/privacy'),
-          link('Terms of Service', '/terms'),
-          link('Help', '/help'),
+          link('Privacy Policy', () => openLegalPage(context, '/privacy')),
+          link('Terms of Service', () => openLegalPage(context, '/terms')),
+          link(
+            'Help',
+            () => context.push('/help?from=${Uri.encodeComponent('/login')}'),
+          ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Text(

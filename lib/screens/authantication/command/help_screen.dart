@@ -6,6 +6,7 @@ import 'package:flutter_application_1/main.dart';
 import 'package:flutter_application_1/services/session_manager.dart';
 import 'package:flutter_application_1/utils/app_version.dart';
 import 'package:flutter_application_1/extensions/context_extensions.dart';
+import 'package:flutter_application_1/utils/legal_links.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -1143,19 +1144,13 @@ class _HelpScreenState extends State<HelpScreen> {
           'icon': Icons.privacy_tip,
           'label': t('privacy'),
           'color': Colors.blue,
-          'onTap': () => launchUrl(
-            Uri.parse('https://Beautibooker.com/privacy'),
-            mode: LaunchMode.externalApplication,
-          ),
+          'onTap': () => openLegalPage(context, '/privacy'),
         },
         {
           'icon': Icons.description,
           'label': t('terms'),
           'color': Colors.orange,
-          'onTap': () => launchUrl(
-            Uri.parse('https://Beautibooker.com/terms'),
-            mode: LaunchMode.externalApplication,
-          ),
+          'onTap': () => openLegalPage(context, '/terms'),
         },
         {
           'icon': Icons.star,

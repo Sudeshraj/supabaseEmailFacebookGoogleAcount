@@ -2,13 +2,21 @@ name: flutter_application_1
 description: "Beautibooker - Salon Booking App"
 publish_to: 'none'
 
-version: 1.0.0+8
+version: 1.0.0+10
 
 environment:
   sdk: ^3.12.2
 
 dependencies:
   flutter:
+    sdk: flutter
+
+  # ================================================================
+  # 🔥 WEB URL STRATEGY (NEW)
+  # usePathUrlStrategy() use karanna - /#/privacy -> /privacy
+  # (Google OAuth verification walata clean URL oni)
+  # ================================================================
+  flutter_web_plugins:
     sdk: flutter
 
   # ================================================================
@@ -73,7 +81,8 @@ dependencies:
   # 🔥 ENVIRONMENT
   # ================================================================
   flutter_dotenv: ^6.0.0
-  # url_strategy: ^0.3.0 discontinued den use venne na
+  # url_strategy package eka discontinued - den use venne na.
+  # Eka venuvata ĥmain.dart eke flutter_web_plugins walin usePathUrlStrategy() use karanava.
 
   # ================================================================
   # 🔥 ICONS & IMAGES

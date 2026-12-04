@@ -4,12 +4,14 @@
 <head>
   <base href="/" />
   <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
   <!-- ==================== SEO META TAGS ==================== -->
   <title>Beautibooker - Online Appointment Booking Platform</title>
   <meta name="description"
     content="Beautibooker is an online appointment booking platform that helps customers discover services and book appointments with salons, spas, clinics, vehicle service centers, and other service providers.">
   <meta name="author" content="Beautibooker">
+  <meta name="application-name" content="Beautibooker">
   <meta name="robots" content="index, follow">
   <meta name="language" content="English">
 
@@ -17,6 +19,7 @@
 
   <!-- Open Graph for Social Media Sharing -->
   <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Beautibooker">
   <meta property="og:url" content="https://www.beautibooker.com/">
   <meta property="og:title" content="Beautibooker - Online Appointment Booking Platform">
   <meta property="og:description" content="Discover services and book appointments easily with Beautibooker.">
@@ -38,13 +41,18 @@
     "@context": "https://schema.org",
     "@graph": [
       {
+        "@type": "WebSite",
+        "name": "Beautibooker",
+        "url": "https://www.beautibooker.com/"
+      },
+      {
         "@type": "WebApplication",
         "name": "Beautibooker",
         "url": "https://www.beautibooker.com",
         "applicationCategory": "BusinessApplication",
         "operatingSystem": "Android,Web",
         "description": "An online appointment booking platform for salons, spas, clinics, vehicle service centers, and other appointment-based services.",
-        "featureList": "Service Discovery, Appointment Booking, Service Selection, Date and Time Selection, Online Payments, Reviews and Ratings, Booking Management, Notifications",       
+        "featureList": "Service Discovery, Appointment Booking, Service Selection, Date and Time Selection, Online Payments, Reviews and Ratings, Booking Management, Notifications",
         "author": {
           "@type": "Organization",
           "name": "Beautibooker"
@@ -54,10 +62,10 @@
         "@type": "Service",
         "serviceType": "Online Appointment Booking Platform",
         "provider": {
-           "@type": "Organization",
-           "name": "Beautibooker",
-           "url": "https://www.beautibooker.com/"
-                   }  
+          "@type": "Organization",
+          "name": "Beautibooker",
+          "url": "https://www.beautibooker.com/"
+        }
       }
     ]
   }
@@ -83,9 +91,10 @@
   <!-- Firebase Messaging SDK -->
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-messaging-compat.js"></script>
 
-  <!-- ==================== HIDDEN SEO CONTENT STYLE ==================== -->
+  <!-- ==================== STYLES ==================== -->
   <style>
-    /* Loading indicator */
+    /* Loading / splash overlay (NOW shows the app name + Privacy/Terms links
+       as real, visible HTML so Google's crawler and reviewers can see them) */
     .loading-indicator {
       position: fixed;
       top: 0;
@@ -94,10 +103,31 @@
       height: 100%;
       background: #ffffff;
       display: flex;
+      flex-direction: column;
       justify-content: center;
       align-items: center;
+      padding: 24px;
+      box-sizing: border-box;
+      text-align: center;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       z-index: 9999;
       transition: opacity 0.3s ease;
+    }
+
+    .loading-indicator h1 {
+      margin: 0 0 8px 0;
+      font-size: 28px;
+      font-weight: 800;
+      color: #FF6B8B;
+      letter-spacing: -0.5px;
+    }
+
+    .loading-indicator p {
+      margin: 0 0 24px 0;
+      max-width: 420px;
+      font-size: 14px;
+      line-height: 1.5;
+      color: #555555;
     }
 
     .spinner {
@@ -107,6 +137,19 @@
       border-top: 4px solid #FF6B8B;
       border-radius: 50%;
       animation: spin 1s linear infinite;
+      margin-bottom: 28px;
+    }
+
+    .splash-links {
+      font-size: 13px;
+      color: #888888;
+    }
+
+    .splash-links a {
+      color: #555555;
+      text-decoration: underline;
+      padding: 6px 8px;
+      display: inline-block;
     }
 
     @keyframes spin {
@@ -118,15 +161,54 @@
         transform: rotate(360deg);
       }
     }
+
+    /* Screen-reader / crawler footer that stays in the DOM after the
+       splash is hidden (standard "visually hidden" accessibility pattern) */
+    .sr-only-footer {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
   </style>
 </head>
 
 <body>
 
-  <!-- ==================== LOADING INDICATOR ==================== -->
+  <!-- ==================== LOADING / SPLASH (visible HTML) ==================== -->
   <div class="loading-indicator" id="app-loading">
+    <h1>Beautibooker</h1>
+    <p>Beautibooker is an online appointment booking platform for salons, spas, clinics and other service providers.</p>
     <div class="spinner"></div>
+    <div class="splash-links">
+      <a href="/privacy">Privacy Policy</a> |
+      <a href="/terms">Terms of Service</a>
+    </div>
   </div>
+
+  <!-- ==================== STATIC FOOTER (stays in DOM for crawlers) ==================== -->
+  <footer class="sr-only-footer">
+    <h1>Beautibooker</h1>
+    <p>Beautibooker is an online appointment booking platform that helps customers discover services and book
+      appointments with salons, spas, clinics, vehicle service centers, and other service providers.</p>
+    <nav>
+      <a href="/privacy">Privacy Policy</a>
+      <a href="/terms">Terms of Service</a>
+    </nav>
+  </footer>
+
+  <noscript>
+    <div style="padding:24px;font-family:Arial,sans-serif;text-align:center;">
+      <h1>Beautibooker</h1>
+      <p>Beautibooker is an online appointment booking platform. Please enable JavaScript to use the app.</p>
+      <p><a href="/privacy">Privacy Policy</a> | <a href="/terms">Terms of Service</a></p>
+    </div>
+  </noscript>
 
   <!-- ==================== 🔥 FIREBASE INITIALIZATION ==================== -->
   <script>
@@ -331,15 +413,28 @@
   </script>
 
   <!-- ==================== URL STRATEGY ==================== -->
+  <!--
+    main.dart eke usePathUrlStrategy() use karana nisa URLs dan
+    /privacy, /login vage path URLs. Meka run venne Flutter start
+    venna KALIN.
+
+    1) Auth callback: Supabase tokens fragment (#access_token=...) ekak
+       vidiyata enava -> query params walata convert karanava (kalin
+       thibuna logic ekama).
+    2) Legacy hash links: palaya "/#/privacy" vage links (Google ekata
+       kalin submit karapu URL ekath) -> "/privacy" walata redirect.
+    3) Bare "#/" -> clean "/".
+  -->
   <script>
     (function () {
       var url = window.location.href;
       var isAuthCallback = url.includes('/auth/callback');
-      var hasFragment = window.location.hash && window.location.hash.length > 1;
+      var hash = window.location.hash || '';
+      var hasFragment = hash.length > 1;
 
       if (isAuthCallback && hasFragment) {
         console.log('🔐 Auth callback detected');
-        var fragment = window.location.hash.substring(1);
+        var fragment = hash.substring(1);
 
         if (fragment.includes('=')) {
           var baseUrl = url.split('#')[0];
@@ -348,8 +443,13 @@
           history.replaceState(null, null, newUrl);
           console.log('✅ Converted fragment to query params');
         }
-      } else if (window.location.hash === '#/') {
-        window.location.hash = '';
+      } else if (hash === '#/') {
+        history.replaceState(null, null, window.location.pathname + window.location.search);
+      } else if (hash.indexOf('#/') === 0) {
+        // Legacy hash route -> path route (e.g. /#/privacy -> /privacy)
+        var legacyPath = hash.substring(1); // "/privacy"
+        history.replaceState(null, null, legacyPath);
+        console.log('✅ Converted legacy hash route to path:', legacyPath);
       }
     })();
   </script>

@@ -8,6 +8,7 @@ import 'package:flutter_application_1/alertBox/show_custom_alert.dart';
 import 'package:flutter_application_1/services/google_sign_in_service.dart';
 import 'package:flutter_application_1/services/session_manager.dart';
 import 'package:flutter_application_1/extensions/context_extensions.dart';
+import 'package:flutter_application_1/utils/legal_links.dart';
 import 'package:flutter_facebook_auth/flutter_facebook_auth.dart';
 import 'package:flutter_svg/svg.dart';
 import 'package:sign_in_with_apple/sign_in_with_apple.dart';
@@ -2358,15 +2359,16 @@ class _ContinueScreenState extends State<ContinueScreen> {
     );
   }
 
+  /// Web: open the static legal page (/privacy, /terms) so the user sees the
   /// Page footer: Privacy Policy · Terms of Service · Help (+ app version)
   Widget _buildWebFooter() {
     final secondaryTextColor = context.secondaryTextColor;
     final primaryColor = context.primaryColor;
 
-    Widget link(String label, String route) {
+    Widget link(String label, VoidCallback onTap) {
       return InkWell(
         borderRadius: BorderRadius.circular(6),
-        onTap: () => context.go(route),
+        onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           child: Text(
@@ -2387,9 +2389,9 @@ class _ContinueScreenState extends State<ContinueScreen> {
         alignment: WrapAlignment.center,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          link('Privacy Policy', '/privacy'),
-          link('Terms of Service', '/terms'),
-          link('Help', '/help'),
+          link('Privacy Policy', () => openLegalPage(context, '/privacy')),
+          link('Terms of Service', () => openLegalPage(context, '/terms')),
+          link('Help', () => context.go('/help')),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Text(
@@ -2490,7 +2492,7 @@ class _ContinueScreenState extends State<ContinueScreen> {
                                               CrossAxisAlignment.start,
                                           children: [
                                             Text(
-                                              'Continue to your account',
+                                              'Continue to Beautibooker',
                                               style: TextStyle(
                                                 color: textColor,
                                                 fontSize: 17,
@@ -2964,7 +2966,7 @@ class _ContinueScreenState extends State<ContinueScreen> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               TextButton(
-                onPressed: () => context.go('/privacy'),
+                onPressed: () => openLegalPage(context, '/privacy'),
                 child: Text(
                   'Privacy',
                   style: TextStyle(color: secondaryTextColor),
@@ -2977,7 +2979,7 @@ class _ContinueScreenState extends State<ContinueScreen> {
               ),
               const SizedBox(width: 8),
               TextButton(
-                onPressed: () => context.go('/terms'),
+                onPressed: () => openLegalPage(context, '/terms'),
                 child: Text(
                   'Terms',
                   style: TextStyle(color: secondaryTextColor),

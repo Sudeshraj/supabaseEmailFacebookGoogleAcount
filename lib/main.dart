@@ -17,7 +17,6 @@ import 'package:flutter_application_1/screens/authantication/command/clear_data_
 import 'package:flutter_application_1/screens/authantication/command/help_screen.dart';
 import 'package:flutter_application_1/screens/authantication/command/data_consent_screen.dart';
 import 'package:flutter_application_1/screens/authantication/command/email_verify_checker.dart';
-import 'package:flutter_application_1/screens/authantication/command/policy_screen.dart';
 import 'package:flutter_application_1/screens/authantication/command/registration_flow.dart';
 import 'package:flutter_application_1/screens/authantication/command/reset_password_confirm.dart';
 import 'package:flutter_application_1/screens/authantication/command/reset_password_form.dart';
@@ -68,6 +67,7 @@ import 'package:flutter_application_1/extensions/context_extensions.dart';
 import 'package:flutter_application_1/services/notification_service.dart';
 import 'package:flutter_application_1/services/timezone_service.dart';
 import 'package:flutter_application_1/utils/app_version.dart';
+import 'package:flutter_web_plugins/url_strategy.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -326,6 +326,7 @@ String getFlavor() {
 // MAIN METHOD
 // ====================
 Future<void> main() async {
+  usePathUrlStrategy(); // ✅ /#/privacy -> /privacy
   WidgetsFlutterBinding.ensureInitialized();
   setupErrorHandling();
 
@@ -859,8 +860,6 @@ GoRouter _createRouter() {
         '/continue',
         '/verify-email',
         '/verify-invalid',
-        '/privacy',
-        '/terms',
         '/reset-password',
         '/reset-password-confirm',
         '/reset-password-form',
@@ -1252,18 +1251,6 @@ GoRouter _createRouter() {
         builder: (_, _) {
           debugPrint('👑 Navigating to OwnerDashboard');
           return const OwnerDashboard();
-        },
-      ),
-      GoRoute(
-        path: '/privacy',
-        builder: (context, state) {
-          return const PolicyScreen(isPrivacyPolicy: true);
-        },
-      ),
-      GoRoute(
-        path: '/terms',
-        builder: (context, state) {
-          return const PolicyScreen(isPrivacyPolicy: false);
         },
       ),
       GoRoute(

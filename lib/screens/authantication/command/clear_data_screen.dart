@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_application_1/utils/legal_links.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_application_1/services/session_manager.dart';
 import 'package:flutter_application_1/main.dart';
@@ -382,11 +383,7 @@ void _showConfirmDialog() {
                               TextButton(
                                 onPressed: _isLoading
                                     ? null
-                                    : () {
-                                        context.push(
-                                          '/privacy?from=${Uri.encodeComponent('/clear-data')}',
-                                        );
-                                      },
+                                    : () => openLegalPage(context, '/privacy'),
                                 child: Text(
                                   'View Privacy Policy',
                                   style: TextStyle(
