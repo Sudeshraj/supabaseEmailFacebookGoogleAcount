@@ -1,0 +1,8 @@
+/privacy
+  Cache-Control: public, max-age=3600
+
+/terms
+  Cache-Control: public, max-age=3600
+
+/firebase-messaging-sw.js
+  Cache-Control: no-cache

@@ -51,7 +51,7 @@ out/
 .flutter-plugins-dependencies
 
 # Web related
-web/
+# web/
 
 # Symbolication related
 app.*.symbols
