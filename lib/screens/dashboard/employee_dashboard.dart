@@ -196,10 +196,10 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
     if (state == AppLifecycleState.resumed && _isActive) {
-      debugPrint(
-        '🔄 Employee dashboard resumed - refreshing notification count',
-      );
+      debugPrint('🔄 Employee dashboard resumed - refreshing notification count');
       _loadNotificationCount();
+      // owner may have changed the package meanwhile
+      _loadStaffAccess();
     }
   }
 
@@ -228,26 +228,26 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
     super.dispose();
   }
 
-  @override
-  void didPopNext() {
-    debugPrint('🔄 Returning to EmployeeDashboard - Auto refresh');
-    if (!mounted || !_isActive) return;
+@override
+void didPopNext() {
+  debugPrint('🔄 Returning to EmployeeDashboard - Auto refresh');
+  if (!mounted || !_isActive) return;
 
-    // Notification count එක side menu එකේ වගේම refresh
-    _loadNotificationCount();
+  // Notification count එක side menu එකේ වගේම refresh
+  _loadNotificationCount();
 
-    if (_isReloading) return;
-    _isReloading = true;
-    () async {
-      try {
-        await _loadAssignedSalons();
-        await _loadStaffAccess();
-        await _loadData(showLoading: false);
-      } finally {
-        _isReloading = false;
-      }
-    }();
-  }
+  if (_isReloading) return;
+  _isReloading = true;
+  () async {
+    try {
+      await _loadAssignedSalons();
+      await _loadStaffAccess();
+      await _loadData(showLoading: false);
+    } finally {
+      _isReloading = false;
+    }
+  }();
+}
 
   // ==================== STAFF ACCESS (cashier / admin) ====================
 
@@ -264,6 +264,16 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
     return false;
   }
 
+  /// barber | cashier | admin, as listed in salon_barbers for the selected salon
+  String get _myRoleInSelectedSalon {
+    for (final s in _assignedSalons) {
+      if (s['id'] == _selectedSalonId) {
+        return s['staff_role']?.toString() ?? 'barber';
+      }
+    }
+    return 'barber';
+  }
+
   /// Staff tools card (Book / VIP + owner-screen tiles, locked or open by
   /// the owner's package). Renders nothing for a plain barber.
   /// A cashier / admin whose access did not arrive gets the fallback below.
@@ -273,6 +283,14 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
         final salons = staff.staffSalons
             .where((s) => s.salonId.toString() == _selectedSalonId)
             .toList();
+        // The OWNER of this salon is also listed here as cashier / admin
+        // (salon_barbers). The server returns an owner row, not a staff row,
+        // so use it: the owner gets everything the package allows.
+        if (salons.isEmpty && _myRoleInSelectedSalon != 'barber') {
+          final id = int.tryParse(_selectedSalonId ?? '');
+          final own = id == null ? null : staff.forSalon(id);
+          if (own != null && own.isOwner) salons.add(own);
+        }
         if (salons.isEmpty) {
           return _buildStaffToolsFallback(staff, topMargin);
         }
@@ -316,8 +334,7 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
           (s) => '${s.salonId}:${s.isOwner ? 'owner' : 'staff'}/${s.staffRole}',
         )
         .join(', ');
-    final reason =
-        staff.error ??
+    final reason = staff.error ??
         'No staff access received for salon $salonId. '
             'Received: [${received.isEmpty ? 'nothing' : received}]';
 
@@ -382,10 +399,10 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
         final Color badgeColor = plan == 'platinum'
             ? Colors.amber
             : plan == 'gold'
-            ? Colors.orange
-            : plan == 'silver'
-            ? Colors.blueGrey
-            : Colors.brown;
+                ? Colors.orange
+                : plan == 'silver'
+                    ? Colors.blueGrey
+                    : Colors.brown;
         final planName = plan.isEmpty
             ? 'Bronze'
             : plan[0].toUpperCase() + plan.substring(1);
@@ -675,23 +692,23 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
 
   // ==================== LOAD NOTIFICATION COUNT ====================
 
-  Future<void> _loadNotificationCount() async {
-    if (_employeeId.isEmpty) return;
+Future<void> _loadNotificationCount() async {
+  if (_employeeId.isEmpty) return;
 
-    try {
-      // ✅ Side menu එකේ වගේම — no guard, no cache
-      final count = await _notificationService.getUnreadCountWithRole(
-        userId: _employeeId,
-        role: 'barber',
-      );
+  try {
+    // ✅ Side menu එකේ වගේම — no guard, no cache
+    final count = await _notificationService.getUnreadCountWithRole(
+      userId: _employeeId,
+      role: 'barber',
+    );
 
-      if (!mounted) return;
-      setState(() => _unreadNotificationCount = count);
-      debugPrint('✅ Unread notifications (barber): $count');
-    } catch (e) {
-      debugPrint('❌ Error loading notification count: $e');
-    }
+    if (!mounted) return;
+    setState(() => _unreadNotificationCount = count);
+    debugPrint('✅ Unread notifications (barber): $count');
+  } catch (e) {
+    debugPrint('❌ Error loading notification count: $e');
   }
+}
 
   /// ✅ Same layout as the customer dashboard (48x48 tap target,
   /// badge anchored at right:8 / top:8) so it looks right on mobile AND web.
@@ -1358,8 +1375,9 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
           'id': apt['id'],
           'booking_number': apt['booking_number'],
           // walk-in bookings have no account: the typed name is in child_name
-          'customer_name':
-              customer?['full_name'] ?? apt['child_name'] ?? 'Unknown Customer',
+          'customer_name': customer?['full_name'] ??
+              apt['child_name'] ??
+              'Unknown Customer',
           'customer_phone': customer?['phone'] ?? '',
           'service_name': serviceName,
           'salon_name': salon?['name'] ?? 'Unknown Salon',
@@ -1959,10 +1977,7 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
     // ✅ Single salon: just show name (no chip, no dropdown)
     if (!hasMultipleSalons) {
       return Padding(
-        padding: EdgeInsets.symmetric(
-          horizontal: 16,
-          vertical: compact ? 4 : 8,
-        ),
+        padding: EdgeInsets.symmetric(horizontal: 16, vertical: compact ? 4 : 8),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           mainAxisSize: MainAxisSize.min,
@@ -2002,7 +2017,10 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
           child: GestureDetector(
             onTap: _showSalonSelectorDialog,
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 8,
+              ),
               decoration: BoxDecoration(
                 color: isDark
                     ? AppTheme.primary.withValues(alpha: 0.15)
@@ -2015,7 +2033,11 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(Icons.store, size: 16, color: AppTheme.primary),
+                  const Icon(
+                    Icons.store,
+                    size: 16,
+                    color: AppTheme.primary,
+                  ),
                   const SizedBox(width: 6),
                   Flexible(
                     child: Text(
@@ -2574,211 +2596,211 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
           _buildStaffTools(topMargin: 0),
           const SizedBox(height: 12),
         ] else ...[
-          if (_showPermissionCard && !_hasPermission)
-            PermissionCard(
-              onEnable: _enableNotifications,
-              onNotNow: _handleNotNow,
-              title: _permissionManager.getPermissionCardTitle(),
-              message: _permissionManager.getPermissionCardMessage(),
-            ),
-
-          const SizedBox(height: 8),
-
-          _buildRatingCard(),
-          const SizedBox(height: 16),
-
-          _buildStatsSection(),
-          const SizedBox(height: 16),
-
-          const SectionHeader(title: 'Quick Actions', actionText: ''),
-          const SizedBox(height: 8),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
-              children: [
-                Expanded(
-                  child: _buildQuickAction(
-                    icon: Icons.schedule_outlined,
-                    label: 'My Schedule',
-                    color: Colors.blue,
-                    onTap: _viewMySchedule,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: _buildQuickAction(
-                    icon: Icons.calendar_month_outlined,
-                    label: 'My Appointments',
-                    color: Colors.purple,
-                    onTap: _viewMyAppointments,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: _buildQuickAction(
-                    icon: Icons.star_outline,
-                    label: 'My Reviews',
-                    color: Colors.amber,
-                    onTap: _viewMyReviews,
-                  ),
-                ),
-              ],
-            ),
+        if (_showPermissionCard && !_hasPermission)
+          PermissionCard(
+            onEnable: _enableNotifications,
+            onNotNow: _handleNotNow,
+            title: _permissionManager.getPermissionCardTitle(),
+            message: _permissionManager.getPermissionCardMessage(),
           ),
-          const SizedBox(height: 16),
 
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
-              children: [
-                const Expanded(
-                  child: Text(
-                    "Today's Schedule",
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                  ),
+        const SizedBox(height: 8),
+
+        _buildRatingCard(),
+        const SizedBox(height: 16),
+
+        _buildStatsSection(),
+        const SizedBox(height: 16),
+
+        const SectionHeader(title: 'Quick Actions', actionText: ''),
+        const SizedBox(height: 8),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(
+            children: [
+              Expanded(
+                child: _buildQuickAction(
+                  icon: Icons.schedule_outlined,
+                  label: 'My Schedule',
+                  color: Colors.blue,
+                  onTap: _viewMySchedule,
                 ),
-                const SizedBox(width: 8),
-                GestureDetector(
-                  onTap: _viewUpcomingAppointments,
-                  child: Text(
-                    'View All',
-                    maxLines: 1,
-                    style: TextStyle(
-                      color: AppTheme.primary,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 8),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: todayList.isEmpty
-                ? Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(32),
-                    decoration: BoxDecoration(
-                      color: isDark ? const Color(0xFF1E1E1E) : Colors.grey[50],
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: isDark ? Colors.white12 : Colors.grey[200]!,
-                      ),
-                    ),
-                    child: Center(
-                      child: Text(
-                        'No appointments today',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          color: isDark ? Colors.white60 : Colors.grey,
-                        ),
-                      ),
-                    ),
-                  )
-                : Column(
-                    children: todayList.map((apt) {
-                      Color statusColor;
-                      switch (apt['status']) {
-                        case 'completed':
-                          statusColor = Colors.green;
-                          break;
-                        case 'confirmed':
-                          statusColor = Colors.blue;
-                          break;
-                        case 'cancelled':
-                          statusColor = Colors.red;
-                          break;
-                        case 'no_show':
-                          statusColor = Colors.red;
-                          break;
-                        default:
-                          statusColor = Colors.orange;
-                      }
-                      return BookingTile(
-                        customerName: apt['customer_name'],
-                        serviceName: apt['service_name'],
-                        time: apt['start_time'],
-                        status: apt['status'],
-                        statusColor: statusColor,
-                        barberName: 'You',
-                        formattedPrice: _formatPrice(apt['price']),
-                        salonName: apt['salon_name'],
-                        isVip: apt['is_vip'] ?? false,
-                        queueNumber: apt['queue_number'],
-                        queueToken: apt['queue_token'],
-                        showActions: apt['status'] != 'completed',
-                        onTap: () => _viewBookingDetails(apt['customer_name']),
-                      );
-                    }).toList(),
-                  ),
-          ),
-          const SizedBox(height: 16),
-
-          // ✅ STAFF TOOLS (cashier / admin who ALSO takes appointments):
-          //    placed right after Today's Schedule. Plain barbers see nothing.
-          _buildStaffTools(),
-
-          Container(
-            width: double.infinity,
-            margin: const EdgeInsets.all(16),
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: isDark ? const Color(0xFF1E1E1E) : Colors.grey[50],
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(
-                color: isDark ? Colors.white12 : Colors.grey[200]!,
               ),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  "Today's Performance",
+              const SizedBox(width: 8),
+              Expanded(
+                child: _buildQuickAction(
+                  icon: Icons.calendar_month_outlined,
+                  label: 'My Appointments',
+                  color: Colors.purple,
+                  onTap: _viewMyAppointments,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _buildQuickAction(
+                  icon: Icons.star_outline,
+                  label: 'My Reviews',
+                  color: Colors.amber,
+                  onTap: _viewMyReviews,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  "Today's Schedule",
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                ),
+              ),
+              const SizedBox(width: 8),
+              GestureDetector(
+                onTap: _viewUpcomingAppointments,
+                child: Text(
+                  'View All',
+                  maxLines: 1,
                   style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: isDark ? Colors.white : Colors.black87,
+                    color: AppTheme.primary,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
-                const SizedBox(height: 16),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: _buildPerformanceItem(
-                        label: 'Completed',
-                        value: '$_completedToday',
-                        icon: Icons.check_circle,
-                        color: Colors.green,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: todayList.isEmpty
+              ? Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(32),
+                  decoration: BoxDecoration(
+                    color: isDark ? const Color(0xFF1E1E1E) : Colors.grey[50],
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: isDark ? Colors.white12 : Colors.grey[200]!,
+                    ),
+                  ),
+                  child: Center(
+                    child: Text(
+                      'No appointments today',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: isDark ? Colors.white60 : Colors.grey,
                       ),
                     ),
-                    Expanded(
-                      child: _buildPerformanceItem(
-                        label: 'No-show',
-                        value: '$_noShowToday',
-                        icon: Icons.cancel,
-                        color: Colors.red,
-                      ),
-                    ),
-                    Expanded(
-                      child: _buildPerformanceItem(
-                        label: 'On Time',
-                        value: '$_onTimePercentage%',
-                        icon: Icons.timer,
-                        color: Colors.blue,
-                      ),
-                    ),
-                  ],
+                  ),
+                )
+              : Column(
+                  children: todayList.map((apt) {
+                    Color statusColor;
+                    switch (apt['status']) {
+                      case 'completed':
+                        statusColor = Colors.green;
+                        break;
+                      case 'confirmed':
+                        statusColor = Colors.blue;
+                        break;
+                      case 'cancelled':
+                        statusColor = Colors.red;
+                        break;
+                      case 'no_show':
+                        statusColor = Colors.red;
+                        break;
+                      default:
+                        statusColor = Colors.orange;
+                    }
+                    return BookingTile(
+                      customerName: apt['customer_name'],
+                      serviceName: apt['service_name'],
+                      time: apt['start_time'],
+                      status: apt['status'],
+                      statusColor: statusColor,
+                      barberName: 'You',
+                      formattedPrice: _formatPrice(apt['price']),
+                      salonName: apt['salon_name'],
+                      isVip: apt['is_vip'] ?? false,
+                      queueNumber: apt['queue_number'],
+                      queueToken: apt['queue_token'],
+                      showActions: apt['status'] != 'completed',
+                      onTap: () => _viewBookingDetails(apt['customer_name']),
+                    );
+                  }).toList(),
                 ),
-              ],
+        ),
+        const SizedBox(height: 16),
+
+        // ✅ STAFF TOOLS (cashier / admin who ALSO takes appointments):
+        //    placed right after Today's Schedule. Plain barbers see nothing.
+        _buildStaffTools(),
+
+        Container(
+          width: double.infinity,
+          margin: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: isDark ? const Color(0xFF1E1E1E) : Colors.grey[50],
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: isDark ? Colors.white12 : Colors.grey[200]!,
             ),
           ),
-          const SizedBox(height: 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                "Today's Performance",
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                  color: isDark ? Colors.white : Colors.black87,
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: _buildPerformanceItem(
+                      label: 'Completed',
+                      value: '$_completedToday',
+                      icon: Icons.check_circle,
+                      color: Colors.green,
+                    ),
+                  ),
+                  Expanded(
+                    child: _buildPerformanceItem(
+                      label: 'No-show',
+                      value: '$_noShowToday',
+                      icon: Icons.cancel,
+                      color: Colors.red,
+                    ),
+                  ),
+                  Expanded(
+                    child: _buildPerformanceItem(
+                      label: 'On Time',
+                      value: '$_onTimePercentage%',
+                      icon: Icons.timer,
+                      color: Colors.blue,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 20),
         ], // end of barber (takes appointments) content
       ],
     );
