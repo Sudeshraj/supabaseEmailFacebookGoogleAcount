@@ -12,26 +12,62 @@ import '../../extensions/context_extensions.dart';
 // ====================================================================
 // CREATE / EDIT OFFER SCREEN — step-by-step wizard
 //
-// ✅ FIXES APPLIED:
-//   1. DB salon timezone loaded (not device timezone)
-//   2. _salonToday uses DB salon timezone
-//   3. Offer Type: Appointment Time / Booking Time / Advance Booking
-//   4. Advance Booking: min_advance_days selector
-//   5. Time window only for appointment_time
-//   6. Type-specific validation
-//   7. Type summary in review step
-//   8. Edit mode loads offer type
-//
-// WHAT THE OFFER DATES MEAN (decided by the offer type):
-//   • Time Window (Happy Hour) → APPOINTMENT dates + hours (overnight allowed)
+// WHAT THE OFFER DATES MEAN (decided by the offer type, same as the DB
+// functions offer_dates_ok / offer_time_ok):
+//   • Time Window (Happy Hour) → APPOINTMENT dates; the appointment must
+//                                START inside the hours (overnight allowed)
 //   • Book Now                 → BOOKING dates (appointment can be any day)
 //   • Advance Booking          → BOOKING dates + appointment X+ days ahead
+//
+// TIME MODEL
+//   • offers.valid_from / valid_to are plain SALON-local dates (no timezone
+//     maths: date-only values, built with y/m/d arithmetic, never Duration,
+//     because a day is 23 / 25 hours on a DST change).
+//   • offers.valid_from_time / valid_to_time are SALON-local wall-clock
+//     times (HH:mm:00).
+//   • The salon's timezone must really be known (the salon row, or the one
+//     the caller passed). A guessed timezone would put "today" and the
+//     default dates on the wrong day, so the screen shows an error with
+//     Retry instead.
+//
+// DATABASE RULES THIS SCREEN FOLLOWS
+//   • offers_time_window_check : hours only for appointment_time
+//   • offers_advance_days_check: min_advance_days only for advance_booking
+//   • RLS offers_owner         : manage_offers + a Silver+ plan
+//   • booking_window_days()    : an active advance offer opens the salon's
+//                                booking calendar up to X + 14 days ahead
+//                                for EVERYBODY (warned on the Validity step)
 //
 // Selection rules:
 //   • Variant ☑           → ඒ variant එකට විතරයි (variant_id = X)
 //   • Service ☑ (full)    → හැම variant එකටම (variant_id = NULL)
 //   • Service ▣ (partial) → සමහර variants
 // ====================================================================
+
+/// date-only value
+DateTime _dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
+
+/// date + n days WITHOUT Duration (DST safe)
+DateTime _addDays(DateTime d, int n) => DateTime(d.year, d.month, d.day + n);
+
+/// 'yyyy-MM-dd' of a plain date (what offers.valid_from / valid_to hold)
+String _dateKey(DateTime d) {
+  return '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+}
+
+/// a database date ('2026-03-03') as a plain date
+DateTime _dateFromDb(String s) {
+  final d = DateTime.parse(s);
+  return DateTime(d.year, d.month, d.day);
+}
+
+/// number of days from [a] to [b] including both (DST safe)
+int _daysInclusive(DateTime a, DateTime b) {
+  final ua = DateTime.utc(a.year, a.month, a.day);
+  final ub = DateTime.utc(b.year, b.month, b.day);
+  return ub.difference(ua).inDays + 1;
+}
+
 class CreateOfferScreen extends StatefulWidget {
   final int salonId;
   final String salonName;
@@ -143,10 +179,11 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
 
   // Form state
   String _discountType = 'percentage';
-  String _offerTriggerType = 'appointment_time'; // ✅ NEW
+  String _offerTriggerType = 'appointment_time';
 
-  DateTime _validFrom = DateTime.now();
-  DateTime _validTo = DateTime.now().add(const Duration(days: 30));
+  // plain salon-local dates (date-only values)
+  DateTime _validFrom = _dateOnly(DateTime.now());
+  DateTime _validTo = _addDays(_dateOnly(DateTime.now()), 30);
   bool _sendNotification = true;
 
   // Time range (only for appointment_time)
@@ -154,7 +191,7 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
   TimeOfDay? _validFromTime;
   TimeOfDay? _validToTime;
 
-  // ✅ NEW: Min advance days (only for advance_booking)
+  // Min advance days (only for advance_booking)
   int _minAdvanceDays = 30;
 
   // Selection
@@ -166,9 +203,19 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
   // variant metadata
   final Map<int, Map<String, dynamic>> _variantMeta = {};
 
-  // ✅ NEW: DB salon timezone (loaded from DB)
+  // The services / variants of the offer being edited, read from the DATABASE
+  // (the list screen's map may not carry them: an empty list would be read as
+  // "all services" and silently widen the offer).
+  List<dynamic>? _editOfferServices;
+  bool _editReloaded = false;
+
+  // Salon timezone (loaded from the DB)
   String? _dbSalonTimezone;
   bool _isLoadingTimezone = false;
+  bool _tzLoadFailed = false;
+
+  // Does the salon's plan include offers? (null = not known yet)
+  bool? _offersAllowed;
 
   final List<Map<String, dynamic>> _menuIconSuggestions = [
     {'icon': Icons.content_cut, 'name': 'content_cut'},
@@ -207,6 +254,7 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
     return _validToTime!.hour * 60 + _validToTime!.minute <
         _validFromTime!.hour * 60 + _validFromTime!.minute;
   }
+
   bool get _isDark => context.isDarkMode;
   bool get _isWeb => context.isWeb;
 
@@ -223,16 +271,26 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
       _currencyService.getInfo(widget.currencyCode).decimals > 0;
 
   // ============================================
-  // ✅ FIXED: Effective salon timezone — DB එකෙන් load කරන එකට priority
+  // SALON TIMEZONE (never guessed)
   // ============================================
+
+  /// the salon's timezone is known: loaded from the salon row, or passed by
+  /// the caller (who read it from the salon row)
+  bool get _salonTimezoneKnown =>
+      _dbSalonTimezone != null ||
+      (widget.salonTimezone != null && widget.salonTimezone!.isNotEmpty);
+
+  /// the timezone could not be loaded and nothing else is known: the screen
+  /// can not show "today" or default dates correctly
+  bool get _tzBlocked => _tzLoadFailed && !_salonTimezoneKnown;
+
+  /// The DB value has priority over the one passed by the caller.
   String get _effectiveSalonTimezone {
     final tz = _dbSalonTimezone ?? widget.salonTimezone;
     return (tz != null && tz.isNotEmpty) ? tz : _kDefaultSalonTimezone;
   }
 
-  // ============================================
-  // ✅ FIXED: Salon "today" — DB timezone එකෙන්
-  // ============================================
+  /// Salon "today" (plain date) in the salon's timezone.
   DateTime get _salonToday {
     final tz = _effectiveSalonTimezone;
     try {
@@ -252,7 +310,7 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
   }
 
   // ============================================
-  // ✅ OFFER TYPE LABELS
+  // OFFER TYPE LABELS
   // ============================================
   static const Map<String, String> _offerTypeLabels = {
     'appointment_time': 'Time Window (Happy Hour)',
@@ -262,7 +320,7 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
 
   static const Map<String, String> _offerTypeDescriptions = {
     'appointment_time':
-        'Offer valid only if the appointment falls within the time window (e.g., 5-7 PM).',
+        'Offer valid only if the appointment STARTS within the time window (e.g., 5-7 PM) on the chosen appointment dates.',
     'booking_time':
         'Offer valid for bookings made now, regardless of the appointment date.',
     'advance_booking':
@@ -289,8 +347,8 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
   String get _validityExplanation {
     switch (_offerTriggerType) {
       case 'appointment_time':
-        return 'Appointments on these dates (and inside the time window below) '
-            'get the offer. Customers can book earlier.';
+        return 'Appointments on these dates (starting inside the time window '
+            'below) get the offer. Customers can book earlier.';
       case 'booking_time':
         return 'Customers who book during these dates get the offer, '
             'whatever the appointment date is.';
@@ -305,9 +363,15 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
 
   static const List<int> _advanceDaysOptions = [7, 14, 30, 60, 90, 180];
 
-  /// Customers can book up to 365 days ahead (booking flow calendar), so an
-  /// advance offer must leave a usable window: max 300 days.
+  /// Customers can book up to 365 days ahead (booking_window_days is capped at
+  /// 365 and an advance offer needs offer days + 14), so an advance offer must
+  /// leave a usable window: max 300 days.
   static const int _kMaxAdvanceDays = 300;
+
+  /// how many days ahead the salon calendar opens while this advance offer
+  /// runs (the database rule: offer days + 14, never more than 365)
+  int get _calendarOpensDays =>
+      (_minAdvanceDays + 14 > 365) ? 365 : _minAdvanceDays + 14;
 
   // Time Window (Happy Hour) offers ALWAYS have a window. Default 5-7 PM.
   static const TimeOfDay _kDefaultWindowStart = TimeOfDay(hour: 17, minute: 0);
@@ -319,59 +383,66 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
   /// window / min_advance_days / minimum_spend.
   void _fillFromOffer(Map<String, dynamic> offer) {
     _hasTimeRestriction = false;
-      _titleController.text = offer['title'] ?? '';
-      _descriptionController.text = offer['description'] ?? '';
-      _discountValueController.text = offer['discount_value']?.toString() ?? '';
-      _pointsRequiredController.text =
-          offer['points_required']?.toString() ?? '0';
-      _usageLimitController.text = offer['usage_limit']?.toString() ?? '';
-      _discountType = offer['discount_type'] ?? 'percentage';
+    _titleController.text = offer['title'] ?? '';
+    _descriptionController.text = offer['description'] ?? '';
+    _discountValueController.text = offer['discount_value']?.toString() ?? '';
+    _pointsRequiredController.text =
+        offer['points_required']?.toString() ?? '0';
+    _usageLimitController.text = offer['usage_limit']?.toString() ?? '';
+    _discountType = offer['discount_type'] ?? 'percentage';
 
-      // ✅ Load offer trigger type
-      _offerTriggerType =
-          offer['offer_trigger_type']?.toString() ?? 'booking_time';
-      _minAdvanceDays = (offer['min_advance_days'] as num?)?.toInt() ?? 30;
-      _minAdvanceDaysController.text = _minAdvanceDays.toString();
+    // Load offer trigger type
+    _offerTriggerType =
+        offer['offer_trigger_type']?.toString() ?? 'booking_time';
+    _minAdvanceDays = (offer['min_advance_days'] as num?)?.toInt() ?? 30;
+    _minAdvanceDaysController.text = _minAdvanceDays.toString();
 
-      _validFrom = DateTime.parse(offer['valid_from']);
-      _validTo = DateTime.parse(offer['valid_to']);
+    // plain salon-local dates: no timezone maths
+    _validFrom = _dateFromDb(offer['valid_from'].toString());
+    _validTo = _dateFromDb(offer['valid_to'].toString());
 
-      if (_offerTriggerType == 'appointment_time' &&
-          offer['valid_from_time'] != null &&
-          offer['valid_to_time'] != null) {
-        final fromStr = offer['valid_from_time'].toString();
-        final toStr = offer['valid_to_time'].toString();
-        if (fromStr.isNotEmpty && toStr.isNotEmpty) {
-          _hasTimeRestriction = true;
-          _validFromTime = _parseTime(fromStr);
-          _validToTime = _parseTime(toStr);
-        }
-      }
-
-      // Old Happy Hour offers saved without a window: show the default window
-      // so the owner must confirm / change it before saving.
-      if (_offerTriggerType == 'appointment_time' && !_hasTimeRestriction) {
+    if (_offerTriggerType == 'appointment_time' &&
+        offer['valid_from_time'] != null &&
+        offer['valid_to_time'] != null) {
+      final fromStr = offer['valid_from_time'].toString();
+      final toStr = offer['valid_to_time'].toString();
+      if (fromStr.isNotEmpty && toStr.isNotEmpty) {
         _hasTimeRestriction = true;
-        _validFromTime = _kDefaultWindowStart;
-        _validToTime = _kDefaultWindowEnd;
+        _validFromTime = _parseTime(fromStr);
+        _validToTime = _parseTime(toStr);
       }
+    }
+
+    // Old Happy Hour offers saved without a window: show the default window
+    // so the owner must confirm / change it before saving.
+    if (_offerTriggerType == 'appointment_time' && !_hasTimeRestriction) {
+      _hasTimeRestriction = true;
+      _validFromTime = _kDefaultWindowStart;
+      _validToTime = _kDefaultWindowEnd;
+    }
   }
 
   /// Edit mode: load the complete offers row (type, window, advance days...)
+  /// and its service / variant scope.
   Future<void> _reloadEditingOffer() async {
+    if (_editReloaded) return;
     try {
       final row = await supabase
           .from('offers')
-          .select()
+          .select('*, offer_services(service_id, variant_id)')
           .eq('id', widget.editingOffer!['id'] as int)
           .maybeSingle();
       if (row == null || !mounted) return;
+
+      _editOfferServices = List<dynamic>.from(
+        (row['offer_services'] as List?) ?? const [],
+      );
+
+      final full = Map<String, dynamic>.from(row)..remove('offer_services');
       // no setState here: the loader is already showing and the timezone
       // load right after rebuilds the screen once (no extra refresh)
-      _fillFromOffer({
-        ...widget.editingOffer!,
-        ...Map<String, dynamic>.from(row),
-      });
+      _fillFromOffer({...widget.editingOffer!, ...full});
+      _editReloaded = true;
     } catch (e) {
       debugPrint('Could not reload the offer: $e');
     }
@@ -394,24 +465,18 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
     if (_isEditing) {
       _fillFromOffer(widget.editingOffer!);
     } else {
-      // New offer: will be set after timezone loads
+      // New offer: the dates are set again after the timezone loads
       // (default type is appointment_time -> the window is mandatory)
       _hasTimeRestriction = true;
       _validFromTime = _kDefaultWindowStart;
       _validToTime = _kDefaultWindowEnd;
       final today = _salonToday;
       _validFrom = today;
-      _validTo = today.add(const Duration(days: 30));
+      _validTo = _addDays(today, 30);
     }
 
-    // ✅ Load timezone FIRST, then service menu
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!mounted) return;
-      if (_isEditing) await _reloadEditingOffer();
-      if (!mounted) return;
-      await _loadSalonTimezone();
-      if (!mounted) return;
-      await _loadServiceMenuTree();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _bootstrap();
     });
   }
 
@@ -426,12 +491,26 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
     super.dispose();
   }
 
+  /// Timezone FIRST, then the service menu + plan check. Also used by Retry.
+  Future<void> _bootstrap() async {
+    if (_isEditing) await _reloadEditingOffer();
+    if (!mounted) return;
+
+    await _loadSalonTimezone();
+    if (!mounted || _tzBlocked) return;
+
+    await Future.wait([_loadServiceMenuTree(), _loadOffersAllowed()]);
+  }
+
   // ============================================
-  // ✅ NEW: Load salon timezone from DB
+  // Load salon timezone from DB
   // ============================================
   Future<void> _loadSalonTimezone() async {
     if (!mounted) return;
-    setState(() => _isLoadingTimezone = true);
+    setState(() {
+      _isLoadingTimezone = true;
+      _tzLoadFailed = false;
+    });
 
     try {
       final r = await supabase
@@ -442,28 +521,59 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
 
       if (!mounted) return;
 
-      final tz = r?['timezone']?.toString();
-      if (tz == null || tz.isEmpty) {
-        setState(() => _isLoadingTimezone = false);
+      if (r == null) {
+        // the salon row could not be read
+        setState(() {
+          _isLoadingTimezone = false;
+          _tzLoadFailed = true;
+        });
         return;
       }
 
+      final tz = r['timezone']?.toString();
+      // the salon row always has a timezone (the database default)
+      final resolved = (tz != null && tz.isNotEmpty) ? tz : _kDefaultSalonTimezone;
+
       setState(() {
-        _dbSalonTimezone = tz;
+        _dbSalonTimezone = resolved;
         _isLoadingTimezone = false;
 
-        // ✅ For new offers: reset validFrom/validTo based on correct salon today
+        // For new offers: reset the dates from the correct salon today
         if (!_isEditing) {
           final today = _salonToday;
           _validFrom = today;
-          _validTo = today.add(const Duration(days: 30));
+          _validTo = _addDays(today, 30);
         }
       });
 
-      debugPrint('✅ DB Salon timezone loaded: $tz (salon today: $_salonToday)');
+      debugPrint('✅ DB Salon timezone loaded: $resolved (salon today: $_salonToday)');
     } catch (e) {
       debugPrint('❌ Error loading salon timezone: $e');
-      if (mounted) setState(() => _isLoadingTimezone = false);
+      if (mounted) {
+        setState(() {
+          _isLoadingTimezone = false;
+          _tzLoadFailed = true;
+        });
+      }
+    }
+  }
+
+  /// Does the salon's plan include offers? (RLS: manage_offers + Silver+)
+  Future<void> _loadOffersAllowed() async {
+    try {
+      final r = await supabase.rpc(
+        'get_salon_capabilities',
+        params: {'p_salon_id': widget.salonId},
+      );
+      if (r is Map && r['success'] == true) {
+        final caps = r['capabilities'];
+        if (caps is Map && caps['manage_offers'] is bool && mounted) {
+          setState(() => _offersAllowed = caps['manage_offers'] as bool);
+        }
+      }
+    } catch (e) {
+      // not critical: the database still enforces it when saving
+      debugPrint('⚠️ Could not read the salon plan: $e');
     }
   }
 
@@ -478,9 +588,26 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
     return '$minAge–$maxAge yrs';
   }
 
+  /// A readable message for a failed save.
+  String _friendlyError(Object e) {
+    if (e is PostgrestException) {
+      final msg = e.message.toLowerCase();
+      if (e.code == '42501' || msg.contains('row-level security')) {
+        return 'You are not allowed to save offers for this salon. '
+            'Offers need the Silver plan or higher.';
+      }
+      if (e.code == '23514') {
+        return 'Some offer values are not allowed. Check the dates, the time '
+            'window and the advance days.';
+      }
+      return e.message;
+    }
+    return e.toString();
+  }
+
   String _shortError(Object e) {
-    final s = e.toString();
-    return s.length > 100 ? s.substring(0, 100) : s;
+    final s = _friendlyError(e);
+    return s.length > 140 ? s.substring(0, 140) : s;
   }
 
   // ============================================
@@ -682,8 +809,13 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
     }
   }
 
+  /// the scope rows of the offer being edited (database copy first)
+  List<dynamic> get _editScopeRows =>
+      _editOfferServices ??
+      (widget.editingOffer!['offer_services'] as List? ?? const []);
+
   void _applyEditingOffer() {
-    final offerServices = widget.editingOffer!['offer_services'] as List? ?? [];
+    final offerServices = _editScopeRows;
     _selection.clear();
 
     if (offerServices.isEmpty) {
@@ -739,16 +871,13 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
   Future<void> _selectDateRange() async {
     final salonToday = _salonToday;
 
-    final validFromDay = DateTime(
-      _validFrom.year,
-      _validFrom.month,
-      _validFrom.day,
-    );
-    final validToDay = DateTime(_validTo.year, _validTo.month, _validTo.day);
+    final validFromDay = _dateOnly(_validFrom);
+    final validToDay = _dateOnly(_validTo);
 
     final firstDate =
         validFromDay.isBefore(salonToday) ? validFromDay : salonToday;
-    final farthest = salonToday.add(const Duration(days: 365));
+    // date arithmetic (not Duration: a day is 23 / 25 hours on a DST change)
+    final farthest = _addDays(salonToday, 365);
     final lastDate = validToDay.isAfter(farthest) ? validToDay : farthest;
 
     final picked = await showDateRangePicker(
@@ -762,8 +891,8 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
 
     if (picked != null && mounted) {
       setState(() {
-        _validFrom = picked.start;
-        _validTo = picked.end;
+        _validFrom = _dateOnly(picked.start);
+        _validTo = _dateOnly(picked.end);
       });
     }
   }
@@ -829,7 +958,6 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
           if (days > _kMaxAdvanceDays) {
             return 'Advance days cannot be more than $_kMaxAdvanceDays';
           }
-
         }
         return null;
       case 2:
@@ -852,7 +980,15 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
     }
   }
 
+  static const String _kPlanMessage =
+      'Your salon\'s plan does not include offers. Upgrade to Silver or higher to create offers.';
+
   void _goNext() {
+    if (_offersAllowed == false) {
+      _showSnackBar(_kPlanMessage, Colors.orange);
+      return;
+    }
+
     if (_currentStep == 0) _detailsFormKey.currentState?.validate();
     if (_currentStep == 2) _limitsFormKey.currentState?.validate();
 
@@ -891,6 +1027,19 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
   // ============================================
   Future<void> _saveOffer() async {
     if (_isSaving || _saved) return;
+
+    if (!_salonTimezoneKnown) {
+      _showSnackBar(
+        'The salon settings are not loaded. Please retry.',
+        Colors.orange,
+      );
+      return;
+    }
+
+    if (_offersAllowed == false) {
+      _showSnackBar(_kPlanMessage, Colors.orange);
+      return;
+    }
 
     for (int step = 0; step <= 2; step++) {
       final err = _stepError(step);
@@ -982,8 +1131,9 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
         'discount_type': _discountType,
         'discount_value': discountValue,
         'points_required': int.tryParse(_pointsRequiredController.text) ?? 0,
-        'valid_from': _validFrom.toIso8601String().split('T')[0],
-        'valid_to': _validTo.toIso8601String().split('T')[0],
+        // plain salon-local dates, built from y/m/d (no timezone conversion)
+        'valid_from': _dateKey(_validFrom),
+        'valid_to': _dateKey(_validTo),
         'valid_from_time': validFromTimeStr,
         'valid_to_time': validToTimeStr,
         'offer_trigger_type': _offerTriggerType,
@@ -991,6 +1141,7 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
         'usage_limit': _usageLimitController.text.isNotEmpty
             ? int.parse(_usageLimitController.text)
             : null,
+        // an absolute moment: always UTC
         'updated_at': DateTime.now().toUtc().toIso8601String(),
       };
 
@@ -1031,7 +1182,7 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
         offerId = widget.editingOffer!['id'] as int;
         await supabase.from('offers').update(offerData).eq('id', offerId);
 
-        final oldScope = (widget.editingOffer!['offer_services'] as List? ?? [])
+        final oldScope = _editScopeRows
             .map<Map<String, dynamic>>(
               (os) => {
                 'offer_id': offerId,
@@ -1479,7 +1630,14 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
             'Give your offer a name, choose the type, and set the discount.',
           ),
 
-          // ✅ Offer Type Selection
+          // the salon's plan does not include offers (the database would
+          // refuse the save)
+          if (_offersAllowed == false) ...[
+            _buildInfoBanner(_kPlanMessage, Icons.lock_outline, Colors.red),
+            const SizedBox(height: 16),
+          ],
+
+          // Offer Type Selection
           _buildCard(
             icon: Icons.category,
             color: Colors.purple,
@@ -1715,7 +1873,8 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
   // STEP 1 — Validity
   // ============================================
   Widget _buildStep1() {
-    final days = _validTo.difference(_validFrom).inDays + 1;
+    // date arithmetic: a day is 23 / 25 hours on a DST change
+    final days = _daysInclusive(_validFrom, _validTo);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1757,7 +1916,7 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
       title: 'Time Window',
       children: [
         Text(
-          'Offer valid only if the appointment falls within these hours (e.g., happy hour)',
+          'Offer valid only if the appointment STARTS within these hours (e.g., happy hour)',
           style: TextStyle(fontSize: 12, color: _subTextColor),
         ),
         const SizedBox(height: 16),
@@ -1766,7 +1925,9 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
           const SizedBox(height: 8),
           _buildInfoBanner(
             'Overnight window: from ${_formatTime(_validFromTime!)} until '
-            '${_formatTime(_validToTime!)} the next morning.',
+            '${_formatTime(_validToTime!)} the next morning. '
+            'The hours after midnight are checked against the appointment\'s '
+            'own date.',
             Icons.nightlight_round,
             Colors.indigo,
           ),
@@ -1884,6 +2045,15 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
             'Customers who book at least $_minAdvanceDays day${_minAdvanceDays == 1 ? '' : 's'} in advance will get this offer.',
             Icons.check_circle_outline,
             Colors.green,
+          ),
+          // The database opens the salon's booking calendar for this offer
+          // (booking_window_days: offer days + 14) - for every booking.
+          _buildInfoBanner(
+            'While this offer is running, the salon calendar opens up to '
+            '$_calendarOpensDays days ahead for ALL customers (not only for '
+            'this offer). It goes back to normal after the last booking date.',
+            Icons.event_available,
+            Colors.orange,
           ),
         ],
       ],
@@ -2486,9 +2656,9 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
     if (_offerTriggerType == 'appointment_time') {
       final from = _validFromTime != null ? _formatTime(_validFromTime!) : '';
       final to = _validToTime != null ? _formatTime(_validToTime!) : '';
-      return '$label\n$from - $to daily${_isOvernightWindow ? ' (overnight)' : ''}';
+      return '$label\nStarts between $from - $to daily${_isOvernightWindow ? ' (overnight)' : ''}';
     } else if (_offerTriggerType == 'advance_booking') {
-      return '$label\nAt least $_minAdvanceDays days ahead';
+      return '$label\nAt least $_minAdvanceDays days ahead (calendar opens up to $_calendarOpensDays days)';
     }
     return label;
   }
@@ -2620,8 +2790,45 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
     );
   }
 
+  /// The salon's timezone could not be loaded: nothing is shown or saved with
+  /// a guessed timezone.
+  Widget _buildTimezoneError() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.cloud_off,
+              size: 56,
+              color: _isDark ? Colors.white30 : Colors.grey[400],
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'Could not load the salon settings (timezone).\n\n'
+              'The offer dates depend on it. Please check your connection and try again.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 14, color: _subTextColor),
+            ),
+            const SizedBox(height: 20),
+            ElevatedButton.icon(
+              onPressed: _bootstrap,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Retry'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppTheme.primary,
+                foregroundColor: Colors.white,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildStepContent() {
-    // ✅ Show loading while timezone is loading (initial)
+    // Show loading while the timezone is loading (initial)
     if (_isLoadingTimezone && _currentStep == 0) {
       return Center(
         child: Padding(
@@ -2640,6 +2847,10 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
           ),
         ),
       );
+    }
+
+    if (_tzBlocked) {
+      return _buildTimezoneError();
     }
 
     switch (_currentStep) {
@@ -2663,6 +2874,7 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
     final isDark = _isDark;
     final isLastStep = _currentStep == _totalSteps - 1;
     final busy = _isSaving;
+    final locked = busy || _isLoadingTimezone || _tzBlocked;
 
     return Center(
       child: ConstrainedBox(
@@ -2672,7 +2884,7 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
             if (_currentStep > 0) ...[
               Expanded(
                 child: OutlinedButton(
-                  onPressed: busy ? null : () => setState(() => _currentStep--),
+                  onPressed: locked ? null : () => setState(() => _currentStep--),
                   style: OutlinedButton.styleFrom(
                     padding: const EdgeInsets.symmetric(vertical: 14),
                     side: BorderSide(
@@ -2700,7 +2912,7 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
             Expanded(
               flex: _currentStep > 0 ? 2 : 1,
               child: ElevatedButton(
-                onPressed: busy ? null : (isLastStep ? _saveOffer : _goNext),
+                onPressed: locked ? null : (isLastStep ? _saveOffer : _goNext),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppTheme.primary,
                   foregroundColor: Colors.white,
