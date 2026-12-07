@@ -984,7 +984,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       final variantsResponse = await supabase
           .from('service_variants')
           .select(
-            'id, service_id, price, duration, salon_gender_id, salon_age_category_id, is_active',
+            'id, service_id, name, price, duration, salon_gender_id, salon_age_category_id, is_active',
           )
           .inFilter('service_id', serviceIds);
 
@@ -1024,13 +1024,14 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
         try {
           final categoriesResponse = await supabase
               .from('salon_categories')
-              .select('id, display_name, icon_name, color, display_order')
+              .select('id, display_name, description, icon_name, color, display_order')
               .inFilter('id', categoryIds);
 
           for (var cat in categoriesResponse) {
             categoryMap[cat['id'] as int] =
                 cat['display_name']?.toString() ?? 'Other';
             categoryMeta[cat['id'] as int] = {
+              'description': cat['description'],
               'icon_name': cat['icon_name'],
               'color': cat['color'],
               'display_order': (cat['display_order'] as num?)?.toInt() ?? 9999,
@@ -1107,6 +1108,8 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
           'category_name': categoryId != null
               ? (categoryMap[categoryId] ?? 'Other')
               : 'Other',
+          'category_description':
+              catMeta == null ? null : catMeta['description'],
           'category_icon': catMeta == null ? null : catMeta['icon_name'],
           'category_color': catMeta == null ? null : catMeta['color'],
           'category_order': categoryId == null
@@ -1123,6 +1126,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
 
         groupedServices[serviceId]?['variants'].add({
           'id': variant['id'],
+          'name': variant['name']?.toString().trim() ?? '',
           'gender': genderId != null ? (genderMap[genderId] ?? '') : '',
           'age': ageId != null ? (ageMap[ageId] ?? '') : '',
           'age_range': ageId != null ? (ageRangeMap[ageId] ?? '') : '',
@@ -4316,6 +4320,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
         catName,
         () => {
           'name': catName,
+          'description': s['category_description'],
           'icon': s['category_icon'],
           'color': s['category_color'],
           'order': (s['category_order'] as num?)?.toInt() ?? 9999,
@@ -4371,120 +4376,128 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
     );
   }
 
+  static const List<String> _serifFallback = [
+    'Georgia',
+    'Times New Roman',
+    'serif',
+  ];
+
+  /// 45 → "45 min", 60 → "1 hr", 90 → "1 hr 30 min", 120 → "2 hrs".
+  String _formatVariantDuration(int minutes) {
+    final h = minutes ~/ 60;
+    final m = minutes % 60;
+    if (h == 0) return '$m min';
+    final hText = h == 1 ? '1 hr' : '$h hrs';
+    return m == 0 ? hText : '$hText $m min';
+  }
+
+  // CATEGORY: tinted section, centered serif italic heading, small
+  // description under the name, underline (only categories get a line).
   Widget _buildTreeCategoryBlock(Map<String, dynamic> cat, bool isDark) {
     final color = _hexToTreeColor(cat['color']?.toString());
     final icon = _treeIconFromName(cat['icon']?.toString());
     final services = cat['services'] as List<Map<String, dynamic>>;
+    final desc = (cat['description'] ?? '').toString().trim();
 
-    return Padding(
-      padding: const EdgeInsets.only(top: 12, bottom: 8),
+    return Container(
+      margin: const EdgeInsets.only(top: 12, bottom: 4),
+      padding: const EdgeInsets.fromLTRB(10, 12, 10, 10),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: isDark ? 0.10 : 0.08),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: color.withValues(alpha: 0.22)),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // Heading (centered)
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 19, color: color),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  cat['name']?.toString() ?? 'Category',
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: 'serif',
+                    fontFamilyFallback: _serifFallback,
+                    fontStyle: FontStyle.italic,
+                    fontSize: 21,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.3,
+                    color: color,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (desc.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Center(
+                child: Text(
+                  desc,
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontStyle: FontStyle.italic,
+                    color: isDark ? Colors.white54 : Colors.grey[600],
+                  ),
+                ),
+              ),
+            ),
+          // Underline
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            margin: const EdgeInsets.only(top: 6, bottom: 12),
+            height: 1.4,
             decoration: BoxDecoration(
-              color: color.withValues(alpha: isDark ? 0.18 : 0.10),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(6),
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: color.withValues(alpha: 0.18),
-                  ),
-                  child: Icon(icon, size: 16, color: color),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    cat['name']?.toString() ?? 'Category',
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.bold,
-                      color: isDark ? Colors.white : Colors.black87,
-                    ),
-                  ),
-                ),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: color.withValues(alpha: 0.18),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    '${services.length}',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: color,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 6),
-          Padding(
-            padding: const EdgeInsets.only(left: 16),
-            child: Container(
-              decoration: BoxDecoration(
-                border: Border(
-                  left: BorderSide(
-                    color: color.withValues(alpha: 0.45),
-                    width: 2,
-                  ),
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: services
-                    .map((svc) => _buildTreeServiceBlock(svc, color, isDark))
-                    .toList(),
+              gradient: LinearGradient(
+                colors: [
+                  color.withValues(alpha: 0.1),
+                  color.withValues(alpha: 0.9),
+                  color.withValues(alpha: 0.1),
+                ],
               ),
             ),
           ),
+          for (int i = 0; i < services.length; i++)
+            _buildTreeServiceBlock(services[i], color, isDark, i),
         ],
       ),
     );
   }
 
+  // SERVICE: numbered, UPPERCASE bold, starts at the far left, no line.
+  // Its variants start further to the right.
   Widget _buildTreeServiceBlock(
     Map<String, dynamic> service,
     Color catColor,
     bool isDark,
+    int index,
   ) {
     final variants = (service['variants'] as List?) ?? [];
 
     return Padding(
-      padding: const EdgeInsets.only(top: 8, bottom: 6),
+      padding: const EdgeInsets.only(bottom: 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                width: 14,
-                height: 2,
-                color: catColor.withValues(alpha: 0.45),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  service['name']?.toString() ?? 'Service',
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: isDark ? Colors.white : Colors.black87,
-                  ),
-                ),
-              ),
-            ],
+          Text(
+            '${index + 1}. ${(service['name']?.toString() ?? 'Service').toUpperCase()}',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 1.3,
+              color: isDark ? Colors.white : Colors.black87,
+            ),
           ),
           if (variants.isEmpty)
             Padding(
@@ -4500,27 +4513,17 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
             )
           else
             Padding(
-              padding: const EdgeInsets.only(left: 14),
-              child: Container(
-                decoration: BoxDecoration(
-                  border: Border(
-                    left: BorderSide(
-                      color: catColor.withValues(alpha: 0.25),
-                      width: 1.5,
-                    ),
-                  ),
-                ),
-                child: Column(
-                  children: variants
-                      .map(
-                        (v) => _buildVariantRow(
-                          service,
-                          Map<String, dynamic>.from(v as Map),
-                          catColor,
-                        ),
-                      )
-                      .toList(),
-                ),
+              padding: const EdgeInsets.only(left: 14, top: 2),
+              child: Column(
+                children: variants
+                    .map(
+                      (v) => _buildVariantRow(
+                        service,
+                        Map<String, dynamic>.from(v as Map),
+                        catColor,
+                      ),
+                    )
+                    .toList(),
               ),
             ),
         ],
@@ -4628,178 +4631,154 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
 
     final displayPrice = hasOffer && isSelected ? finalPrice : price;
 
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(top: 6),
-          child: Row(
-            children: [
-              Container(
-                width: 10,
-                height: 1.5,
-                color: catColor.withValues(alpha: 0.35),
+    // Row text: name (or the set details) as the title, the rest below.
+    final String vName = variant['name']?.toString().trim() ?? '';
+    final detailParts = <String>[
+      if (gender.isNotEmpty) gender,
+      if (ageText.isNotEmpty) ageText,
+    ];
+    final String title = vName.isNotEmpty
+        ? vName
+        : (detailParts.isEmpty ? 'Standard' : detailParts.join(' • '));
+    final String subtitle = [
+      if (vName.isNotEmpty) ...detailParts,
+      _formatVariantDuration(duration),
+    ].join(' • ');
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: () => _toggleVariant(service, variant),
+          borderRadius: BorderRadius.circular(10),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+            decoration: BoxDecoration(
+              color: isSelected
+                  ? AppTheme.primary.withValues(alpha: 0.08)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: isSelected
+                    ? AppTheme.primary.withValues(alpha: 0.5)
+                    : (isDark ? Colors.grey[700]! : Colors.grey[300]!)
+                          .withValues(alpha: 0.7),
               ),
-              const SizedBox(width: 4),
-              Expanded(
-                child: Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    onTap: () => _toggleVariant(service, variant),
-                    borderRadius: BorderRadius.circular(10),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: isSelected
-                            ? AppTheme.primary.withValues(alpha: 0.08)
-                            : Colors.transparent,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: isSelected
-                              ? AppTheme.primary.withValues(alpha: 0.5)
-                              : (isDark ? Colors.grey[700]! : Colors.grey[300]!)
-                                    .withValues(alpha: 0.7),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                // The checkbox is the "bullet" of a selectable variant
+                SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: Checkbox(
+                    value: isSelected,
+                    onChanged: (_) => _toggleVariant(service, variant),
+                    activeColor: AppTheme.primary,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                          color: isDark ? Colors.white : Colors.black87,
                         ),
                       ),
-                      child: Row(
+                      const SizedBox(height: 2),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          SizedBox(
-                            width: 22,
-                            height: 22,
-                            child: Checkbox(
-                              value: isSelected,
-                              onChanged: (_) =>
-                                  _toggleVariant(service, variant),
-                              activeColor: AppTheme.primary,
-                              materialTapTargetSize:
-                                  MaterialTapTargetSize.shrinkWrap,
-                            ),
+                          Icon(
+                            Icons.timer_outlined,
+                            size: 11,
+                            color: isDark ? Colors.white54 : Colors.grey[600],
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Wrap(
-                                  spacing: 6,
-                                  runSpacing: 4,
-                                  children: [
-                                    if (gender.isNotEmpty)
-                                      _buildInfoChip(
-                                        Icons.person_outline,
-                                        gender,
-                                        Colors.blue.shade400,
-                                      ),
-                                    if (ageText.isNotEmpty)
-                                      _buildInfoChip(
-                                        Icons.cake_outlined,
-                                        ageText,
-                                        Colors.purple.shade400,
-                                      ),
-                                    if (gender.isEmpty && ageText.isEmpty)
-                                      _buildInfoChip(
-                                        Icons.check_circle_outline,
-                                        'Standard',
-                                        Colors.grey.shade600,
-                                      ),
-                                  ],
-                                ),
-                                const SizedBox(height: 4),
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      Icons.timer_outlined,
-                                      size: 12,
-                                      color: isDark
-                                          ? Colors.white60
-                                          : Colors.grey[600],
-                                    ),
-                                    const SizedBox(width: 3),
-                                    Text(
-                                      '$duration min',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: isDark
-                                            ? Colors.white60
-                                            : Colors.grey[600],
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                if (offerChip != null) ...[
-                                  const SizedBox(height: 6),
-                                  GestureDetector(
-                                    behavior: HitTestBehavior.opaque,
-                                    onTap:
-                                        (isSelected &&
-                                            _eligibleClaimedOffers(
-                                              serviceId,
-                                              variantId,
-                                              price,
-                                            ).isNotEmpty)
-                                        ? () => _showOfferPicker(
-                                            serviceId,
-                                            variantId,
-                                          )
-                                        : null,
-                                    child: offerChip,
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          // ✅ UPDATED: dual display in variant row
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              if (hasOffer && isSelected)
-                                Text(
-                                  _formatPrice(price),
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    decoration: TextDecoration.lineThrough,
-                                    color: isDark
-                                        ? Colors.white60
-                                        : Colors.grey[500],
-                                  ),
-                                ),
-                              Text(
-                                _formatPrice(displayPrice),
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w700,
-                                  color: hasOffer && isSelected
-                                      ? greenColor
-                                      : AppTheme.primary,
-                                ),
+                          const SizedBox(width: 3),
+                          Flexible(
+                            child: Text(
+                              subtitle,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                color: isDark
+                                    ? Colors.white54
+                                    : Colors.grey[600],
                               ),
-                              if (_showApprox)
-                                Text(
-                                  '≈ ${_formatUserPrice(displayPrice * _exchangeRate!)}',
-                                  style: TextStyle(
-                                    fontSize: 10,
-                                    fontStyle: FontStyle.italic,
-                                    color: isDark
-                                        ? Colors.white60
-                                        : Colors.grey[600],
-                                  ),
-                                ),
-                            ],
+                            ),
                           ),
                         ],
                       ),
-                    ),
+                      if (offerChip != null) ...[
+                        const SizedBox(height: 6),
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap:
+                              (isSelected &&
+                                  _eligibleClaimedOffers(
+                                    serviceId,
+                                    variantId,
+                                    price,
+                                  ).isNotEmpty)
+                              ? () => _showOfferPicker(serviceId, variantId)
+                              : null,
+                          child: offerChip,
+                        ),
+                      ],
+                    ],
                   ),
                 ),
-              ),
-            ],
+                const SizedBox(width: 8),
+                // Price on the right (with offer / approx display)
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    if (hasOffer && isSelected)
+                      Text(
+                        _formatPrice(price),
+                        style: TextStyle(
+                          fontSize: 11,
+                          decoration: TextDecoration.lineThrough,
+                          color: isDark ? Colors.white60 : Colors.grey[500],
+                        ),
+                      ),
+                    Text(
+                      _formatPrice(displayPrice),
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: hasOffer && isSelected
+                            ? greenColor
+                            : AppTheme.primary,
+                      ),
+                    ),
+                    if (_showApprox)
+                      Text(
+                        '≈ ${_formatUserPrice(displayPrice * _exchangeRate!)}',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontStyle: FontStyle.italic,
+                          color: isDark ? Colors.white60 : Colors.grey[600],
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
-      ],
+      ),
     );
   }
 

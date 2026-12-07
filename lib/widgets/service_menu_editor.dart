@@ -1013,10 +1013,6 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
       }
     });
 
-    _showSnackBar(
-      editIndex != null ? 'Category updated' : 'Category added',
-      AppTheme.primary,
-    );
   }
 
   // ============================================
@@ -1301,10 +1297,6 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
       }
     });
 
-    _showSnackBar(
-      editServiceIndex != null ? 'Service updated' : 'Service added',
-      AppTheme.primary,
-    );
   }
 
   // ============================================
@@ -2389,10 +2381,6 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
       }
     });
 
-    _showSnackBar(
-      editVariantIndex != null ? 'Variant updated' : 'Variant added',
-      AppTheme.primary,
-    );
   }
 
   // ============================================
@@ -2816,8 +2804,17 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
   }
 
   // ============================================
-  // TREE VIEW
+  // TREE VIEW  (price-list style)
+  //   Category → serif italic heading with an underline
+  //   Service  → UPPERCASE bold, letter-spaced line
+  //   Variant  → name + details on the left, price on the right
   // ============================================
+  static const List<String> _serifFallback = [
+    'Georgia',
+    'Times New Roman',
+    'serif',
+  ];
+
   Widget _buildTreeCard() {
     final isDark = _isDark;
     final accent = widget.accentColor;
@@ -2825,7 +2822,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
 
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           colors: [
@@ -2897,21 +2894,20 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                 color: isDark ? Colors.white60 : Colors.grey[600],
               ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 14),
           ],
 
           if (_categories.isEmpty) ...[
-            // Nothing yet — clickable skeleton of the same tree shape.
+            // Nothing yet — clickable skeleton of the same shape.
             _buildAddLine(
               isDark: isDark,
-              prefix: '└─',
               label: 'New Category',
               color: Colors.orange,
               onTap: () => _openCategoryDialog(),
             ),
             _buildAddLine(
               isDark: isDark,
-              prefix: '   └─',
+              indent: 14,
               label: 'New Service',
               color: Colors.blue,
               muted: true,
@@ -2920,7 +2916,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
             ),
             _buildAddLine(
               isDark: isDark,
-              prefix: '      └─',
+              indent: 28,
               label: 'New Variant',
               color: Colors.purple,
               muted: true,
@@ -2928,133 +2924,12 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                   'Add a category and service first', Colors.orange),
             ),
           ] else ...[
-            // Every list ends with its own "+ New ..." line (└─), so real
-            // items are always ├─ and the add button is always the last item.
-            ..._categories.asMap().entries.expand((catEntry) {
-              final catIndex = catEntry.key;
-              final cat = catEntry.value;
-              final catColor = _hexToColor(cat['color'] ?? '#FF6B8B');
-              final catIcon = _iconFromName(cat['icon_name']);
-              final services = cat['services'] as List;
-
-              final widgets = <Widget>[
-                _buildTreeLine(
-                  isDark: isDark,
-                  prefix: '├─ 📁',
-                  icon: catIcon,
-                  iconColor: catColor,
-                  label: cat['display_name'] as String,
-                  onEdit: () => _openCategoryDialog(editIndex: catIndex),
-                  onDelete: () async {
-                    final ok = await _confirmDelete(
-                      title: 'Delete Category?',
-                      message:
-                          'Remove "${cat['display_name']}" and all its services?',
-                    );
-                    if (ok && mounted) {
-                      // ✅ guard
-                      setState(() => _categories.removeAt(catIndex));
-                    }
-                  },
-                ),
-              ];
-
-              for (int si = 0; si < services.length; si++) {
-                final svc = services[si];
-                final svcIcon = _iconFromName(svc['icon_name']);
-                final variants = svc['variants'] as List;
-
-                widgets.add(_buildTreeLine(
-                  isDark: isDark,
-                  prefix: '│  ├─',
-                  icon: svcIcon,
-                  iconColor: Colors.orange,
-                  label: svc['name'] as String,
-                  onEdit: () => _openServiceDialog(
-                    categoryIndex: catIndex,
-                    editServiceIndex: si,
-                  ),
-                  onDelete: () async {
-                    final ok = await _confirmDelete(
-                      title: 'Delete Service?',
-                      message: 'Remove "${svc['name']}" and its variants?',
-                    );
-                    if (ok && mounted) {
-                      // ✅ guard
-                      setState(() {
-                        (_categories[catIndex]['services'] as List)
-                            .removeAt(si);
-                      });
-                    }
-                  },
-                ));
-
-                for (int vi = 0; vi < variants.length; vi++) {
-                  final v = variants[vi];
-                  widgets.add(_buildTreeLine(
-                    isDark: isDark,
-                    prefix: '│  │  ├─ ${_toCircledNumber(vi + 1)}',
-                    icon: Icons.tune,
-                    iconColor: Colors.purple,
-                    // Only values that are set are shown. Long names wrap;
-                    // details + price go on the line below.
-                    label: _variantTitle(v),
-                    details: _variantSubtitleParts(v),
-                    trailingText:
-                        v['price_set'] == true ? _formatPriceDisplay(v) : null,
-                    onEdit: () => _openVariantDialog(
-                      categoryIndex: catIndex,
-                      serviceIndex: si,
-                      editVariantIndex: vi,
-                    ),
-                    onDelete: () async {
-                      final ok = await _confirmDelete(
-                        title: 'Delete Variant?',
-                        message:
-                            'Remove this variant (${_variantLabel(v)})?',
-                      );
-                      if (ok && mounted) {
-                        // ✅ guard
-                        setState(() {
-                          ((_categories[catIndex]['services']
-                                      as List)[si]['variants']
-                                  as List)
-                              .removeAt(vi);
-                        });
-                      }
-                    },
-                  ));
-                }
-
-                // Last item of the variant list
-                widgets.add(_buildAddLine(
-                  isDark: isDark,
-                  prefix: '│  │  └─',
-                  label: 'New Variant',
-                  color: Colors.purple,
-                  onTap: () => _openVariantDialog(
-                    categoryIndex: catIndex,
-                    serviceIndex: si,
-                  ),
-                ));
-              }
-
-              // Last item of the service list
-              widgets.add(_buildAddLine(
-                isDark: isDark,
-                prefix: '│  └─',
-                label: 'New Service',
-                color: Colors.blue,
-                onTap: () => _openServiceDialog(categoryIndex: catIndex),
-              ));
-
-              return widgets;
-            }),
+            for (int ci = 0; ci < _categories.length; ci++)
+              _buildCategorySection(ci),
 
             // Last item of the category list
             _buildAddLine(
               isDark: isDark,
-              prefix: '└─',
               label: 'New Category',
               color: Colors.orange,
               onTap: () => _openCategoryDialog(),
@@ -3065,56 +2940,211 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
     );
   }
 
-  // A "+ New ..." button rendered as the final item of a tree list.
-  Widget _buildAddLine({
-    required bool isDark,
-    required String prefix,
-    required String label,
-    required Color color,
-    required VoidCallback onTap,
-    bool muted = false,
-  }) {
-    final c = muted ? color.withValues(alpha: 0.55) : color;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
-      child: Row(
+  // ── CATEGORY SECTION: serif italic heading + underline ──
+  Widget _buildCategorySection(int catIndex) {
+    final isDark = _isDark;
+    final cat = _categories[catIndex];
+    final catColor = _hexToColor((cat['color'] ?? '#FF6B8B').toString());
+    final catIcon = _iconFromName(cat['icon_name']?.toString());
+    final services = cat['services'] as List;
+    final desc = (cat['description'] ?? '').toString().trim();
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+      decoration: BoxDecoration(
+        color: catColor.withValues(alpha: isDark ? 0.10 : 0.08),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: catColor.withValues(alpha: 0.22)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            prefix,
-            style: TextStyle(
-              fontFamily: 'monospace',
-              fontSize: 12.5,
-              fontWeight: FontWeight.bold,
-              color: isDark ? Colors.white38 : Colors.grey[600],
-            ),
-          ),
-          const SizedBox(width: 6),
-          InkWell(
-            borderRadius: BorderRadius.circular(6),
-            onTap: onTap,
-            child: Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: c.withValues(alpha: 0.15),
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: c.withValues(alpha: 0.4)),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.add, size: 12, color: c),
-                  const SizedBox(width: 3),
-                  Text(
-                    label,
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w700,
-                      color: c,
+          // Heading row: name is CENTERED. The empty box on the left is the
+          // same width as the two action icons on the right, so the name
+          // sits exactly in the middle.
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              const SizedBox(width: 52),
+              Expanded(
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(catIcon, size: 19, color: catColor),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        (cat['display_name'] ?? '').toString(),
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: 'serif',
+                          fontFamilyFallback: _serifFallback,
+                          fontStyle: FontStyle.italic,
+                          fontSize: 21,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 0.3,
+                          color: catColor,
+                        ),
+                      ),
                     ),
+                  ],
+                ),
+              ),
+              _iconAction(
+                icon: Icons.edit_outlined,
+                color: Colors.blue,
+                tooltip: 'Edit category',
+                size: 16,
+                onTap: () => _openCategoryDialog(editIndex: catIndex),
+              ),
+              _iconAction(
+                icon: Icons.delete_outline,
+                color: Colors.red,
+                tooltip: 'Delete category',
+                size: 16,
+                onTap: () async {
+                  final ok = await _confirmDelete(
+                    title: 'Delete Category?',
+                    message:
+                        'Remove "${cat['display_name']}" and all its services?',
+                  );
+                  if (ok && mounted) {
+                    setState(() => _categories.removeAt(catIndex));
+                  }
+                },
+              ),
+            ],
+          ),
+          // Small description, centered, directly under the name
+          if (desc.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Center(
+                child: Text(
+                  desc,
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontStyle: FontStyle.italic,
+                    color: isDark ? Colors.white54 : Colors.grey[600],
                   ),
+                ),
+              ),
+            ),
+          // Underline: only categories get a line
+          Container(
+            margin: const EdgeInsets.only(top: 6),
+            height: 1.4,
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: [
+                  catColor.withValues(alpha: 0.1),
+                  catColor.withValues(alpha: 0.9),
+                  catColor.withValues(alpha: 0.1),
                 ],
               ),
+            ),
+          ),
+          const SizedBox(height: 14),
+
+          // Services of this category
+          for (int si = 0; si < services.length; si++)
+            _buildServiceBlock(catIndex, si),
+
+          // Last item of the service list
+          _buildAddLine(
+            isDark: isDark,
+            label: 'New Service',
+            color: Colors.blue,
+            onTap: () => _openServiceDialog(categoryIndex: catIndex),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ── SERVICE BLOCK: UPPERCASE bold name + its variants ──
+  Widget _buildServiceBlock(int catIndex, int si) {
+    final isDark = _isDark;
+    final svc = (_categories[catIndex]['services'] as List)[si];
+    final variants = svc['variants'] as List;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                child: Text(
+                  '${si + 1}. ${(svc['name'] ?? '').toString().toUpperCase()}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 1.3,
+                    color: isDark ? Colors.white : Colors.black87,
+                  ),
+                ),
+              ),
+              _iconAction(
+                icon: Icons.edit_outlined,
+                color: Colors.blue,
+                tooltip: 'Edit service',
+                size: 14,
+                onTap: () => _openServiceDialog(
+                  categoryIndex: catIndex,
+                  editServiceIndex: si,
+                ),
+              ),
+              _iconAction(
+                icon: Icons.delete_outline,
+                color: Colors.red,
+                tooltip: 'Delete service',
+                size: 14,
+                onTap: () async {
+                  final ok = await _confirmDelete(
+                    title: 'Delete Service?',
+                    message: 'Remove "${svc['name']}" and its variants?',
+                  );
+                  if (ok && mounted) {
+                    setState(() {
+                      (_categories[catIndex]['services'] as List)
+                          .removeAt(si);
+                    });
+                  }
+                },
+              ),
+            ],
+          ),
+          // Variants: start further to the right than the service
+          Padding(
+            padding: const EdgeInsets.only(left: 22, top: 2),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (int vi = 0; vi < variants.length; vi++)
+                  _buildVariantRow(catIndex, si, vi),
+
+                // Last item of the variant list
+                _buildAddLine(
+                  isDark: isDark,
+                  label: 'New Variant',
+                  color: Colors.purple,
+                  onTap: () => _openVariantDialog(
+                    categoryIndex: catIndex,
+                    serviceIndex: si,
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -3122,127 +3152,152 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
     );
   }
 
-  // A single tree row: monospace connector prefix, small icon, label,
-  // optional trailing price badge, optional edit/delete.
-  Widget _buildTreeLine({
-    required bool isDark,
-    required String prefix,
-    IconData? icon,
-    Color? iconColor,
-    required String label,
-    List<String> details = const [],
-    String? trailingText,
-    bool trailingMuted = false,
-    VoidCallback? onEdit,
-    VoidCallback? onDelete,
-  }) {
-    final detailColor = isDark ? Colors.white54 : Colors.grey[600];
-    final hasSecondLine = details.isNotEmpty || trailingText != null;
+  // ── VARIANT ROW: name/details left, price right ──
+  Widget _buildVariantRow(int catIndex, int si, int vi) {
+    final isDark = _isDark;
+    final v = ((_categories[catIndex]['services'] as List)[si]['variants']
+        as List)[vi];
+    final details = _variantSubtitleParts(v);
+    final priceSet = v['price_set'] == true;
+
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
+      padding: const EdgeInsets.symmetric(vertical: 5),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Text(
-            prefix,
-            style: TextStyle(
-              fontFamily: 'monospace',
-              fontSize: 12.5,
-              fontWeight: FontWeight.bold,
-              color: isDark ? Colors.white38 : Colors.grey[600],
+          // Bullet
+          Container(
+            width: 5,
+            height: 5,
+            margin: const EdgeInsets.only(right: 8),
+            decoration: BoxDecoration(
+              color: isDark ? Colors.white54 : Colors.grey[600],
+              shape: BoxShape.circle,
             ),
           ),
-          const SizedBox(width: 6),
-          if (icon != null) ...[
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Icon(icon, size: 13, color: iconColor),
-            ),
-            const SizedBox(width: 4),
-          ],
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Name: wraps to 2 lines, then "…"
                 Text(
-                  label,
+                  _variantTitle(v),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w400,
                     color: isDark ? Colors.white70 : Colors.grey[800],
                   ),
                 ),
-                // Details + price always get their own line, so they can
-                // never be pushed off a narrow phone screen.
-                if (hasSecondLine)
+                if (details.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 2),
-                    child: Text.rich(
-                      TextSpan(
-                        children: [
-                          if (details.isNotEmpty)
-                            TextSpan(
-                              text: details.join(' • '),
-                              style: TextStyle(
-                                  fontSize: 10.5, color: detailColor),
-                            ),
-                          if (details.isNotEmpty && trailingText != null)
-                            TextSpan(
-                              text: ' • ',
-                              style: TextStyle(
-                                  fontSize: 10.5, color: detailColor),
-                            ),
-                          if (trailingText != null)
-                            TextSpan(
-                              text: trailingText,
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: trailingMuted
-                                    ? (isDark
-                                        ? Colors.white38
-                                        : Colors.grey[500])
-                                    : Colors.teal,
-                              ),
-                            ),
-                        ],
+                    child: Text(
+                      details.join(' • '),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 10,
+                        color: isDark ? Colors.white54 : Colors.grey[600],
                       ),
                     ),
                   ),
               ],
             ),
           ),
-          const SizedBox(width: 6),
-          if (onEdit != null)
-            _iconAction(
-              icon: Icons.edit_outlined,
-              color: Colors.blue,
-              tooltip: 'Edit',
-              size: 14,
-              onTap: onEdit,
+          const SizedBox(width: 8),
+          // Price on the right, like the price list
+          Text(
+            priceSet ? _formatPriceDisplay(v) : 'Not set',
+            textAlign: TextAlign.right,
+            style: TextStyle(
+              fontSize: priceSet ? 12.5 : 10.5,
+              fontWeight: priceSet ? FontWeight.w700 : FontWeight.w400,
+              fontStyle: priceSet ? FontStyle.normal : FontStyle.italic,
+              color: priceSet
+                  ? Colors.teal
+                  : (isDark ? Colors.white38 : Colors.grey[500]),
             ),
-          if (onDelete != null)
-            _iconAction(
-              icon: Icons.delete_outline,
-              color: Colors.red,
-              tooltip: 'Delete',
-              size: 14,
-              onTap: onDelete,
+          ),
+          const SizedBox(width: 4),
+          _iconAction(
+            icon: Icons.edit_outlined,
+            color: Colors.blue,
+            tooltip: 'Edit variant',
+            size: 14,
+            onTap: () => _openVariantDialog(
+              categoryIndex: catIndex,
+              serviceIndex: si,
+              editVariantIndex: vi,
             ),
+          ),
+          _iconAction(
+            icon: Icons.delete_outline,
+            color: Colors.red,
+            tooltip: 'Delete variant',
+            size: 14,
+            onTap: () async {
+              final ok = await _confirmDelete(
+                title: 'Delete Variant?',
+                message: 'Remove this variant (${_variantLabel(v)})?',
+              );
+              if (ok && mounted) {
+                setState(() {
+                  ((_categories[catIndex]['services'] as List)[si]['variants']
+                          as List)
+                      .removeAt(vi);
+                });
+              }
+            },
+          ),
         ],
       ),
     );
   }
 
-  String _toCircledNumber(int n) {
-    const circled = [
-      '①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩',
-      '⑪', '⑫', '⑬', '⑭', '⑮', '⑯', '⑰', '⑱', '⑲', '⑳',
-    ];
-    if (n >= 1 && n <= circled.length) return circled[n - 1];
-    return '($n)';
+  // A "+ New ..." pill rendered as the final item of a list.
+  Widget _buildAddLine({
+    required bool isDark,
+    required String label,
+    required Color color,
+    required VoidCallback onTap,
+    bool muted = false,
+    double indent = 0,
+  }) {
+    final c = muted ? color.withValues(alpha: 0.55) : color;
+    return Padding(
+      padding: EdgeInsets.only(left: indent, top: 6, bottom: 2),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(6),
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+            decoration: BoxDecoration(
+              color: c.withValues(alpha: 0.15),
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: c.withValues(alpha: 0.4)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.add, size: 12, color: c),
+                const SizedBox(width: 3),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: c,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _iconAction({

@@ -40,11 +40,11 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
 
   // CURRENCY (salon + user + exchange rate)
   String _salonCurrencyCode = 'LKR';
-  String _userCurrencyCode = _kDefaultCurrency; 
-  double? _exchangeRate; 
+  String _userCurrencyCode = _kDefaultCurrency;
+  double? _exchangeRate;
   final CurrencyService _currencyService = CurrencyService.instance;
   final CurrencySettingsService _currencySettings =
-      CurrencySettingsService.instance; 
+      CurrencySettingsService.instance;
 
   bool _isTimezoneLoaded = false;
 
@@ -2680,125 +2680,131 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
     return section;
   }
 
+  static const List<String> _serifFallback = [
+    'Georgia',
+    'Times New Roman',
+    'serif',
+  ];
+
+  /// 45 → "45 min", 60 → "1 hr", 90 → "1 hr 30 min", 120 → "2 hrs".
+  String _formatMenuDuration(int minutes) {
+    final h = minutes ~/ 60;
+    final m = minutes % 60;
+    if (h == 0) return '$m min';
+    final hText = h == 1 ? '1 hr' : '$h hrs';
+    return m == 0 ? hText : '$hText $m min';
+  }
+
+  // CATEGORY: tinted section, centered serif italic heading, small
+  // description under the name, underline (only categories get a line).
   Widget _buildMenuCategoryBlock(Map<String, dynamic> cat) {
     final color = _hexToMenuColor(cat['color']?.toString() ?? '#FF6B8B');
     final icon = _menuIconFromName(cat['icon_name'] as String?);
     final services = cat['services'] as List;
+    final desc = (cat['description'] ?? '').toString().trim();
 
-    return Padding(
-      padding: const EdgeInsets.only(top: 12, bottom: 12),
+    return Container(
+      margin: const EdgeInsets.only(top: 12, bottom: 4),
+      padding: const EdgeInsets.fromLTRB(10, 12, 10, 10),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: context.isDarkMode ? 0.10 : 0.08),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: color.withValues(alpha: 0.22)),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // Heading (centered)
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 19, color: color),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  cat['display_name']?.toString() ?? 'Category',
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: 'serif',
+                    fontFamilyFallback: _serifFallback,
+                    fontStyle: FontStyle.italic,
+                    fontSize: 21,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.3,
+                    color: color,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (desc.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Center(
+                child: Text(
+                  desc,
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontStyle: FontStyle.italic,
+                    color: context.secondaryTextColor,
+                  ),
+                ),
+              ),
+            ),
+          // Underline
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            margin: const EdgeInsets.only(top: 6, bottom: 12),
+            height: 1.4,
             decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.10),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(6),
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: color.withValues(alpha: 0.18),
-                  ),
-                  child: Icon(icon, size: 16, color: color),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    cat['display_name']?.toString() ?? 'Category',
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.bold,
-                      color: context.textColor,
-                    ),
-                  ),
-                ),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: color.withValues(alpha: 0.18),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    '${services.length}',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: color,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 6),
-          Padding(
-            padding: const EdgeInsets.only(left: 16),
-            child: Container(
-              decoration: BoxDecoration(
-                border: Border(
-                  left: BorderSide(
-                    color: color.withValues(alpha: 0.45),
-                    width: 2,
-                  ),
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: services.asMap().entries.map((e) {
-                  final isLast = e.key == services.length - 1;
-                  return _buildMenuServiceBlock(
-                    e.value as Map<String, dynamic>,
-                    color,
-                    isLast,
-                  );
-                }).toList(),
+              gradient: LinearGradient(
+                colors: [
+                  color.withValues(alpha: 0.1),
+                  color.withValues(alpha: 0.9),
+                  color.withValues(alpha: 0.1),
+                ],
               ),
             ),
           ),
+          for (int i = 0; i < services.length; i++)
+            _buildMenuServiceBlock(
+              services[i] as Map<String, dynamic>,
+              color,
+              i,
+            ),
         ],
       ),
     );
   }
 
+  // SERVICE: numbered, UPPERCASE bold, starts at the far left, no line.
+  // Its variants start further to the right.
   Widget _buildMenuServiceBlock(
     Map<String, dynamic> service,
     Color catColor,
-    bool isLastService,
+    int index,
   ) {
     final variants = service['variants'] as List;
 
     return Padding(
-      padding: EdgeInsets.only(top: 8, bottom: isLastService ? 2 : 6),
+      padding: const EdgeInsets.only(bottom: 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                width: 14,
-                height: 2,
-                color: catColor.withValues(alpha: 0.45),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  service['name']?.toString() ?? 'Service',
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: context.textColor,
-                  ),
-                ),
-              ),
-            ],
+          Text(
+            '${index + 1}. ${(service['name']?.toString() ?? 'Service').toUpperCase()}',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 1.3,
+              color: context.textColor,
+            ),
           ),
           if (variants.isEmpty)
             Padding(
@@ -2813,27 +2819,17 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
             )
           else
             Padding(
-              padding: const EdgeInsets.only(left: 14),
-              child: Container(
-                decoration: BoxDecoration(
-                  border: Border(
-                    left: BorderSide(
-                      color: catColor.withValues(alpha: 0.25),
-                      width: 1.5,
-                    ),
-                  ),
-                ),
-                child: Column(
-                  children: variants
-                      .map(
-                        (v) => _buildMenuVariantRow(
-                          service,
-                          v as Map<String, dynamic>,
-                          catColor,
-                        ),
-                      )
-                      .toList(),
-                ),
+              padding: const EdgeInsets.only(left: 14, top: 2),
+              child: Column(
+                children: variants
+                    .map(
+                      (v) => _buildMenuVariantRow(
+                        service,
+                        v as Map<String, dynamic>,
+                        catColor,
+                      ),
+                    )
+                    .toList(),
               ),
             ),
         ],
@@ -2841,6 +2837,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
     );
   }
 
+  // VARIANT: checkbox as the bullet, name/details on the left, price right.
   Widget _buildMenuVariantRow(
     Map<String, dynamic> service,
     Map<String, dynamic> variant,
@@ -2855,170 +2852,133 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
     final gender = variant['gender']?.toString() ?? '';
     final age = variant['age']?.toString() ?? '';
     final ageRange = variant['age_range']?.toString() ?? '';
+    final vName = variant['name']?.toString().trim() ?? '';
 
     final ageText = age.isEmpty
         ? ''
         : (ageRange.isEmpty ? age : '$age ($ageRange)');
 
+    final detailParts = <String>[
+      if (gender.isNotEmpty) gender,
+      if (ageText.isNotEmpty) ageText,
+    ];
+    final String title = vName.isNotEmpty
+        ? vName
+        : (detailParts.isEmpty ? 'Standard' : detailParts.join(' • '));
+    final String subtitle = [
+      if (vName.isNotEmpty) ...detailParts,
+      if (duration != null && duration > 0) _formatMenuDuration(duration),
+    ].join(' • ');
+
     return Padding(
       padding: const EdgeInsets.only(top: 6),
-      child: Row(
-        children: [
-          Container(
-            width: 10,
-            height: 1.5,
-            color: catColor.withValues(alpha: 0.35),
-          ),
-          const SizedBox(width: 4),
-          Expanded(
-            child: Material(
-              color: Colors.transparent,
-              child: InkWell(
-                onTap: () => _toggleMenuSelection(service, variant),
-                borderRadius: BorderRadius.circular(10),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 6,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: () => _toggleMenuSelection(service, variant),
+          borderRadius: BorderRadius.circular(10),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+            decoration: BoxDecoration(
+              color: isSelected
+                  ? context.primaryColor.withValues(alpha: 0.08)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: isSelected
+                    ? context.primaryColor.withValues(alpha: 0.5)
+                    : context.dividerColor.withValues(alpha: 0.6),
+              ),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: Checkbox(
+                    value: isSelected,
+                    onChanged: (_) => _toggleMenuSelection(service, variant),
+                    activeColor: context.primaryColor,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
-                  decoration: BoxDecoration(
-                    color: isSelected
-                        ? context.primaryColor.withValues(alpha: 0.08)
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: isSelected
-                          ? context.primaryColor.withValues(alpha: 0.5)
-                          : context.dividerColor.withValues(alpha: 0.6),
-                    ),
-                  ),
-                  child: Row(
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      SizedBox(
-                        width: 22,
-                        height: 22,
-                        child: Checkbox(
-                          value: isSelected,
-                          onChanged: (_) =>
-                              _toggleMenuSelection(service, variant),
-                          activeColor: context.primaryColor,
-                          materialTapTargetSize:
-                              MaterialTapTargetSize.shrinkWrap,
+                      Text(
+                        title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                          color: context.textColor,
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                      if (subtitle.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 4,
-                              children: [
-                                if (gender.isNotEmpty)
-                                  _buildInfoChip(
-                                    Icons.person_outline,
-                                    gender,
-                                    Colors.blue.shade400,
-                                  ),
-                                if (ageText.isNotEmpty)
-                                  _buildInfoChip(
-                                    Icons.cake_outlined,
-                                    ageText,
-                                    Colors.purple.shade400,
-                                  ),
-                                if (gender.isEmpty && ageText.isEmpty)
-                                  _buildInfoChip(
-                                    Icons.check_circle_outline,
-                                    'Standard',
-                                    Colors.grey.shade600,
-                                  ),
-                              ],
-                            ),
                             if (duration != null && duration > 0) ...[
-                              const SizedBox(height: 4),
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.timer_outlined,
-                                    size: 12,
-                                    color: context.secondaryTextColor,
-                                  ),
-                                  const SizedBox(width: 3),
-                                  Text(
-                                    '$duration min',
-                                    style: context.bodySmall.copyWith(
-                                      color: context.secondaryTextColor,
-                                    ),
-                                  ),
-                                ],
+                              Icon(
+                                Icons.timer_outlined,
+                                size: 11,
+                                color: context.secondaryTextColor,
                               ),
+                              const SizedBox(width: 3),
                             ],
+                            Flexible(
+                              child: Text(
+                                subtitle,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  color: context.secondaryTextColor,
+                                ),
+                              ),
+                            ),
                           ],
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      // ✅ UPDATED: dual currency for variant price
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          Text(
-                            price != null ? _formatPrice(price) : '—',
-                            style: context.bodyMedium.copyWith(
-                              fontWeight: FontWeight.w700,
-                              color: price != null
-                                  ? context.primaryColor
-                                  : context.secondaryTextColor,
-                            ),
-                          ),
-                          if (_showApprox && price != null)
-                            Text(
-                              '≈ ${_formatUserPrice(price * _exchangeRate!)}',
-                              style: context.bodySmall.copyWith(
-                                fontStyle: FontStyle.italic,
-                                color: context.isDarkMode
-                                    ? Colors.white60
-                                    : Colors.grey[600],
-                                fontSize: 10,
-                              ),
-                            ),
-                        ],
-                      ),
+                      ],
                     ],
                   ),
                 ),
-              ),
+                const SizedBox(width: 8),
+                // ✅ dual currency for variant price (right side)
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      price != null ? _formatPrice(price) : '—',
+                      style: context.bodyMedium.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: price != null
+                            ? context.primaryColor
+                            : context.secondaryTextColor,
+                      ),
+                    ),
+                    if (_showApprox && price != null)
+                      Text(
+                        '≈ ${_formatUserPrice(price * _exchangeRate!)}',
+                        style: context.bodySmall.copyWith(
+                          fontStyle: FontStyle.italic,
+                          color: context.isDarkMode
+                              ? Colors.white60
+                              : Colors.grey[600],
+                          fontSize: 10,
+                        ),
+                      ),
+                  ],
+                ),
+              ],
             ),
           ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildInfoChip(IconData icon, String text, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 12, color: color),
-          const SizedBox(width: 4),
-          Flexible(
-            child: Text(
-              text,
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-                color: color,
-              ),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -3143,7 +3103,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
     try {
       final categoriesResponse = await supabase
           .from('salon_categories')
-          .select('id, display_name, icon_name, color, display_order')
+          .select('id, display_name, description, icon_name, color, display_order')
           .eq('salon_id', widget.salon['id'])
           .eq('is_active', true)
           .order('display_order');
@@ -3164,7 +3124,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
       final variantsResponse = await supabase
           .from('service_variants')
           .select(
-            'id, service_id, price, duration, salon_gender_id, salon_age_category_id',
+            'id, service_id, name, price, duration, salon_gender_id, salon_age_category_id',
           )
           .inFilter('service_id', serviceIds)
           .eq('is_active', true);
@@ -3223,6 +3183,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
 
         variantsByService.putIfAbsent(sid, () => []).add({
           'id': v['id'],
+          'name': v['name']?.toString().trim() ?? '',
           'price': (v['price'] as num?)?.toDouble(),
           'duration': (v['duration'] as num?)?.toInt(),
           'gender': genderId != null ? (genderMap[genderId] ?? '') : '',
@@ -3258,6 +3219,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
         tree.add({
           'id': cid,
           'display_name': c['display_name'] ?? 'Category',
+          'description': c['description'] ?? '',
           'icon_name': c['icon_name'],
           'color': c['color'],
           'services': services,
@@ -3267,6 +3229,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
         tree.add({
           'id': null,
           'display_name': 'Other',
+          'description': '',
           'icon_name': null,
           'color': '#9E9E9E',
           'services': uncategorized,
