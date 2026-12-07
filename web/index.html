@@ -4,167 +4,241 @@
 <head>
   <base href="/" />
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#FF6B8B" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0F1820" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
 
-  <!-- ==================== SEO META TAGS ==================== -->
-  <title>Beautibooker - Online Appointment Booking Platform</title>
+  <!-- ==================== SEO ==================== -->
+  <title>Beautibooker - Online Salon & Appointment Booking Platform</title>
   <meta name="description"
-    content="Beautibooker is an online appointment booking platform that helps customers discover services and book appointments with salons, spas, clinics, vehicle service centers, and other service providers.">
+    content="Book salon, spa, clinic and vehicle service appointments online with Beautibooker. Discover nearby service providers, pick a service, choose a time and confirm your booking in seconds.">
+  <meta name="keywords"
+    content="online appointment booking, salon booking app, barber booking, spa booking, book salon online, Sri Lanka salon booking, Beautibooker">
   <meta name="author" content="Beautibooker">
   <meta name="application-name" content="Beautibooker">
-  <meta name="robots" content="index, follow">
-  <meta name="language" content="English">
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+  <meta name="format-detection" content="telephone=no">
 
   <link rel="canonical" href="https://www.beautibooker.com/" />
 
-  <!-- Open Graph for Social Media Sharing -->
+  <!-- ==================== OPEN GRAPH ==================== -->
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Beautibooker">
+  <meta property="og:locale" content="en_US">
   <meta property="og:url" content="https://www.beautibooker.com/">
-  <meta property="og:title" content="Beautibooker - Online Appointment Booking Platform">
-  <meta property="og:description" content="Discover services and book appointments easily with Beautibooker.">
+  <meta property="og:title" content="Beautibooker - Online Salon & Appointment Booking Platform">
+  <meta property="og:description"
+    content="Discover services and book appointments with salons, spas, clinics and more. Fast, simple and online.">
   <meta property="og:image" content="https://www.beautibooker.com/images/og-image.jpg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Beautibooker online appointment booking platform">
 
-  <!-- Twitter Card -->
+  <!-- ==================== TWITTER ==================== -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:site" content="@Beautibooker">
-  <meta name="twitter:title" content="Beautibooker - Online Appointment Booking Platform">
+  <meta name="twitter:title" content="Beautibooker - Online Salon & Appointment Booking Platform">
   <meta name="twitter:description"
-    content="Discover and book appointments for salons, spas, clinics, vehicle services, and more.">
+    content="Discover and book appointments for salons, spas, clinics, vehicle services and more.">
   <meta name="twitter:image" content="https://www.beautibooker.com/images/twitter-image.jpg">
 
-  <!-- ==================== STRUCTURED DATA FOR SEO ==================== -->
+  <!-- ==================== STRUCTURED DATA ==================== -->
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
     "@graph": [
       {
-        "@type": "WebSite",
+        "@type": "Organization",
+        "@id": "https://www.beautibooker.com/#organization",
         "name": "Beautibooker",
-        "url": "https://www.beautibooker.com/"
+        "url": "https://www.beautibooker.com/",
+        "logo": {
+          "@type": "ImageObject",
+          "url": "https://www.beautibooker.com/icons/Icon-512.png",
+          "width": 512,
+          "height": 512
+        }
+      },
+      {
+        "@type": "WebSite",
+        "@id": "https://www.beautibooker.com/#website",
+        "name": "Beautibooker",
+        "url": "https://www.beautibooker.com/",
+        "inLanguage": "en",
+        "publisher": { "@id": "https://www.beautibooker.com/#organization" }
       },
       {
         "@type": "WebApplication",
+        "@id": "https://www.beautibooker.com/#app",
         "name": "Beautibooker",
-        "url": "https://www.beautibooker.com",
+        "url": "https://www.beautibooker.com/",
         "applicationCategory": "BusinessApplication",
-        "operatingSystem": "Android,Web",
-        "description": "An online appointment booking platform for salons, spas, clinics, vehicle service centers, and other appointment-based services.",
-        "featureList": "Service Discovery, Appointment Booking, Service Selection, Date and Time Selection, Online Payments, Reviews and Ratings, Booking Management, Notifications",
-        "author": {
-          "@type": "Organization",
-          "name": "Beautibooker"
-        }
+        "operatingSystem": "Web, Android",
+        "description": "An online appointment booking platform for salons, spas, clinics, vehicle service centers and other appointment-based services.",
+        "featureList": [
+          "Service discovery",
+          "Online appointment booking",
+          "Date and time selection",
+          "Online payments",
+          "Reviews and ratings",
+          "Booking management",
+          "Notifications"
+        ],
+        "publisher": { "@id": "https://www.beautibooker.com/#organization" }
       },
       {
-        "@type": "Service",
-        "serviceType": "Online Appointment Booking Platform",
-        "provider": {
-          "@type": "Organization",
-          "name": "Beautibooker",
-          "url": "https://www.beautibooker.com/"
-        }
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "What is Beautibooker?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Beautibooker is an online appointment booking platform that helps customers discover services and book appointments with salons, spas, clinics, vehicle service centers and other service providers."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How do I book an appointment?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Create an account or sign in, search for a salon or service provider, choose your service, pick a date and time, and confirm your booking."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Can salon owners use Beautibooker?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. Salon owners can create their salon, add services and barbers, and manage all appointments in one place."
+            }
+          }
+        ]
       }
     ]
   }
   </script>
 
-  <!-- ==================== PWA CONFIG ==================== -->
+  <!-- ==================== PWA ==================== -->
   <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="apple-mobile-web-app-title" content="Beautibooker">
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
   <link rel="icon" type="image/png" href="favicon.png">
   <link rel="manifest" href="manifest.json">
 
+  <!-- ==================== PERFORMANCE HINTS ==================== -->
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+  <link rel="dns-prefetch" href="https://www.gstatic.com">
+  <link rel="preload" as="image" href="icons/Icon-192.png">
+
   <!--
-    NOTE: PayHere JS SDK (payhere.js) is intentionally NOT loaded here.
-    Web payments use PayHere's hosted checkout (same-tab form POST from
-    PayHereWebService), which needs no script.
+    NOTE: PayHere JS SDK is intentionally NOT loaded. Web payments use
+    PayHere hosted checkout (same-tab form POST), which needs no script.
   -->
 
-  <!-- ==================== 🔥 FIREBASE SCRIPTS ==================== -->
-  <!-- Firebase Core SDK -->
-  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
-  <!-- Firebase Messaging SDK -->
-  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-messaging-compat.js"></script>
+  <!-- ==================== FIREBASE SDK (deferred = does not block render) ==================== -->
+  <script defer src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
+  <script defer src="https://www.gstatic.com/firebasejs/10.8.0/firebase-messaging-compat.js"></script>
 
   <!-- ==================== STYLES ==================== -->
   <style>
-    /* Loading / splash overlay (NOW shows the app name + Privacy/Terms links
-       as real, visible HTML so Google's crawler and reviewers can see them) */
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      background: #ffffff;
+    }
+
+    /* Loading cover: logo + small spinner. Removed on Flutter's first frame
+       (the sign-in screen / dashboard), so there is no blank gap. */
     .loading-indicator {
       position: fixed;
-      top: 0;
-      left: 0;
-      width: 100%;
-      height: 100%;
+      inset: 0;
       background: #ffffff;
       display: flex;
       flex-direction: column;
-      justify-content: center;
       align-items: center;
-      padding: 24px;
-      box-sizing: border-box;
-      text-align: center;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      justify-content: center;
       z-index: 9999;
-      transition: opacity 0.3s ease;
+      transition: opacity 0.2s ease;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     }
 
-    .loading-indicator h1 {
-      margin: 0 0 8px 0;
-      font-size: 28px;
-      font-weight: 800;
-      color: #FF6B8B;
-      letter-spacing: -0.5px;
-    }
-
-    .loading-indicator p {
-      margin: 0 0 24px 0;
-      max-width: 420px;
-      font-size: 14px;
-      line-height: 1.5;
-      color: #555555;
-    }
-
-    .spinner {
-      width: 40px;
-      height: 40px;
-      border: 4px solid #f3f3f3;
-      border-top: 4px solid #FF6B8B;
+    .loading-indicator img {
+      width: 88px;
+      height: 88px;
       border-radius: 50%;
-      animation: spin 1s linear infinite;
+      object-fit: cover;
       margin-bottom: 28px;
     }
 
-    .splash-links {
-      font-size: 13px;
-      color: #888888;
+    .spinner {
+      width: 32px;
+      height: 32px;
+      border: 3px solid #f3f3f3;
+      border-top: 3px solid #FF6B8B;
+      border-radius: 50%;
+      animation: spin 0.9s linear infinite;
     }
 
-    .splash-links a {
-      color: #555555;
+    .cover-links {
+      position: absolute;
+      bottom: 20px;
+      left: 0;
+      right: 0;
+      text-align: center;
+      font-size: 13px;
+      color: #888;
+    }
+
+    .cover-links a {
+      color: #666;
       text-decoration: underline;
-      padding: 6px 8px;
+      padding: 8px 10px;
       display: inline-block;
     }
 
     @keyframes spin {
-      0% {
-        transform: rotate(0deg);
-      }
-
-      100% {
+      to {
         transform: rotate(360deg);
       }
     }
 
-    /* Screen-reader / crawler footer that stays in the DOM after the
-       splash is hidden (standard "visually hidden" accessibility pattern) */
-    .sr-only-footer {
+    @media (prefers-color-scheme: dark) {
+
+      html,
+      body,
+      .loading-indicator {
+        background: #0F1820;
+      }
+
+      .spinner {
+        border-color: rgba(255, 255, 255, 0.15);
+        border-top-color: #FF6B8B;
+      }
+
+      .cover-links,
+      .cover-links a {
+        color: #9aa5b1;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .spinner {
+        animation-duration: 2.5s;
+      }
+
+      .loading-indicator {
+        transition: none;
+      }
+    }
+
+    /* Real content for crawlers + screen readers. Kept in the DOM (NOT
+       display:none) so search engines index it. */
+    .seo-content {
       position: absolute;
       width: 1px;
       height: 1px;
@@ -180,232 +254,251 @@
 
 <body>
 
-  <!-- ==================== LOADING / SPLASH (visible HTML) ==================== -->
-  <div class="loading-indicator" id="app-loading">
-    <h1>Beautibooker</h1>
-    <p>Beautibooker is an online appointment booking platform for salons, spas, clinics and other service providers.</p>
-    <div class="spinner"></div>
-    <div class="splash-links">
+  <!-- ==================== LOADING COVER ==================== -->
+  <div class="loading-indicator" id="app-loading" role="status" aria-live="polite" aria-label="Loading Beautibooker">
+    <img src="icons/Icon-192.png" alt="Beautibooker logo" width="88" height="88" fetchpriority="high">
+    <div class="spinner" aria-hidden="true"></div>
+    <div class="cover-links">
       <a href="/privacy">Privacy Policy</a> |
       <a href="/terms">Terms of Service</a>
     </div>
   </div>
 
-  <!-- ==================== STATIC FOOTER (stays in DOM for crawlers) ==================== -->
-  <footer class="sr-only-footer">
-    <h1>Beautibooker</h1>
-    <p>Beautibooker is an online appointment booking platform that helps customers discover services and book
-      appointments with salons, spas, clinics, vehicle service centers, and other service providers.</p>
-    <nav>
-      <a href="/privacy">Privacy Policy</a>
-      <a href="/terms">Terms of Service</a>
-    </nav>
-  </footer>
+  <!-- ==================== INDEXABLE CONTENT (stays in DOM) ==================== -->
+  <main class="seo-content" id="seo-content">
+    <header>
+      <h1>Beautibooker - Online Appointment Booking Platform</h1>
+      <p>Beautibooker is an online appointment booking platform that helps customers discover services and book
+        appointments with salons, spas, clinics, vehicle service centers and other service providers.</p>
+    </header>
+
+    <section aria-labelledby="seo-customers">
+      <h2 id="seo-customers">For customers</h2>
+      <ul>
+        <li>Find salons, barbers and service providers</li>
+        <li>Choose a service, date and time</li>
+        <li>Pay online and manage your bookings</li>
+        <li>Read reviews and ratings, and get booking notifications</li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="seo-barbers">
+      <h2 id="seo-barbers">For barbers and staff</h2>
+      <ul>
+        <li>Manage your appointments</li>
+        <li>See your daily schedule</li>
+        <li>Serve customers at your salon</li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="seo-owners">
+      <h2 id="seo-owners">For salon owners</h2>
+      <ul>
+        <li>Create and manage your salon</li>
+        <li>Add and manage services and barbers</li>
+        <li>See all appointments, revenue and reports in one place</li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="seo-faq">
+      <h2 id="seo-faq">Frequently asked questions</h2>
+      <h3>What is Beautibooker?</h3>
+      <p>Beautibooker is an online appointment booking platform for salons, spas, clinics, vehicle service centers
+        and other appointment-based services.</p>
+      <h3>How do I book an appointment?</h3>
+      <p>Create an account or sign in, search for a service provider, choose your service, pick a date and time, and
+        confirm your booking.</p>
+      <h3>Can salon owners use Beautibooker?</h3>
+      <p>Yes. Salon owners can create their salon, add services and barbers, and manage all appointments in one
+        place.</p>
+    </section>
+
+    <footer>
+      <nav aria-label="Legal and help">
+        <a href="/privacy">Privacy Policy</a>
+        <a href="/terms">Terms of Service</a>
+        <a href="/help">Help</a>
+        <a href="/about">About</a>
+        <a href="/contact">Contact</a>
+      </nav>
+    </footer>
+  </main>
 
   <noscript>
-    <div style="padding:24px;font-family:Arial,sans-serif;text-align:center;">
+    <div style="padding:24px;font-family:Arial,sans-serif;text-align:center;position:relative;z-index:10000;background:#fff;">
       <h1>Beautibooker</h1>
       <p>Beautibooker is an online appointment booking platform. Please enable JavaScript to use the app.</p>
       <p><a href="/privacy">Privacy Policy</a> | <a href="/terms">Terms of Service</a></p>
     </div>
   </noscript>
 
-  <!-- ==================== 🔥 FIREBASE INITIALIZATION ==================== -->
+  <!-- ==================== FIREBASE INITIALIZATION ==================== -->
+  <!-- Deferred scripts run before DOMContentLoaded, so firebase is ready here. -->
   <script>
-    // Your Firebase Configuration
-    const firebaseConfig = {
-      apiKey: "AIzaSyAnllE8MwHPRHDlEjo50_fMrzwyxNlvq-c",
-      authDomain: "saloonf-ba359.firebaseapp.com",
-      projectId: "saloonf-ba359",
-      storageBucket: "saloonf-ba359.firebasestorage.app",
-      messagingSenderId: "624521405165",
-      appId: "1:624521405165:web:09323a1025f02b668262e4",
-      measurementId: "G-925VW9Z44F"
-    };
+    window.addEventListener('DOMContentLoaded', function () {
+      const firebaseConfig = {
+        apiKey: "AIzaSyAnllE8MwHPRHDlEjo50_fMrzwyxNlvq-c",
+        authDomain: "saloonf-ba359.firebaseapp.com",
+        projectId: "saloonf-ba359",
+        storageBucket: "saloonf-ba359.firebasestorage.app",
+        messagingSenderId: "624521405165",
+        appId: "1:624521405165:web:09323a1025f02b668262e4",
+        measurementId: "G-925VW9Z44F"
+      };
 
-    // Initialize Firebase safely.
-    // If the Firebase scripts failed to load (ad blocker, offline,
-    // unsupported browser) the rest of this file must still run, so
-    // `messaging` stays null and every function below handles that.
-    let messaging = null;
-    try {
-      if (typeof firebase !== 'undefined') {
-        firebase.initializeApp(firebaseConfig);
-        messaging = firebase.messaging();
-      } else {
-        console.warn('⚠️ Firebase SDK not loaded - notifications disabled');
-      }
-    } catch (e) {
-      console.error('❌ Firebase init failed:', e);
-      messaging = null;
-    }
-
-    // Variable to store current token
-    let currentFcmToken = null;
-
-    // Function to save token and notify Flutter
-    function saveTokenAndNotify(token) {
-      if (token && token !== currentFcmToken) {
-        currentFcmToken = token;
-        console.log('✅ FCM Token:', token);
-        localStorage.setItem('fcm_token', token);
-        window.dispatchEvent(new CustomEvent('fcm-token-refresh', { detail: { token: token } }));
-      }
-    }
-
-    // ================================================================
-    // ✅ EXPOSE FUNCTIONS TO FLUTTER (User action එකෙන් පස්සේ call කරන්න)
-    // ================================================================
-
-    // ✅ Flutter එකෙන් call කරන්න - Permission Request
-    window.requestNotificationPermission = async function () {
-      console.log('🌐 Web: Requesting notification permission from user action');
-      if (!messaging || !('Notification' in window)) return false;
+      let messaging = null;
       try {
-        const permission = await Notification.requestPermission();
-        console.log('🔔 Notification permission:', permission);
-
-        if (permission === 'granted') {
-          const token = await messaging.getToken({
-            vapidKey: 'BFj7Eoc2BRmQQrXHBFvWXjcmeb3seAyHmOpVZEOLpKTpwbelZoo5tqci-o7KR-sr0hgO9yIYDRV1KP88vhV0l6k'
-          });
-          saveTokenAndNotify(token);
-          return true;
+        if (typeof firebase !== 'undefined') {
+          firebase.initializeApp(firebaseConfig);
+          messaging = firebase.messaging();
+        } else {
+          console.warn('⚠️ Firebase SDK not loaded - notifications disabled');
         }
-        return false;
-      } catch (error) {
-        console.error('❌ Error getting notification permission:', error);
-        return false;
+      } catch (e) {
+        console.error('❌ Firebase init failed:', e);
+        messaging = null;
       }
-    };
 
-    // ✅ Flutter එකෙන් call කරන්න - Get Permission Status
-    window.getNotificationPermissionStatus = function () {
-      return ('Notification' in window) ? Notification.permission : 'denied';
-    };
+      let currentFcmToken = null;
 
-    // ✅ Flutter එකෙන් call කරන්න - Get Token
-    window.getFcmToken = async function () {
-      if (!messaging || !('Notification' in window)) return null;
-      try {
-        if (Notification.permission === 'granted') {
-          const token = await messaging.getToken();
-          if (token) {
-            saveTokenAndNotify(token);
-            return token;
-          }
+      function saveTokenAndNotify(token) {
+        if (token && token !== currentFcmToken) {
+          currentFcmToken = token;
+          console.log('✅ FCM Token:', token);
+          try { localStorage.setItem('fcm_token', token); } catch (_) { }
+          window.dispatchEvent(new CustomEvent('fcm-token-refresh', { detail: { token: token } }));
         }
-        return null;
-      } catch (error) {
-        console.error('❌ Error getting FCM token:', error);
-        return null;
       }
-    };
 
-    if (messaging) {
-      // ================================================================
-      // ✅ Handle foreground messages (app is open)
-      // ================================================================
-      messaging.onMessage((payload) => {
-        console.log('📩 Foreground message received:', payload);
-
-        if (Notification.permission === 'granted' && payload.notification) {
-          new Notification(payload.notification.title || 'New Notification', {
-            body: payload.notification.body || 'You have a new notification',
-            icon: '/favicon.png',
-            badge: '/icons/Icon-192.png',
-            data: payload.data,
-          });
-        }
-
-        window.dispatchEvent(new CustomEvent('fcm-message-received', { detail: payload }));
-      });
-
-      // ================================================================
-      // ✅ Periodic token check (every 24 hours)
-      // ================================================================
-      setInterval(async () => {
-        if (Notification.permission === 'granted') {
-          try {
-            const newToken = await messaging.getToken();
-            if (newToken && newToken !== currentFcmToken) {
-              console.log('🔄 Token changed during periodic check');
-              saveTokenAndNotify(newToken);
-            }
-          } catch (e) {
-            console.error('Periodic token check failed:', e);
-          }
-        }
-      }, 24 * 60 * 60 * 1000);
-
-      // ================================================================
-      // 🔥 DO NOT AUTO-REQUEST PERMISSION ON PAGE LOAD
-      // Only get token if permission already granted
-      // ================================================================
-      if (Notification.permission === 'granted') {
-        console.log('🔔 Notification permission already granted, getting token...');
-        messaging.getToken()
-          .then(token => {
-            if (token) saveTokenAndNotify(token);
-          })
-          .catch(err => console.error('Error getting token:', err));
-      } else {
-        console.log('🔔 Notification permission NOT granted.');
-        console.log('📌 Will ask when user clicks "Enable" in the app.');
-        console.log('📌 Current status:', Notification.permission);
-      }
-    }
-
-    // ================================================================
-    // ✅ Listen for token refresh from service worker
-    // ================================================================
-    if (navigator.serviceWorker) {
-      navigator.serviceWorker.addEventListener('message', (event) => {
-        if (event.data && event.data.type === 'TOKEN_REFRESHED') {
-          console.log('🔄 Token refreshed from SW:', event.data.token);
-          saveTokenAndNotify(event.data.token);
-        }
-      });
-    }
-
-    // ================================================================
-    // ✅ Handle notification click when app is opened via notification
-    // ================================================================
-    window.addEventListener('load', () => {
-      const pendingNotification = sessionStorage.getItem('pending_notification');
-      if (pendingNotification) {
-        sessionStorage.removeItem('pending_notification');
+      // ✅ Flutter එකෙන් call කරන්න - Permission Request
+      window.requestNotificationPermission = async function () {
+        console.log('🌐 Web: Requesting notification permission from user action');
+        if (!messaging || !('Notification' in window)) return false;
         try {
-          const data = JSON.parse(pendingNotification);
+          const permission = await Notification.requestPermission();
+          console.log('🔔 Notification permission:', permission);
+
+          if (permission === 'granted') {
+            const token = await messaging.getToken({
+              vapidKey: 'BFj7Eoc2BRmQQrXHBFvWXjcmeb3seAyHmOpVZEOLpKTpwbelZoo5tqci-o7KR-sr0hgO9yIYDRV1KP88vhV0l6k'
+            });
+            saveTokenAndNotify(token);
+            return true;
+          }
+          return false;
+        } catch (error) {
+          console.error('❌ Error getting notification permission:', error);
+          return false;
+        }
+      };
+
+      // ✅ Flutter එකෙන් call කරන්න - Get Permission Status
+      window.getNotificationPermissionStatus = function () {
+        return ('Notification' in window) ? Notification.permission : 'denied';
+      };
+
+      // ✅ Flutter එකෙන් call කරන්න - Get Token
+      window.getFcmToken = async function () {
+        if (!messaging || !('Notification' in window)) return null;
+        try {
+          if (Notification.permission === 'granted') {
+            const token = await messaging.getToken();
+            if (token) {
+              saveTokenAndNotify(token);
+              return token;
+            }
+          }
+          return null;
+        } catch (error) {
+          console.error('❌ Error getting FCM token:', error);
+          return null;
+        }
+      };
+
+      if (messaging) {
+        // Foreground messages (app is open)
+        messaging.onMessage((payload) => {
+          console.log('📩 Foreground message received:', payload);
+
+          if (Notification.permission === 'granted' && payload.notification) {
+            new Notification(payload.notification.title || 'New Notification', {
+              body: payload.notification.body || 'You have a new notification',
+              icon: '/favicon.png',
+              badge: '/icons/Icon-192.png',
+              data: payload.data,
+            });
+          }
+
+          window.dispatchEvent(new CustomEvent('fcm-message-received', { detail: payload }));
+        });
+
+        // Periodic token check (every 24 hours)
+        setInterval(async () => {
+          if (Notification.permission === 'granted') {
+            try {
+              const newToken = await messaging.getToken();
+              if (newToken && newToken !== currentFcmToken) {
+                console.log('🔄 Token changed during periodic check');
+                saveTokenAndNotify(newToken);
+              }
+            } catch (e) {
+              console.error('Periodic token check failed:', e);
+            }
+          }
+        }, 24 * 60 * 60 * 1000);
+
+        // 🔥 DO NOT AUTO-REQUEST PERMISSION ON PAGE LOAD
+        if (Notification.permission === 'granted') {
+          messaging.getToken()
+            .then(token => { if (token) saveTokenAndNotify(token); })
+            .catch(err => console.error('Error getting token:', err));
+        } else {
+          console.log('🔔 Notification permission NOT granted. Status:', Notification.permission);
+        }
+      }
+
+      // Token refresh from service worker
+      if (navigator.serviceWorker) {
+        navigator.serviceWorker.addEventListener('message', (event) => {
+          if (event.data && event.data.type === 'TOKEN_REFRESHED') {
+            console.log('🔄 Token refreshed from SW:', event.data.token);
+            saveTokenAndNotify(event.data.token);
+          }
+        });
+      }
+
+      console.log('🌐 Web: Notification service initialized WITHOUT auto-permission request');
+    });
+
+    // Notification click when app is opened via notification
+    window.addEventListener('load', function () {
+      var pendingNotification = null;
+      try { pendingNotification = sessionStorage.getItem('pending_notification'); } catch (_) { }
+      if (pendingNotification) {
+        try { sessionStorage.removeItem('pending_notification'); } catch (_) { }
+        try {
+          var data = JSON.parse(pendingNotification);
           window.dispatchEvent(new CustomEvent('fcm-notification-clicked', { detail: data }));
         } catch (e) {
           console.error('Error parsing pending notification:', e);
         }
       }
     });
-
-    console.log('🌐 Web: Notification service initialized WITHOUT auto-permission request');
   </script>
 
-  <!-- ==================== SERVICE WORKER REGISTRATION ==================== -->
+  <!-- ==================== SERVICE WORKER (Firebase messaging only) ==================== -->
   <!--
-    Flutter 3.34+ (flutter_bootstrap.js) auto-registers its own
-    service worker internally. Manually registering
-    'flutter_service_worker.js' here a second time at the same scope ('/')
-    conflicts with that auto-registration and can cause the browser to be
-    unsure which SW should own push/notification events.
-
-    Only the Firebase messaging service worker is registered manually here.
-    Do NOT add a manual flutter_service_worker.js registration back in.
+    Flutter 3.34+ (flutter_bootstrap.js) registers its own service worker.
+    Do NOT add a manual flutter_service_worker.js registration here.
   -->
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', function () {
         navigator.serviceWorker.register('/firebase-messaging-sw.js')
-          .then((registration) => {
+          .then(function (registration) {
             console.log('✅ Firebase SW registered:', registration.scope);
           })
-          .catch((error) => {
+          .catch(function (error) {
             console.log('❌ Firebase SW registration failed:', error);
           });
       });
@@ -413,18 +506,8 @@
   </script>
 
   <!-- ==================== URL STRATEGY ==================== -->
-  <!--
-    main.dart eke usePathUrlStrategy() use karana nisa URLs dan
-    /privacy, /login vage path URLs. Meka run venne Flutter start
-    venna KALIN.
-
-    1) Auth callback: Supabase tokens fragment (#access_token=...) ekak
-       vidiyata enava -> query params walata convert karanava (kalin
-       thibuna logic ekama).
-    2) Legacy hash links: palaya "/#/privacy" vage links (Google ekata
-       kalin submit karapu URL ekath) -> "/privacy" walata redirect.
-    3) Bare "#/" -> clean "/".
-  -->
+  <!-- main.dart uses usePathUrlStrategy(), so URLs are /privacy, /login etc.
+       This runs BEFORE Flutter starts. -->
   <script>
     (function () {
       var url = window.location.href;
@@ -433,47 +516,44 @@
       var hasFragment = hash.length > 1;
 
       if (isAuthCallback && hasFragment) {
-        console.log('🔐 Auth callback detected');
         var fragment = hash.substring(1);
-
         if (fragment.includes('=')) {
           var baseUrl = url.split('#')[0];
           var separator = baseUrl.includes('?') ? '&' : '?';
-          var newUrl = baseUrl + separator + fragment;
-          history.replaceState(null, null, newUrl);
-          console.log('✅ Converted fragment to query params');
+          history.replaceState(null, null, baseUrl + separator + fragment);
         }
       } else if (hash === '#/') {
         history.replaceState(null, null, window.location.pathname + window.location.search);
       } else if (hash.indexOf('#/') === 0) {
-        // Legacy hash route -> path route (e.g. /#/privacy -> /privacy)
-        var legacyPath = hash.substring(1); // "/privacy"
-        history.replaceState(null, null, legacyPath);
-        console.log('✅ Converted legacy hash route to path:', legacyPath);
+        history.replaceState(null, null, hash.substring(1));
       }
     })();
   </script>
 
-  <!-- ==================== MAIN FLUTTER BOOTSTRAP ==================== -->
+  <!-- ==================== FLUTTER BOOTSTRAP ==================== -->
   <script src="flutter_bootstrap.js" async></script>
 
-  <!-- ==================== HIDE LOADING INDICATOR ==================== -->
+  <!-- ==================== HIDE COVER ON FLUTTER FIRST FRAME ==================== -->
+  <!-- No fixed timer = no blank gap. 10s timeout is only a safety net. -->
   <script>
-    window.addEventListener('load', function () {
-      setTimeout(function () {
-        var loading = document.getElementById('app-loading');
-        if (loading) {
-          loading.style.opacity = '0';
-          setTimeout(function () {
-            loading.style.display = 'none';
-          }, 300);
-        }
-      }, 1000);
-    });
+    (function () {
+      var done = false;
+      function hideCover() {
+        if (done) return;
+        done = true;
+        var el = document.getElementById('app-loading');
+        if (!el) return;
+        el.style.opacity = '0';
+        el.style.pointerEvents = 'none';
+        setTimeout(function () { el.style.display = 'none'; }, 220);
+      }
+      window.addEventListener('flutter-first-frame', hideCover);
+      setTimeout(hideCover, 10000);
+    })();
   </script>
 
-  <!-- ==================== APPLE SIGN-IN SCRIPT ==================== -->
-  <script type="text/javascript"
+  <!-- ==================== APPLE SIGN-IN (deferred) ==================== -->
+  <script defer type="text/javascript"
     src="https://appleid.cdn-apple.com/appleauth/static/jsapi/appleid/1/en_US/appleid.auth.js"></script>
 </body>
 

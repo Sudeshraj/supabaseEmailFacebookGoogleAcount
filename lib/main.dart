@@ -78,7 +78,6 @@ import 'config/environment_manager.dart';
 import 'package:flutter_application_1/theme/theme_notifier.dart';
 
 // Screens
-import 'screens/authantication/command/splash.dart';
 import 'screens/authantication/command/sign_in.dart';
 import 'screens/authantication/command/signup_flow.dart';
 import 'screens/authantication/command/multi_continue_screen.dart';
@@ -108,25 +107,17 @@ String? pendingDeepLink;
 
 // Deep link handling (mobile)
 final AppLinks _appLinks = AppLinks();
-// ✅ FIX: previously there was a `StreamSubscription<Uri>? _linkSubscription`
-// field here so dispose() could cancel it. That cancel call was
-// deliberately removed (see the comment at the old dispose() site) because
-// this listener is a global, app-lifetime resource, not something owned by
-// a widget's State — cancelling it if a State's dispose() ever fired while
-// the process kept running would permanently kill deep-link handling with
-// no way to re-subscribe. Once nothing reads it anymore, keeping the field
-// around is just dead state (and trips the `unused_element` lint), so the
-// subscription returned by .listen() below is simply not stored.
+// NOTE: the deep-link subscription is intentionally not stored. It is a
+// global, app-lifetime listener (not owned by a widget State), so it must
+// never be cancelled from a dispose().
 
-// ✅ Stored so the auth-state listener can be cancelled/replaced safely
+// Stored so the auth-state listener can be cancelled/replaced safely
 // instead of leaking a subscription that nothing ever references.
 StreamSubscription<AuthState>? _authStateSub;
 
-// ✅ Lightweight cache for _hasRecoverableRoles() so rapid, repeated
+// Lightweight cache for _hasRecoverableRoles() so rapid, repeated
 // GoRouter redirect evaluations for the same user don't all hit
-// Supabase. Invalidated below whenever appState changes at all (not
-// just on sign-in/out), so it can never go stale after a role
-// restore/reactivation/registration flow completes.
+// Supabase. Invalidated whenever appState changes at all.
 bool? _cachedRecoverableRoles;
 String? _cachedRecoverableRolesUserId;
 
@@ -209,14 +200,9 @@ void setupErrorHandling() {
 // ====================
 // SYSTEM UI OVERLAY STYLE (Status Bar / Nav Bar)
 // ====================
-// ✅ FIX: Previously there was NO call to SystemChrome anywhere in the
-// app, so the OS kept whatever default overlay style it started with.
-// On a dark background (this app's dark theme uses a very dark navy,
-// 0xFF0F1820) with dark status bar icons, the battery/signal/clock
-// icons became invisible even though they were technically still
-// drawn. This helper explicitly sets icon brightness based on the
-// active theme, and is called from main() at startup and from
-// _MyAppState whenever the theme changes.
+// Explicitly sets status/navigation bar icon brightness based on the active
+// theme so the icons never blend into the background. Called from main() at
+// startup and from _MyAppState whenever the theme changes.
 void applySystemUIOverlayStyle(bool isDark) {
   SystemChrome.setSystemUIOverlayStyle(
     SystemUiOverlayStyle(
@@ -250,7 +236,6 @@ bool _resolveIsDark() {
           Brightness.dark;
   }
 }
-
 
 // ====================
 // APP LIFECYCLE
@@ -333,10 +318,8 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   setupErrorHandling();
 
-  // ✅ FIX: Enable true edge-to-edge rendering explicitly. Android 15+
-  // enforces edge-to-edge regardless of what we do, so we opt in on
-  // purpose and pair it with applySystemUIOverlayStyle() below so the
-  // status bar icons stay visible instead of blending into content.
+  // Enable true edge-to-edge rendering explicitly (Android 15+ enforces it
+  // anyway) and pair it with applySystemUIOverlayStyle() below.
   await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
 
   debugPrint('${DateTime.now()}: Starting application...');
@@ -347,73 +330,79 @@ Future<void> main() async {
     final flavor = getFlavor();
     await environment.init(flavor: flavor);
 
-    // ========== PHASE 2: SUPABASE ==========
-    await Supabase.initialize(
-      url: environment.supabaseUrl,
-      publishableKey: environment.supabaseAnonKey,
-      debug: kDebugMode,
-    );
-
-    // ========== PHASE 3: FIREBASE ==========
-    await Firebase.initializeApp(
-      options: DefaultFirebaseOptions.currentPlatform,
-    );
+    // ========== PHASE 2 + 3: SUPABASE & FIREBASE (parallel) ==========
+    // The two do not depend on each other, so run them together.
+    await Future.wait([
+      Supabase.initialize(
+        url: environment.supabaseUrl,
+        publishableKey: environment.supabaseAnonKey,
+        debug: kDebugMode,
+      ),
+      Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform),
+    ]);
 
     if (!kIsWeb) {
+      // Must be registered early and synchronously.
       FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
 
-      await Workmanager().initialize(callbackDispatcher);
-      debugPrint('💼 Workmanager initialized successfully');
+      // Workmanager runs in the background - never block app startup on it.
+      unawaited(() async {
+        try {
+          await Workmanager().initialize(callbackDispatcher);
+          debugPrint('💼 Workmanager initialized successfully');
 
-      await Workmanager().registerPeriodicTask(
-        "periodic_sync",
-        "supabaseDataSyncTask",
-        frequency: const Duration(hours: 6),
-        constraints: Constraints(
-          networkType: NetworkType.connected,
-          requiresBatteryNotLow: true,
-          requiresStorageNotLow: true,
-        ),
-      );
-      debugPrint('📅 Periodic sync task registered');
+          await Workmanager().registerPeriodicTask(
+            "periodic_sync",
+            "supabaseDataSyncTask",
+            frequency: const Duration(hours: 6),
+            constraints: Constraints(
+              networkType: NetworkType.connected,
+              requiresBatteryNotLow: true,
+              requiresStorageNotLow: true,
+            ),
+          );
+          debugPrint('📅 Periodic sync task registered');
+        } catch (e) {
+          debugPrint('⚠️ Workmanager init failed (app continues): $e');
+        }
+      }());
     } else {
       debugPrint('🌐 Web: Skipping Workmanager and background handler');
     }
 
-    // ========== PHASE 4: NOTIFICATION SERVICE ==========
-    // A notification problem must never stop the app from starting.
-    try {
-      final notificationService = NotificationService();
-      await notificationService.initWithoutPermission();
-      debugPrint(
-        '🔔 Notification service initialized WITHOUT permission (Web + Mobile)',
-      );
-    } catch (e, st) {
-      debugPrint('⚠️ Notification init failed (app continues): $e');
-      debugPrint('Stack: $st');
-    }
+    // ========== PHASE 4: NOTIFICATION SERVICE (background) ==========
+    // Not awaited: a notification problem (or slowness) must never delay
+    // or stop the app from starting.
+    unawaited(() async {
+      try {
+        final notificationService = NotificationService();
+        await notificationService.initWithoutPermission();
+        debugPrint('🔔 Notification service initialized WITHOUT permission');
+      } catch (e, st) {
+        debugPrint('⚠️ Notification init failed (app continues): $e');
+        debugPrint('Stack: $st');
+      }
+    }());
 
     // ========== PHASE 5: PLATFORM CONFIG ==========
-    // ⚠️ MOVED: deep link setup (_setupPlatformSpecificConfig) is no
-    // longer called here. It's moved to PHASE 9B, AFTER the router
-    // is created - see the note there for why.
+    // Deep link setup is done in PHASE 9B, AFTER the router is created.
 
     // ========== PHASE 6: SERVICES ==========
     await SessionManager.init();
 
     // ========== PHASE 7: APP STATE ==========
+    // Must stay awaited: the router redirect checks appState.loading.
     appState = AppState();
     await appState.initializeApp();
 
-    await TimezoneService.initialize();
+    // Independent of each other -> run in parallel.
+    await Future.wait([TimezoneService.initialize(), AppVersion.init()]);
 
     // ========== PHASE 8: AUTH LISTENER ==========
     _setupAuthStateListener();
 
-    // ✅ Also invalidate the recoverable-roles cache whenever appState
-    // changes at all (role restore, reactivation, registration
-    // completing, etc.) — broader than just auth events, so the cache
-    // can never cause a stale redirect loop.
+    // Also invalidate the recoverable-roles cache whenever appState
+    // changes at all, so the cache can never cause a stale redirect loop.
     appState.addListener(_invalidateRecoverableRolesCache);
 
     // ========== PHASE 9: ROUTER ==========
@@ -426,14 +415,9 @@ Future<void> main() async {
     // ========== PHASE 10: LIFECYCLE ==========
     WidgetsBinding.instance.addObserver(AppLifecycleObserver());
 
-    // ========== PHASE 11: APP VERSION ==========
-    await AppVersion.init();
-
-    // ========== PHASE 12: INITIAL STATUS BAR STYLE ==========
-    // ✅ FIX: apply a best-effort overlay style right away (before the
-    // first frame), using whatever ThemeNotifier has loaded so far
-    // (it may still be loading asynchronously - _MyAppState re-applies
-    // this again once the saved theme preference finishes loading).
+    // ========== PHASE 11: INITIAL STATUS BAR STYLE ==========
+    // Best-effort overlay style before the first frame. _MyAppState
+    // re-applies it once the saved theme preference finishes loading.
     applySystemUIOverlayStyle(_resolveIsDark());
 
     debugPrint('${DateTime.now()}: Initialization complete');
@@ -451,17 +435,14 @@ Future<void> main() async {
 void _setupAuthStateListener() {
   final supabase = Supabase.instance.client;
 
-  // ✅ FIX: previously the subscription returned by .listen() was
-  // discarded, so it could never be cancelled and calling this
-  // function twice would silently stack duplicate listeners. Now it's
-  // stored globally, and any previous subscription is cancelled first.
+  // Stored globally, and any previous subscription is cancelled first, so
+  // calling this twice can never stack duplicate listeners.
   _authStateSub?.cancel();
   _authStateSub = supabase.auth.onAuthStateChange.listen((data) async {
     final event = data.event;
 
-    // ✅ A role can appear/disappear as recoverable across sign-in,
+    // A role can appear/disappear as recoverable across sign-in,
     // sign-out, or a user-data update, so drop the cache eagerly here.
-    // (appState's own listener below covers restore/reactivation too.)
     if (event == AuthChangeEvent.signedIn ||
         event == AuthChangeEvent.signedOut ||
         event == AuthChangeEvent.userUpdated) {
@@ -483,13 +464,14 @@ void _setupAuthStateListener() {
       await SessionManager.setPendingQuickLogout(false);
       appState.refreshState();
       await NotificationService().syncPendingToken();
-        // ✅ Register THIS device's token for the user who just signed in
-  // (web + mobile). Safe to call repeatedly - it is an upsert.
-  try {
-    await NotificationService().saveTokenManually();
-  } catch (e) {
-    debugPrint('⚠️ saveTokenManually failed: $e');
-  }
+
+      // ✅ Register THIS device's token for the user who just signed in
+      // (web + mobile). Safe to call repeatedly - it is an upsert.
+      try {
+        await NotificationService().saveTokenManually();
+      } catch (e) {
+        debugPrint('⚠️ saveTokenManually failed: $e');
+      }
     }
 
     if (event == AuthChangeEvent.signedOut ||
@@ -545,11 +527,9 @@ Future<bool> _hasRecoverableRoles() async {
     final userId = Supabase.instance.client.auth.currentUser?.id;
     if (userId == null) return false;
 
-    // ✅ Reuse a cached result for this same user instead of hitting
-    // Supabase again — GoRouter's redirect callback can legitimately
+    // Reuse a cached result for this same user instead of hitting
+    // Supabase again - GoRouter's redirect callback can legitimately
     // run several times back-to-back while resolving one navigation.
-    // The cache is cleared by _invalidateRecoverableRolesCache() on
-    // any auth event or any appState change, so it can't go stale.
     if (_cachedRecoverableRoles != null &&
         _cachedRecoverableRolesUserId == userId) {
       return _cachedRecoverableRoles!;
@@ -577,10 +557,8 @@ Future<bool> _hasRecoverableRoles() async {
 // Single source of truth for turning a raw auth redirect URI
 // (from either a mobile deep link OR the web's initial page URL)
 // into an established Supabase session, using Supabase's own
-// getSessionFromUrl() — which correctly reads BOTH query params
-// (?code=...) AND the URL fragment (#access_token=...), unlike
-// manual uri.queryParameters checks which silently miss fragment
-// tokens.
+// getSessionFromUrl() - which correctly reads BOTH query params
+// (?code=...) AND the URL fragment (#access_token=...).
 // ============================================================
 Future<Map<String, dynamic>> _establishSessionFromUri(Uri uri) async {
   final fragParams = uri.fragment.isNotEmpty
@@ -599,7 +577,7 @@ Future<Map<String, dynamic>> _establishSessionFromUri(Uri uri) async {
       uri.queryParameters['error_description'] ??
       fragParams['error_description'];
 
-  // ✅ An explicit error in the URL (e.g. expired link) always wins,
+  // An explicit error in the URL (e.g. expired link) always wins,
   // regardless of whether a token is also present.
   if (error != null || errorCode != null) {
     debugPrint('⚠️ Auth URL contains an error: $error / $errorCode');
@@ -623,9 +601,8 @@ Future<Map<String, dynamic>> _establishSessionFromUri(Uri uri) async {
 
     debugPrint('✅ Session established for: ${user.email}');
 
-    // ✅ Refresh global app state immediately so router redirect
-    // logic (emailVerified, loggedIn, roles, etc.) reflects the new
-    // session right away, without waiting for the next auth event.
+    // Refresh global app state immediately so router redirect
+    // logic reflects the new session right away.
     appState.refreshState();
 
     final type = uri.queryParameters['type'] ?? fragParams['type'];
@@ -682,21 +659,17 @@ Future<void> _setupMobileDeepLinks() async {
     if (initialUri != null) {
       debugPrint('📱 Initial deep link: $initialUri');
       pendingDeepLink = initialUri.toString();
-      // ✅ FIX: awaited now — this runs during app startup (PHASE 9B in
-      // main()), so we want the session fully established and the
-      // router.go('/auth/callback') call made before startup proceeds
-      // to PHASE 10/11/12, instead of letting it race in the background.
+      // Awaited: runs during startup (PHASE 9B), so the session must be
+      // fully established and router.go('/auth/callback') made before
+      // startup proceeds.
       await _handleDeepLink(initialUri);
     }
 
-    // ✅ Not stored in a field anymore — see the comment at the old
-    // _linkSubscription declaration site for why.
     _appLinks.uriLinkStream.listen(
       (uri) {
         debugPrint('📱 Deep link received: $uri');
         pendingDeepLink = uri.toString();
-        // Runtime-received links (app already running) are fine as
-        // fire-and-forget — there's no startup sequence left to race.
+        // Runtime-received links are fine as fire-and-forget.
         _handleDeepLink(uri);
       },
       onError: (err) {
@@ -709,15 +682,9 @@ Future<void> _setupMobileDeepLinks() async {
 }
 
 // ============================================================
-// ✅ FIX: previously only checked uri.queryParameters, which is
-// always empty for Supabase's fragment-based redirects
-// (com.beautibooker.app://auth/callback#access_token=...) — so this handler
-// silently never fired for email verification / magic link /
-// recovery links, only for OAuth-code-style links.
-//
-// Now delegates entirely to _establishSessionFromUri(), which
-// checks both query AND fragment, then forwards a clean status
-// result to the /auth/callback route via `extra`.
+// Delegates entirely to _establishSessionFromUri(), which checks both
+// query AND fragment, then forwards a clean status result to the
+// /auth/callback route via `extra`.
 // ============================================================
 Future<void> _handleDeepLink(Uri uri) async {
   final uriString = uri.toString();
@@ -729,8 +696,6 @@ Future<void> _handleDeepLink(Uri uri) async {
     final result = await _establishSessionFromUri(uri);
 
     if (result['status'] == 'none') {
-      // No recognizable auth token in this link at all — nothing to
-      // navigate for (e.g. some other custom-scheme deep link).
       debugPrint('ℹ️ Deep link had no auth token, ignoring');
       return;
     }
@@ -752,7 +717,11 @@ GoRouter _createRouter() {
     refreshListenable: appState,
     initialLocation: '/',
     debugLogDiagnostics: kDebugMode,
-    observers: [if (kDebugMode) MyRouteObserver(), customerdashboardRouteObs,ownerdashboardRouteObs],
+    observers: [
+      if (kDebugMode) MyRouteObserver(),
+      customerdashboardRouteObs,
+      ownerdashboardRouteObs,
+    ],
     redirect: (context, state) async {
       final path = state.matchedLocation;
       final queryParams = state.uri.queryParameters;
@@ -807,9 +776,8 @@ GoRouter _createRouter() {
       // ============================================================
       if (appState.loggedIn &&
           (appState.pendingDeletionRestore || appState.pendingReactivation)) {
-        // ✅ FIX: restore screen එකේ ඉන්නවා නම් එතනම තියන්න (null).
-        // කලින් මෙතනින් පහළට ගිහින් profileCompleted=false නිසා /reg එකට
-        // යවලා loop එකක් හැදුණා.
+        // restore screen එකේ ඉන්නවා නම් එතනම තියන්න (null), නැත්නම්
+        // profileCompleted=false නිසා /reg එකට යවලා loop එකක් හැදෙනවා.
         if (path == '/account-restore-pending' || path == '/clear-data') {
           return null;
         }
@@ -819,7 +787,7 @@ GoRouter _createRouter() {
         return '/account-restore-pending';
       }
 
-      // ✅ NEW: pending නැති වුණාට පස්සේ (restore / reactivate / logout)
+      // pending නැති වුණාට පස්සේ (restore / reactivate / logout)
       // ඒ screen එකේම හිර වෙන්නේ නැතුව ආපහු home එකට යවන්න.
       if (path == '/account-restore-pending') {
         debugPrint(
@@ -845,7 +813,7 @@ GoRouter _createRouter() {
       }
 
       if (path == '/customer/pro') {
-         return appState.loggedIn ? null : '/login';
+        return appState.loggedIn ? null : '/login';
       }
 
       // ============================================
@@ -992,18 +960,12 @@ GoRouter _createRouter() {
       // ============================================
       // 6. CUSTOMER ROUTES
       // ============================================
-      // ✅ FIX: the previous version built a `customerRoutes` list and
-      // then did `customerRoutes.any((route) => path.startsWith('/customer'))`
-      // — the `route` value from the list was never actually compared
-      // against anything, so the list was dead code and this check was
-      // functionally identical to a plain startsWith. Simplified below
-      // to avoid the misleading dead code.
       final isCustomerRoute = path.startsWith('/customer');
 
       if (isCustomerRoute) {
         debugPrint('🛍️ Customer route accessed: $path');
 
-        // ✅ STAFF BOOKING: the owner and employees (cashier / admin) open the
+        // STAFF BOOKING: the owner and employees (cashier / admin) open the
         // existing customer Book / VIP screens from their own dashboards to
         // book for a customer who walks in. Server side checks still apply.
         final isStaffBookingRoute =
@@ -1045,14 +1007,11 @@ GoRouter _createRouter() {
       // ⚠️ NOTE: '/owner/vip-requests', '/owner/genders/add',
       // '/owner/age-categories/add' and '/owner/categories/add' are
       // permitted here (they start with '/owner') but there is no
-      // matching GoRoute defined further down in this file. If any
-      // screen actually navigates to one of those paths, GoRouter
-      // will throw a "no matching route" error at runtime. Either add
-      // the missing GoRoute entries for those screens, or remove
-      // navigation calls that target them.
+      // matching GoRoute defined below. If any screen navigates to one
+      // of those paths, GoRouter will throw a "no matching route" error.
       final isOwnerRoute = path.startsWith('/owner');
 
-      // ✅ STAFF TOOLS: an employee (cashier / admin) reuses these owner
+      // STAFF TOOLS: an employee (cashier / admin) reuses these owner
       // screens. The route is only the door - what the employee can see or
       // change is decided by the database (RLS + auth_has_permission, which
       // also checks the owner's live subscription plan).
@@ -1075,7 +1034,9 @@ GoRouter _createRouter() {
           staffOwnerRoutes.any((r) => path == r || path.startsWith('$r/')) ||
           (path.startsWith('/owner/salon/') && path.endsWith('/add-service'));
 
-      if (isOwnerRoute && isStaffOwnerRoute && appState.currentRole == 'barber') {
+      if (isOwnerRoute &&
+          isStaffOwnerRoute &&
+          appState.currentRole == 'barber') {
         debugPrint('✅ Staff (barber role) owner-screen access: $path');
         return null;
       }
@@ -1142,12 +1103,8 @@ GoRouter _createRouter() {
       // ============================================
       // 9. DASHBOARD REDIRECTS
       // ============================================
-      // NOTE: This block is effectively unreachable dead code for the
-      // exact paths '/owner', '/barber', '/customer' because steps 6-8
-      // above already match and `return` before execution ever reaches
-      // here (all three paths start with '/owner', '/barber' or
-      // '/customer' respectively). It's left in place since it's
-      // harmless, but it will never actually run.
+      // NOTE: effectively unreachable for '/owner', '/barber', '/customer'
+      // because steps 6-8 already match and return first. Harmless.
       final roleToPath = {
         'owner': '/owner',
         'barber': '/barber',
@@ -1175,7 +1132,11 @@ GoRouter _createRouter() {
       return null;
     },
     routes: [
-      GoRoute(path: '/', builder: (_, _) => const SplashScreen()),
+      // ✅ No SplashScreen. '/' is resolved by the redirect above straight to
+      // /login, /continue or the dashboard. If it ever builds for a split
+      // second, it shows the SAME logo + spinner as the index.html cover,
+      // so the user never sees a blank gap or a second "splash".
+      GoRoute(path: '/', builder: (_, _) => const _StartupLoader()),
       GoRoute(
         path: '/login',
         builder: (context, state) {
@@ -1206,10 +1167,8 @@ GoRouter _createRouter() {
         builder: (_, _) => const VerifyInvalidScreen(),
       ),
       GoRoute(path: '/continue', builder: (_, _) => const ContinueScreen()),
-      // ✅ FIX: restore / reactivate confirmation is now a real PAGE
-      // (with its own Restore / Log Out buttons) instead of a dialog.
-      // A dialog is a pageless route and got removed by the Navigator
-      // as soon as the page under it (/login) was replaced by this one.
+      // Restore / reactivate confirmation is a real PAGE (with its own
+      // Restore / Log Out buttons) instead of a dialog.
       GoRoute(
         path: '/account-restore-pending',
         builder: (_, _) => const PendingRestoreScreen(),
@@ -1280,13 +1239,9 @@ GoRouter _createRouter() {
           );
         },
       ),
-      // ============================================================
-      // ✅ This route reads `state.extra`, which is where main.dart's
-      // _establishSessionFromUri() result lands (status/type/userId/
-      // email). Query params are still read as a fallback for
-      // direct-link cases (e.g. an error-only link opened with no
-      // prior processing).
-      // ============================================================
+      // This route reads `state.extra`, which is where
+      // _establishSessionFromUri() result lands (status/type/userId/email).
+      // Query params are still read as a fallback for direct-link cases.
       GoRoute(
         path: '/auth/callback',
         pageBuilder: (context, state) {
@@ -1619,12 +1574,8 @@ GoRouter _createRouter() {
         path: '/customer/salon-profile',
         name: 'salon-profile',
         builder: (context, state) {
-          // ✅ FIX: previously this was `state.extra as Map<String, dynamic>`
-          // with NO null fallback. Navigating here without passing
-          // `extra` (e.g. a stale deep link, browser back/forward on
-          // web, or a bug elsewhere) threw an uncaught type-cast
-          // exception and crashed the screen. Now falls back to an
-          // empty map instead of crashing.
+          // Falls back to an empty map instead of crashing when `extra`
+          // is missing (stale deep link, browser back/forward on web...).
           final salon =
               state.extra as Map<String, dynamic>? ?? <String, dynamic>{};
           return SalonProfileScreen(salon: salon);
@@ -1748,15 +1699,57 @@ GoRouter _createRouter() {
           );
         },
       ),
-      GoRoute(        
-       path: '/customer/pro',
-       name: 'customer_pro',
-       builder: (context, state) => CustomerProScreen(
-         returnStatus: state.uri.queryParameters['payment'], // 'return' | 'cancel' 
-         ),
+      GoRoute(
+        path: '/customer/pro',
+        name: 'customer_pro',
+        builder: (context, state) => CustomerProScreen(
+          returnStatus:
+              state.uri.queryParameters['payment'], // 'return' | 'cancel'
+        ),
       ),
     ],
   );
+}
+
+// ====================
+// STARTUP LOADER (replaces the old SplashScreen)
+// ====================
+// Same look as the index.html cover (logo + small spinner). It only shows
+// for the split second before the router redirect resolves '/' to the
+// sign-in screen / dashboard, so there is never a blank frame.
+class _StartupLoader extends StatelessWidget {
+  const _StartupLoader();
+
+  @override
+  Widget build(BuildContext context) {
+    final primary = Theme.of(context).colorScheme.primary;
+
+    return Scaffold(
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ClipOval(
+              child: Image.asset(
+                'assets/images/logo.png',
+                width: 88,
+                height: 88,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) => const SizedBox(width: 88, height: 88),
+              ),
+            ),
+            const SizedBox(height: 28),
+            SizedBox(
+              width: 32,
+              height: 32,
+              child: CircularProgressIndicator(strokeWidth: 3, color: primary),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 // ====================
@@ -1774,11 +1767,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   StreamSubscription<bool>? _networkSub;
   bool _offline = false;
 
-  // ✅ FIX: the restore / reactivate dialogs (_showRestoreDialog,
-  // _showReactivateDialog), the `_restoreDialogShowing` flag and the
-  // appState listener that triggered them were all REMOVED. That flow
-  // now lives on the /account-restore-pending page
-  // (PendingRestoreScreen) which has its own Restore / Log Out buttons.
+  // NOTE: the restore / reactivate dialogs were removed. That flow now
+  // lives on the /account-restore-pending page (PendingRestoreScreen).
 
   @override
   void initState() {
@@ -1786,13 +1776,11 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     _initNetworkMonitoring();
     themeNotifier.addListener(_onThemeChanged);
 
-    // ✅ FIX: keep the OS in sync with the platform brightness when the
-    // user's preference is ThemeMode.system (WidgetsBindingObserver's
-    // didChangePlatformBrightness fires when the OS-level light/dark
-    // setting changes while the app is running).
+    // Keep the OS in sync with the platform brightness when the user's
+    // preference is ThemeMode.system.
     WidgetsBinding.instance.addObserver(this);
 
-    // ✅ Re-apply the status bar style once the widget tree exists, in
+    // Re-apply the status bar style once the widget tree exists, in
     // case ThemeNotifier finished loading the saved preference after
     // the best-effort call made in main().
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1823,14 +1811,14 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     );
 
     // ✅ Service එක "changes only" emit කරන නිසා, මුල් status එක
-    // (ඉතා කලාතුරකින් offline start) ගන්නත් isOnline බලනවා.
+    // ගන්නත් isOnline බලනවා.
     _offline = !_networkService.isOnline;
 
     _networkSub = _networkService.onStatusChange.listen((online) {
       debugPrint('🌐 MyApp network listener: online=$online');
       final wasOffline = _offline;
       if (mounted) setState(() => _offline = !online);
-      // ✅ Only on an OFFLINE → ONLINE transition: re-verify the profile so
+      // Only on an OFFLINE → ONLINE transition: re-verify the profile so
       // a failed check (and the frozen router) recovers without
       // restarting the app. (Never on every status tick.)
       if (online && wasOffline) {
@@ -1843,12 +1831,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   void dispose() {
     _networkSub?.cancel();
     _networkService.dispose();
-    // Note: the mobile deep-link stream subscription is intentionally
-    // not tracked/cancelled here — it's a global, app-lifetime
-    // listener (see its setup in _setupMobileDeepLinks()), not
-    // something owned by this State. MyApp is the root widget passed
-    // to runApp() and is only disposed when the whole engine/process
-    // tears down, at which point the subscription dies with it anyway.
+    // The mobile deep-link stream subscription is intentionally not
+    // cancelled here - it's a global, app-lifetime listener.
     themeNotifier.removeListener(_onThemeChanged);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -1878,9 +1862,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           return Stack(
             children: [
               // ✅ EDGE-TO-EDGE: SafeArea for Android 16
-              // ✅ FIX: AbsorbPointer REMOVED. කලින් false "offline" එකක්
-              // ආවොත් මුළු app එකම touch කරන්න බැරි වුණා. දැන් banner එක
-              // විතරක් පෙන්නනවා; app එක සාමාන්‍ය විදියට වැඩ කරනවා.
+              // AbsorbPointer removed: a false "offline" used to make the
+              // whole app untouchable. Now only the banner shows.
               SafeArea(bottom: false, child: child ?? const SizedBox()),
               if (_offline)
                 Positioned(
@@ -1911,15 +1894,8 @@ class _ErrorApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       theme: AppTheme.lightTheme,
-      // ✅ FIX: the `context` passed into this widget's build() sits
-      // ABOVE this MaterialApp (it's the context runApp() renders
-      // into), so `context.backgroundColor` etc. (which call
-      // Theme.of(context) under the hood) previously found no Theme
-      // ancestor and silently fell back to Flutter's generic default
-      // theme — AppTheme.lightTheme was never actually reflected in
-      // this screen's colors/text styles. Wrapping the content in a
-      // Builder gives us a new context that IS a descendant of this
-      // MaterialApp, so the extensions now resolve correctly.
+      // Builder gives a context that IS a descendant of this MaterialApp,
+      // so the context extensions (Theme.of(context)) resolve correctly.
       home: Builder(
         builder: (context) => Scaffold(
           backgroundColor: context.backgroundColor,

@@ -1,6 +1,11 @@
-
 User-agent: *
-
 Allow: /
+Disallow: /owner
+Disallow: /barber
+Disallow: /customer
+Disallow: /auth/
+Disallow: /reset-password
+Disallow: /payment-return
+Disallow: /subscription
 
 Sitemap: https://www.beautibooker.com/sitemap.xml
