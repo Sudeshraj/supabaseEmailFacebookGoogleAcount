@@ -46,6 +46,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
 
   bool _hasPermission = false;
   bool _showPermissionCard = false;
+  bool _isRequestingPermission = false; // ✅ NEW: browser/system prompt open
   bool _isLoading = true;
   bool _isActive = false;
   bool _isCheckingStatus = true;
@@ -154,7 +155,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-        final route = ModalRoute.of(context);
+    final route = ModalRoute.of(context);
     if (route is PageRoute) {
       customerdashboardRouteObs.subscribe(this, route);
     }
@@ -163,6 +164,9 @@ class _CustomerDashboardState extends State<CustomerDashboard>
     });
   }
 
+  // ✅ UPDATED: also re-checks the real permission state on resume, so if the
+  // user allowed notifications from browser / device settings, the banner
+  // disappears automatically (no page refresh needed).
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
@@ -170,12 +174,13 @@ class _CustomerDashboardState extends State<CustomerDashboard>
       debugPrint('🔄 App resumed - refreshing notification count');
       _loadUnreadCount();
       _checkCustomerStatus();
+      _syncPermissionState();
     }
   }
 
   @override
   void dispose() {
-     customerdashboardRouteObs.unsubscribe(this);
+    customerdashboardRouteObs.unsubscribe(this);
     _pulseCtrl.dispose();
     _searchController.dispose();
     _searchFocusNode.dispose();
@@ -188,9 +193,9 @@ class _CustomerDashboardState extends State<CustomerDashboard>
   @override
   void didPopNext() {
     if (mounted) {
-    _loadDashboardData();
-    _loadUnreadCount();   
-  }
+      _loadDashboardData();
+      _loadUnreadCount();
+    }
   }
 
   void _checkScreenSize() {
@@ -333,107 +338,279 @@ class _CustomerDashboardState extends State<CustomerDashboard>
   }
 
   // ============================================================
-  // PERMISSION CARD
+  // ✅ PERMISSION METHODS
   // ============================================================
-  Future<bool> _showPermissionCardContext({String? action}) async {
-    final shouldShow = await _permissionManager.shouldShowPermissionCard(
-      screen: 'customer_dashboard',
-      action: action,
-    );
 
-    if (mounted) {
-      setState(() {
-        _showPermissionCard = shouldShow;
-      });
-    }
-    return shouldShow;
-  }
-
-  Future<void> _enableNotifications({String? action}) async {
-    setState(() => _showPermissionCard = false);
-
+  /// Re-checks the real permission state (no UI, no reload).
+  /// Hides the card if the user allowed it from browser / device settings.
+  Future<void> _syncPermissionState() async {
     try {
-      final bool isWeb = UniversalPlatform.isWeb;
+      final has = await _notificationService.hasPermission();
+      if (!mounted) return;
 
-      if (isWeb) {
-        final status = await _notificationService.getWebPermissionStatus();
-        if (status == 'denied') {
-          if (mounted) {
-            _showWebPermissionHelp();
-          }
-          return;
+      if (has && (!_hasPermission || _showPermissionCard)) {
+        setState(() {
+          _hasPermission = true;
+          _showPermissionCard = false;
+        });
+        await _permissionManager.markPermissionGranted();
+        try {
+          await _notificationService.saveTokenManually();
+        } catch (e) {
+          debugPrint('⚠️ saveTokenManually failed: $e');
         }
       }
+    } catch (e) {
+      debugPrint('⚠️ _syncPermissionState error: $e');
+    }
+  }
 
-      final canAsk = await _permissionManager.canAskSystemPermission();
-      if (!canAsk) {
-        if (mounted) {
-          _showSettingsDialog();
-        }
-        return;
+  /// ✅ Enable button -> goes DIRECTLY to the browser / system prompt
+  /// (no extra custom dialog, no page refresh, no data reload).
+  ///  - Allowed  -> card disappears.
+  ///  - Not allowed (blocked / dismissed) -> card stays visible.
+  Future<void> _enableNotifications() async {
+    if (_isRequestingPermission) return;
+    setState(() => _isRequestingPermission = true);
+
+    final bool isWeb = UniversalPlatform.isWeb;
+
+    try {
+      bool granted = false;
+
+      if (isWeb) {
+        granted = await _notificationService.requestWebPermission();
+      } else if (UniversalPlatform.isIOS) {
+        granted = await _notificationService.requestIOSPermission();
+      } else if (UniversalPlatform.isAndroid) {
+        granted = await _notificationService.requestAndroidPermission();
+      }
+
+      // Double-check the real state
+      if (!granted) {
+        granted = await _notificationService.hasPermission();
       }
 
       if (!mounted) return;
 
-      await _permissionService.requestPermissionAtAction(
-        context: context,
-        action: action ?? 'customer_dashboard',
-        customTitle: _permissionManager.getPermissionCardTitle(action: action),
-        customMessage: _permissionManager.getPermissionCardMessage(
-          action: action,
-        ),
-        onGranted: () async {
-          debugPrint('✅ Permission granted callback');
-          await _permissionManager.markPermissionGranted();
+      if (granted) {
+        await _permissionManager.markPermissionGranted();
+        try {
+          await _notificationService.saveTokenManually();
+        } catch (e) {
+          debugPrint('⚠️ saveTokenManually failed: $e');
+        }
+        if (!mounted) return;
 
-          if (mounted) {
-            setState(() {
-              _hasPermission = true;
-              _showPermissionCard = false;
-            });
+        setState(() {
+          _hasPermission = true;
+          _showPermissionCard = false;
+        });
 
-            final message = isWeb
-                ? '✅ Notifications enabled in browser!'
-                : '✅ Notifications enabled!';
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              isWeb
+                  ? '✅ Notifications enabled in browser!'
+                  : '✅ Notifications enabled!',
+            ),
+            backgroundColor: Colors.green,
+            duration: const Duration(seconds: 3),
+          ),
+        );
+        return;
+      }
 
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(message),
-                backgroundColor: Colors.green,
-                duration: const Duration(seconds: 3),
+      // ❌ Not allowed -> keep the card visible
+      setState(() => _showPermissionCard = true);
+
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+
+      if (isWeb) {
+        final status = await _notificationService.getWebPermissionStatus();
+        if (!mounted) return;
+
+        if (status == 'denied') {
+          // Browser will not show its prompt again -> tell the user how
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text('Notifications are blocked in your browser.'),
+              backgroundColor: Colors.orange,
+              duration: const Duration(seconds: 6),
+              action: SnackBarAction(
+                label: 'How to enable',
+                textColor: Colors.white,
+                onPressed: _showWebPermissionHelp,
               ),
-            );
-
-            _loadDashboardData();
-          }
-        },
-        onDenied: () async {
-          debugPrint('❌ Permission denied callback');
-          await _permissionManager.markPermissionDenied(permanent: false);
-
-          if (mounted) {
-            final message = isWeb
-                ? 'You can enable notifications later from browser settings'
-                : 'You can enable later from settings';
-
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(message),
-                backgroundColor: Colors.orange,
-                duration: const Duration(seconds: 3),
-              ),
-            );
-          }
-        },
-      );
+            ),
+          );
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Tap Allow to get booking updates instantly.'),
+              backgroundColor: Colors.orange,
+              duration: Duration(seconds: 3),
+            ),
+          );
+        }
+      } else {
+        messenger.showSnackBar(
+          SnackBar(
+            content: const Text('Notifications are turned off for this app.'),
+            backgroundColor: Colors.orange,
+            duration: const Duration(seconds: 6),
+            action: SnackBarAction(
+              label: 'Settings',
+              textColor: Colors.white,
+              onPressed: () => _permissionService.openAppSettings(),
+            ),
+          ),
+        );
+      }
     } catch (e) {
       debugPrint('❌ Error enabling notifications: $e');
       if (mounted) {
+        setState(() => _showPermissionCard = true);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
+          const SnackBar(
+            content: Text('Could not enable notifications. Please try again.'),
+            backgroundColor: Colors.red,
+          ),
         );
       }
+    } finally {
+      if (mounted) setState(() => _isRequestingPermission = false);
     }
+  }
+
+  /// Only shown when the browser has BLOCKED notifications (it cannot
+  /// show its own prompt again). No page reload button anymore.
+  void _showWebPermissionHelp() {
+    if (!mounted) return;
+    final isDark = context.isDarkMode;
+
+    showDialog(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
+        title: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('🌐'),
+            SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                'Browser Notification Settings',
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'To enable notifications, please follow these steps:',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 16),
+              _buildWebStep('1', 'Click the 🔒 lock icon in the address bar'),
+              const SizedBox(height: 8),
+              _buildWebStep('2', 'Click "Site settings" or "Permissions"'),
+              const SizedBox(height: 8),
+              _buildWebStep('3', 'Find "Notifications" and select "Allow"'),
+              const SizedBox(height: 16),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.amber.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.amber.shade200),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.info_outline, color: Colors.amber.shade700),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        'After you allow it, come back to this tab - '
+                        'the notification banner will disappear automatically.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Colors.amber.shade800,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          ElevatedButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.primary,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(0, 36),
+            ),
+            child: const Text('Got it'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildWebStep(String number, String text) {
+    final isDark = context.isDarkMode;
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          width: 24,
+          height: 24,
+          decoration: BoxDecoration(
+            color: AppTheme.primary.withAlpha(20),
+            shape: BoxShape.circle,
+          ),
+          child: Center(
+            child: Text(
+              number,
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+                color: AppTheme.primary,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Flexible(
+          child: Text(
+            text,
+            style: TextStyle(
+              fontSize: 14,
+              color: isDark ? Colors.white : Colors.black87,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// X button on the card: just hide it. Buttons keep working either way.
+  Future<void> _handleNotNow() async {
+    setState(() => _showPermissionCard = false);
+    await _permissionManager.markPermissionShown('customer_dashboard');
   }
 
   // ============================================================
@@ -564,12 +741,10 @@ class _CustomerDashboardState extends State<CustomerDashboard>
 
   // ============================================================
   // BOOKING NAVIGATION
+  // (No permission check here anymore - buttons ALWAYS work,
+  //  whether the notification banner is visible or not.)
   // ============================================================
   Future<void> _bookAppointment() async {
-    if (!_hasPermission) {
-      final shouldShow = await _showPermissionCardContext(action: 'booking');
-      if (shouldShow) return;
-    }
     if (!mounted) return;
     final result = await context.push('/customer/booking-flow');
     if (result == true && mounted) {
@@ -578,26 +753,17 @@ class _CustomerDashboardState extends State<CustomerDashboard>
     }
   }
 
-Future<void> _createVipBooking() async {
-  if (!_hasPermission) {
-    final shouldShow = await _showPermissionCardContext(action: 'vip');
-    if (shouldShow) return;
-  }
-  if (!mounted) return;
+  Future<void> _createVipBooking() async {
+    if (!mounted) return;
 
-  final result = await context.push('/customer/vip-booking');
-  if (result == true && mounted) {
-    debugPrint('✅ Returned from VIP booking — refreshing dashboard');
-    _loadDashboardData();
+    final result = await context.push('/customer/vip-booking');
+    if (result == true && mounted) {
+      debugPrint('✅ Returned from VIP booking — refreshing dashboard');
+      _loadDashboardData();
+    }
   }
-}
 
   Future<void> _bookAppointmentWithOffer(Map<String, dynamic> offer) async {
-    if (!_hasPermission) {
-      final shouldShow = await _showPermissionCardContext(action: 'booking');
-      if (shouldShow) return;
-    }
-
     final extra = await _buildBookingExtraWithOffer(offer);
     if (!mounted) return;
 
@@ -612,32 +778,22 @@ Future<void> _createVipBooking() async {
     }
   }
 
-Future<void> _createVipBookingWithOffer(Map<String, dynamic> offer) async {
-  if (!_hasPermission) {
-    final shouldShow = await _showPermissionCardContext(action: 'vip');
-    if (shouldShow) return;
+  Future<void> _createVipBookingWithOffer(Map<String, dynamic> offer) async {
+    final extra = await _buildBookingExtraWithOffer(offer);
+    if (!mounted) return;
+
+    final result = await context.push(
+      '/customer/vip-booking',
+      extra: extra.isEmpty ? null : extra,
+    );
+
+    if (result == true && mounted) {
+      debugPrint('✅ Returned from VIP booking — refreshing dashboard');
+      _loadDashboardData();
+    }
   }
-  if (!mounted) return;
-
-  final extra = await _buildBookingExtraWithOffer(offer);
-  if (!mounted) return;
-
-  final result = await context.push(
-    '/customer/vip-booking',
-    extra: extra.isEmpty ? null : extra,
-  );
-
-  if (result == true && mounted) {
-    debugPrint('✅ Returned from VIP booking — refreshing dashboard');
-    _loadDashboardData();
-  }
-}
 
   Future<void> _viewAllOffers() async {
-    if (!_hasPermission) {
-      final shouldShow = await _showPermissionCardContext(action: 'offer');
-      if (shouldShow) return;
-    }
     if (!mounted) return;
     final result = await context.push('/customer/offers');
     if (result == true && mounted) {
@@ -645,24 +801,17 @@ Future<void> _createVipBookingWithOffer(Map<String, dynamic> offer) async {
     }
   }
 
-Future<void> _viewNotifications() async {
-  if (!_hasPermission) {
-    final shouldShow = await _showPermissionCardContext(
-      action: 'notification',
-    );
-    if (shouldShow) return;
+  Future<void> _viewNotifications() async {
+    if (!mounted) return;
+    final result = await context.push('/notifications?role=customer');
+
+    // ✅ Side menu එකේ වගේම live fetch
+    await _loadUnreadCount();
+
+    if (result == true) {
+      _loadDashboardData();
+    }
   }
-
-  if (!mounted) return;
-  final result = await context.push('/notifications?role=customer');
-
-  // ✅ Side menu එකේ වගේම live fetch
-  await _loadUnreadCount();
-
-  if (result == true) {
-    _loadDashboardData();
-  }
-}
 
   void _viewLoyaltyProgram() {
     context.push('/customer/loyalty');
@@ -681,163 +830,7 @@ Future<void> _viewNotifications() async {
   }
 
   void _viewVipBookings() {
-    context.push('/customer/vip-bookings');
-  }
-
-  // ============================================================
-  // WEB PERMISSION HELP
-  // ============================================================
-  void _showWebPermissionHelp() {
-    if (!mounted) return;
-
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogContext) => AlertDialog(
-        title: const Row(
-          children: [
-            Text('🌐'),
-            SizedBox(width: 8),
-            Text('Browser Notification Settings'),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'To enable notifications, please follow these steps:',
-              style: TextStyle(fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 16),
-            _buildWebStep('1', 'Click the 🔒 lock icon in the address bar'),
-            const SizedBox(height: 8),
-            _buildWebStep('2', 'Click "Site settings" or "Permissions"'),
-            const SizedBox(height: 8),
-            _buildWebStep('3', 'Find "Notifications" and select "Allow"'),
-            const SizedBox(height: 8),
-            _buildWebStep('4', 'Refresh the page'),
-            const SizedBox(height: 16),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Colors.amber.shade50,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Colors.amber.shade200),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.info_outline, color: Colors.amber.shade700),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Once enabled, you\'ll receive notifications even when the tab is not active',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Colors.amber.shade800,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Later'),
-          ),
-          ElevatedButton.icon(
-            onPressed: () {
-              Navigator.pop(dialogContext);
-              _permissionService.refreshWebPage();
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFFF6B8B),
-              foregroundColor: Colors.white,
-            ),
-            icon: const Icon(Icons.refresh),
-            label: const Text('Refresh Page'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildWebStep(String number, String text) {
-    final isDark = context.isDarkMode;
-
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          width: 24,
-          height: 24,
-          decoration: BoxDecoration(
-            color: AppTheme.primary.withAlpha(20),
-            shape: BoxShape.circle,
-          ),
-          child: Center(
-            child: Text(
-              number,
-              style: const TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.bold,
-                color: AppTheme.primary,
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Text(
-            text,
-            style: TextStyle(
-              fontSize: 14,
-              color: isDark ? Colors.white : Colors.black87,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  void _showSettingsDialog() {
-    final isDark = context.isDarkMode;
-
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-        title: const Text('🔔 Notifications Disabled'),
-        content: const Text(
-          'To enable notifications, please go to your device settings.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              Navigator.pop(context);
-              _permissionService.openAppSettings();
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppTheme.primary,
-              foregroundColor: Colors.white,
-            ),
-            child: const Text('Open Settings'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _handleNotNow() async {
-    setState(() => _showPermissionCard = false);
-    await _permissionManager.markPermissionShown('customer_dashboard');
+    context.push('/customer/my-bookings');
   }
 
   // ============================================================
@@ -1015,24 +1008,13 @@ Future<void> _viewNotifications() async {
       });
 
       if (!hasPermission) {
+        // Card only. No automatic dialogs on load.
         final shouldShow = await _permissionManager.shouldShowPermissionCard(
           screen: 'customer_dashboard',
           action: null,
         );
         if (!mounted) return;
-
-        if (UniversalPlatform.isWeb && shouldShow) {
-          final status = await _notificationService.getWebPermissionStatus();
-          if (!mounted) return;
-          if (status == 'denied') {
-            setState(() => _showPermissionCard = false);
-            _showWebPermissionHelp();
-          } else {
-            setState(() => _showPermissionCard = shouldShow);
-          }
-        } else {
-          setState(() => _showPermissionCard = shouldShow);
-        }
+        setState(() => _showPermissionCard = shouldShow);
       } else {
         setState(() => _showPermissionCard = false);
       }
@@ -1408,24 +1390,23 @@ Future<void> _viewNotifications() async {
     }
   }
 
-Future<void> _loadUnreadCount() async {
-  try {
-    final user = supabase.auth.currentUser;
-    if (user == null) return;
+  Future<void> _loadUnreadCount() async {
+    try {
+      final user = supabase.auth.currentUser;
+      if (user == null) return;
 
-    final count = await _notificationService.getUnreadCountWithRole(
-      userId: user.id,
-      role: 'customer',
-    );
+      final count = await _notificationService.getUnreadCountWithRole(
+        userId: user.id,
+        role: 'customer',
+      );
 
-    if (!mounted) return;
-    setState(() => _unreadNotificationCount = count);
-    debugPrint('✅ Unread notifications (customer): $count');
-  } catch (e) {
-    debugPrint('❌ Error loading unread count: $e');
+      if (!mounted) return;
+      setState(() => _unreadNotificationCount = count);
+      debugPrint('✅ Unread notifications (customer): $count');
+    } catch (e) {
+      debugPrint('❌ Error loading unread count: $e');
+    }
   }
-}
-
 
   // ============================================================
   // ✅ APPLY OFFER
@@ -2624,7 +2605,7 @@ Future<void> _loadUnreadCount() async {
     ];
   }
 
-    Widget _buildProButton() {
+  Widget _buildProButton() {
     return Consumer<CustomerProProvider>(
       builder: (context, pro, _) {
         final isPro = pro.isPro;
@@ -3686,13 +3667,16 @@ Future<void> _loadUnreadCount() async {
 
     return Column(
       children: [
+        // ✅ Compact notification banner (very top of the dashboard)
         if (_showPermissionCard && !_hasPermission)
           PermissionCard(
-            onEnable: () => _enableNotifications(action: null),
+            onEnable: _enableNotifications,
             onNotNow: _handleNotNow,
-            title: _permissionManager.getPermissionCardTitle(),
-            message: _permissionManager.getPermissionCardMessage(),
-            compact: false,
+            title: 'Turn on notifications',
+            message:
+                'Get instant updates for your bookings, VIP approvals and offers.',
+            compact: true,
+            isLoading: _isRequestingPermission,
           ),
         const SizedBox(height: 8),
         _buildFollowedSalonsSection(),

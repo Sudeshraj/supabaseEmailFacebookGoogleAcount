@@ -68,6 +68,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
 
   bool _hasPermission = false;
   bool _showPermissionCard = false;
+  bool _isRequestingPermission = false; // ✅ NEW: browser/system prompt open
   bool _isLoading = true;
   bool _isSwitchingSalon = false;
 
@@ -200,12 +201,16 @@ class _OwnerDashboardState extends State<OwnerDashboard>
     });
   }
 
+  // ✅ UPDATED: also re-checks the real permission state on resume, so if the
+  // user allowed notifications from browser / device settings, the banner
+  // disappears automatically (no page refresh needed).
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
     if (state == AppLifecycleState.resumed) {
       debugPrint('🔄 Owner dashboard resumed - refreshing notification count');
       _loadNotificationCount();
+      _syncPermissionState();
     }
   }
 
@@ -434,27 +439,27 @@ class _OwnerDashboardState extends State<OwnerDashboard>
   // ✅ NOTIFICATION COUNT (cached + guarded, same as customer)
   // ============================================================
 
-Future<void> _loadNotificationCount() async {
-  try {
-    final userId = supabase.auth.currentUser?.id;
-    if (userId == null || userId.isEmpty) {
-      debugPrint('⚠️ No user ID for notification count');
-      return;
+  Future<void> _loadNotificationCount() async {
+    try {
+      final userId = supabase.auth.currentUser?.id;
+      if (userId == null || userId.isEmpty) {
+        debugPrint('⚠️ No user ID for notification count');
+        return;
+      }
+
+      // ✅ Side menu එකේ වගේම — no cache, live fetch
+      final count = await _notificationService.getUnreadCountWithRole(
+        userId: userId,
+        role: 'owner',
+      );
+
+      if (!mounted) return;
+      setState(() => _unreadNotificationCount = count);
+      debugPrint('✅ Unread notifications (owner): $count');
+    } catch (e) {
+      debugPrint('❌ Error loading notification count: $e');
     }
-
-    // ✅ Side menu එකේ වගේම — no cache, live fetch
-    final count = await _notificationService.getUnreadCountWithRole(
-      userId: userId,
-      role: 'owner',
-    );
-
-    if (!mounted) return;
-    setState(() => _unreadNotificationCount = count);
-    debugPrint('✅ Unread notifications (owner): $count');
-  } catch (e) {
-    debugPrint('❌ Error loading notification count: $e');
   }
-}
 
   /// ✅ Same layout as the customer dashboard (48x48 tap target,
   /// badge anchored at right:8 / top:8) so it looks right on mobile AND web.
@@ -967,114 +972,159 @@ Future<void> _loadNotificationCount() async {
   // ✅ PERMISSION METHODS
   // ============================================================
 
-  Future<bool> _showPermissionCardContext({String? action}) async {
-    final shouldShow = await _permissionManager.shouldShowPermissionCard(
-      screen: 'owner_dashboard',
-      action: action,
-    );
-
-    if (mounted) {
-      setState(() {
-        _showPermissionCard = shouldShow;
-      });
-    }
-    return shouldShow;
-  }
-
-  Future<void> _enableNotifications({String? action}) async {
-    setState(() => _showPermissionCard = false);
-
+  /// Re-checks the real permission state (no UI, no reload).
+  /// Hides the card if the user allowed it from browser / device settings.
+  Future<void> _syncPermissionState() async {
     try {
-      final bool isWeb = UniversalPlatform.isWeb;
+      final has = await _notificationService.hasPermission();
+      if (!mounted) return;
 
-      if (isWeb) {
-        final status = await _notificationService.getWebPermissionStatus();
-        if (status == 'denied') {
-          if (mounted) {
-            _showWebPermissionHelp();
-          }
-          return;
+      if (has && (!_hasPermission || _showPermissionCard)) {
+        setState(() {
+          _hasPermission = true;
+          _showPermissionCard = false;
+        });
+        await _permissionManager.markPermissionGranted();
+        try {
+          await _notificationService.saveTokenManually();
+        } catch (e) {
+          debugPrint('⚠️ saveTokenManually failed: $e');
         }
       }
+    } catch (e) {
+      debugPrint('⚠️ _syncPermissionState error: $e');
+    }
+  }
 
-      final canAsk = await _permissionManager.canAskSystemPermission();
-      if (!canAsk) {
-        if (mounted) {
-          _showSettingsDialog();
-        }
-        return;
+  /// ✅ Enable button -> goes DIRECTLY to the browser / system prompt
+  /// (no extra custom dialog, no page refresh, no data reload).
+  ///  - Allowed  -> card disappears.
+  ///  - Not allowed (blocked / dismissed) -> card stays visible.
+  Future<void> _enableNotifications() async {
+    if (_isRequestingPermission) return;
+    setState(() => _isRequestingPermission = true);
+
+    final bool isWeb = UniversalPlatform.isWeb;
+
+    try {
+      bool granted = false;
+
+      if (isWeb) {
+        granted = await _notificationService.requestWebPermission();
+      } else if (UniversalPlatform.isIOS) {
+        granted = await _notificationService.requestIOSPermission();
+      } else if (UniversalPlatform.isAndroid) {
+        granted = await _notificationService.requestAndroidPermission();
+      }
+
+      // Double-check the real state
+      if (!granted) {
+        granted = await _notificationService.hasPermission();
       }
 
       if (!mounted) return;
 
-      await _permissionService.requestPermissionAtAction(
-        context: context,
-        action: action ?? 'owner_dashboard',
-        customTitle: _permissionManager.getPermissionCardTitle(action: action),
-        customMessage: _permissionManager.getPermissionCardMessage(
-          action: action,
-        ),
-        onGranted: () async {
-          debugPrint('✅ Permission granted callback');
-          await _permissionManager.markPermissionGranted();
+      if (granted) {
+        await _permissionManager.markPermissionGranted();
+        try {
+          await _notificationService.saveTokenManually();
+        } catch (e) {
+          debugPrint('⚠️ saveTokenManually failed: $e');
+        }
+        if (!mounted) return;
 
-          if (mounted) {
-            setState(() {
-              _hasPermission = true;
-              _showPermissionCard = false;
-            });
+        setState(() {
+          _hasPermission = true;
+          _showPermissionCard = false;
+        });
 
-            final message = isWeb
-                ? '✅ Notifications enabled in browser!'
-                : '✅ Notifications enabled!';
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              isWeb
+                  ? '✅ Notifications enabled in browser!'
+                  : '✅ Notifications enabled!',
+            ),
+            backgroundColor: Colors.green,
+            duration: const Duration(seconds: 3),
+          ),
+        );
+        return;
+      }
 
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(message),
-                backgroundColor: Colors.green,
-                duration: const Duration(seconds: 3),
+      // ❌ Not allowed -> keep the card visible
+      setState(() => _showPermissionCard = true);
+
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+
+      if (isWeb) {
+        final status = await _notificationService.getWebPermissionStatus();
+        if (!mounted) return;
+
+        if (status == 'denied') {
+          // Browser will not show its prompt again -> tell the user how
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text('Notifications are blocked in your browser.'),
+              backgroundColor: Colors.orange,
+              duration: const Duration(seconds: 6),
+              action: SnackBarAction(
+                label: 'How to enable',
+                textColor: Colors.white,
+                onPressed: _showWebPermissionHelp,
               ),
-            );
-
-            _refreshAllData();
-          }
-        },
-        onDenied: () async {
-          debugPrint('❌ Permission denied callback');
-          await _permissionManager.markPermissionDenied(permanent: false);
-
-          if (mounted) {
-            final message = isWeb
-                ? 'You can enable notifications later from browser settings'
-                : 'You can enable later from settings';
-
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(message),
-                backgroundColor: Colors.orange,
-                duration: const Duration(seconds: 3),
-              ),
-            );
-          }
-        },
-      );
+            ),
+          );
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Tap Allow to get booking updates instantly.'),
+              backgroundColor: Colors.orange,
+              duration: Duration(seconds: 3),
+            ),
+          );
+        }
+      } else {
+        messenger.showSnackBar(
+          SnackBar(
+            content: const Text('Notifications are turned off for this app.'),
+            backgroundColor: Colors.orange,
+            duration: const Duration(seconds: 6),
+            action: SnackBarAction(
+              label: 'Settings',
+              textColor: Colors.white,
+              onPressed: () => _permissionService.openAppSettings(),
+            ),
+          ),
+        );
+      }
     } catch (e) {
       debugPrint('❌ Error enabling notifications: $e');
       if (mounted) {
+        setState(() => _showPermissionCard = true);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
+          const SnackBar(
+            content: Text('Could not enable notifications. Please try again.'),
+            backgroundColor: Colors.red,
+          ),
         );
       }
+    } finally {
+      if (mounted) setState(() => _isRequestingPermission = false);
     }
   }
 
+  /// Only shown when the browser has BLOCKED notifications (it cannot
+  /// show its own prompt again). No page reload button anymore.
   void _showWebPermissionHelp() {
     if (!mounted) return;
     final isDark = context.isDarkMode;
 
     showDialog(
       context: context,
-      barrierDismissible: false,
       builder: (dialogContext) => AlertDialog(
         backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
         title: const Row(
@@ -1105,8 +1155,6 @@ Future<void> _loadNotificationCount() async {
               _buildWebStep('2', 'Click "Site settings" or "Permissions"'),
               const SizedBox(height: 8),
               _buildWebStep('3', 'Find "Notifications" and select "Allow"'),
-              const SizedBox(height: 8),
-              _buildWebStep('4', 'Refresh the page'),
               const SizedBox(height: 16),
               Container(
                 padding: const EdgeInsets.all(12),
@@ -1122,7 +1170,8 @@ Future<void> _loadNotificationCount() async {
                     const SizedBox(width: 8),
                     Flexible(
                       child: Text(
-                        'Once enabled, you\'ll receive notifications even when the tab is not active',
+                        'After you allow it, come back to this tab - '
+                        'the notification banner will disappear automatically.',
                         style: TextStyle(
                           fontSize: 12,
                           color: Colors.amber.shade800,
@@ -1136,22 +1185,14 @@ Future<void> _loadNotificationCount() async {
           ),
         ),
         actions: [
-          TextButton(
+          ElevatedButton(
             onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Later'),
-          ),
-          ElevatedButton.icon(
-            onPressed: () {
-              Navigator.pop(dialogContext);
-              _permissionService.refreshWebPage();
-            },
             style: ElevatedButton.styleFrom(
               backgroundColor: AppTheme.primary,
               foregroundColor: Colors.white,
               minimumSize: const Size(0, 36),
             ),
-            icon: const Icon(Icons.refresh, size: 16),
-            label: const Text('Refresh Page'),
+            child: const Text('Got it'),
           ),
         ],
       ),
@@ -1197,39 +1238,7 @@ Future<void> _loadNotificationCount() async {
     );
   }
 
-  void _showSettingsDialog() {
-    final isDark = context.isDarkMode;
-
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-        title: const Text('🔔 Notifications Disabled'),
-        content: const Text(
-          'To enable notifications, please go to your device settings.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              Navigator.pop(context);
-              _permissionService.openAppSettings();
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppTheme.primary,
-              foregroundColor: Colors.white,
-              minimumSize: const Size(0, 36),
-            ),
-            child: const Text('Open Settings'),
-          ),
-        ],
-      ),
-    );
-  }
-
+  /// X button on the card: just hide it. Buttons keep working either way.
   Future<void> _handleNotNow() async {
     setState(() => _showPermissionCard = false);
     await _permissionManager.markPermissionShown('owner_dashboard');
@@ -1237,6 +1246,8 @@ Future<void> _loadNotificationCount() async {
 
   // ============================================================
   // ✅ NAVIGATION METHODS
+  // (No permission check here anymore - buttons ALWAYS work,
+  //  whether the notification banner is visible or not.)
   // ============================================================
 
   void _showNoSalonSelectedDialog() {
@@ -1289,11 +1300,7 @@ Future<void> _loadNotificationCount() async {
     );
   }
 
-  Future<void> _viewBookings() async {
-    if (!_hasPermission) {
-      final shouldShow = await _showPermissionCardContext(action: 'booking');
-      if (shouldShow) return;
-    }
+  void _viewBookings() {
     if (!mounted) return;
     if (_selectedSalonId == null || _ownerSalons.isEmpty) {
       _showNoSalonSelectedDialog();
@@ -1302,11 +1309,7 @@ Future<void> _loadNotificationCount() async {
     context.push('/owner/appointments?salonId=$_selectedSalonId');
   }
 
-  Future<void> _navigateToOffers() async {
-    if (!_hasPermission) {
-      final shouldShow = await _showPermissionCardContext(action: 'offer');
-      if (shouldShow) return;
-    }
+  void _navigateToOffers() {
     if (!mounted) return;
     if (_ownerSalons.isEmpty) {
       _showCreateSalonFirstDialog();
@@ -1326,11 +1329,7 @@ Future<void> _loadNotificationCount() async {
     context.push('/owner/offers/$_selectedSalonId');
   }
 
-  Future<void> _navigateToAddBarber() async {
-    if (!_hasPermission) {
-      final shouldShow = await _showPermissionCardContext(action: 'barber');
-      if (shouldShow) return;
-    }
+  void _navigateToAddBarber() {
     if (!mounted) return;
     if (_ownerSalons.isEmpty) {
       _showCreateSalonFirstDialog();
@@ -1344,10 +1343,6 @@ Future<void> _loadNotificationCount() async {
   }
 
   Future<void> _navigateToAddService() async {
-    if (!_hasPermission) {
-      final shouldShow = await _showPermissionCardContext(action: 'booking');
-      if (shouldShow) return;
-    }
     if (!mounted) return;
     if (_ownerSalons.isEmpty) {
       _showCreateSalonFirstDialog();
@@ -1363,11 +1358,7 @@ Future<void> _loadNotificationCount() async {
     if (result == true && mounted) await _refreshAllData();
   }
 
-  Future<void> _navigateToBarberLeaves() async {
-    if (!_hasPermission) {
-      final shouldShow = await _showPermissionCardContext(action: 'barber');
-      if (shouldShow) return;
-    }
+  void _navigateToBarberLeaves() {
     if (!mounted) return;
     if (_ownerSalons.isEmpty) {
       _showCreateSalonFirstDialog();
@@ -1380,11 +1371,7 @@ Future<void> _loadNotificationCount() async {
     context.push('/owner/barber-leaves?salonId=$_selectedSalonId');
   }
 
-  Future<void> _navigateToBarberSchedule() async {
-    if (!_hasPermission) {
-      final shouldShow = await _showPermissionCardContext(action: 'barber');
-      if (shouldShow) return;
-    }
+  void _navigateToBarberSchedule() {
     if (!mounted) return;
     if (_ownerSalons.isEmpty) {
       _showCreateSalonFirstDialog();
@@ -1397,11 +1384,7 @@ Future<void> _loadNotificationCount() async {
     context.push('/owner/barber-schedule?salonId=$_selectedSalonId');
   }
 
-  Future<void> _navigateToBarberList() async {
-    if (!_hasPermission) {
-      final shouldShow = await _showPermissionCardContext(action: 'barber');
-      if (shouldShow) return;
-    }
+  void _navigateToBarberList() {
     if (!mounted) return;
     if (_ownerSalons.isEmpty) {
       _showCreateSalonFirstDialog();
@@ -1414,11 +1397,7 @@ Future<void> _loadNotificationCount() async {
     context.push('/owner/barbers?salonId=$_selectedSalonId');
   }
 
-  Future<void> _navigateToServiceList() async {
-    if (!_hasPermission) {
-      final shouldShow = await _showPermissionCardContext(action: 'booking');
-      if (shouldShow) return;
-    }
+  void _navigateToServiceList() {
     if (!mounted) return;
     if (_ownerSalons.isEmpty) {
       _showCreateSalonFirstDialog();
@@ -1437,11 +1416,7 @@ Future<void> _loadNotificationCount() async {
     );
   }
 
-  Future<void> _viewAllCustomers() async {
-    if (!_hasPermission) {
-      final shouldShow = await _showPermissionCardContext(action: 'booking');
-      if (shouldShow) return;
-    }
+  void _viewAllCustomers() {
     if (!mounted) return;
     if (_selectedSalonId == null || _ownerSalons.isEmpty) {
       _showNoSalonSelectedDialog();
@@ -1457,11 +1432,7 @@ Future<void> _loadNotificationCount() async {
     context.push('/owner/customers?salonId=$_selectedSalonId');
   }
 
-  Future<void> _viewRevenue() async {
-    if (!_hasPermission) {
-      final shouldShow = await _showPermissionCardContext(action: 'booking');
-      if (shouldShow) return;
-    }
+  void _viewRevenue() {
     if (!mounted) return;
     if (_selectedSalonId == null || _ownerSalons.isEmpty) {
       _showNoSalonSelectedDialog();
@@ -1477,11 +1448,7 @@ Future<void> _loadNotificationCount() async {
     context.push('/owner/revenue?salonId=$_selectedSalonId');
   }
 
-  Future<void> _viewSalonHolidays() async {
-    if (!_hasPermission) {
-      final shouldShow = await _showPermissionCardContext(action: 'booking');
-      if (shouldShow) return;
-    }
+  void _viewSalonHolidays() {
     if (!mounted) return;
     if (_ownerSalons.isEmpty) {
       _showCreateSalonFirstDialog();
@@ -1494,11 +1461,7 @@ Future<void> _loadNotificationCount() async {
     context.push('/owner/salon/holidays?salonId=$_selectedSalonId');
   }
 
-  Future<void> _viewReports() async {
-    if (!_hasPermission) {
-      final shouldShow = await _showPermissionCardContext(action: 'report');
-      if (shouldShow) return;
-    }
+  void _viewReports() {
     if (!mounted) return;
     if (_selectedSalonId == null || _ownerSalons.isEmpty) {
       _showNoSalonSelectedDialog();
@@ -1514,11 +1477,7 @@ Future<void> _loadNotificationCount() async {
     context.push('/owner/reports?salonId=$_selectedSalonId');
   }
 
-  Future<void> _viewAnalytics() async {
-    if (!_hasPermission) {
-      final shouldShow = await _showPermissionCardContext(action: 'analytics');
-      if (shouldShow) return;
-    }
+  void _viewAnalytics() {
     if (!mounted) return;
     if (_selectedSalonId == null || _ownerSalons.isEmpty) {
       _showNoSalonSelectedDialog();
@@ -1544,11 +1503,6 @@ Future<void> _loadNotificationCount() async {
 
   /// ✅ Refreshes the unread count as soon as we come back
   Future<void> _viewNotifications() async {
-    if (!_hasPermission) {
-      final shouldShow =
-          await _showPermissionCardContext(action: 'notification');
-      if (shouldShow) return;
-    }
     if (!mounted) return;
     await context.push('/notifications?role=owner');
     if (mounted) await _loadNotificationCount();
@@ -1606,20 +1560,11 @@ Future<void> _loadNotificationCount() async {
       debugPrint('✅ Has permission: $_hasPermission');
 
       if (!_hasPermission) {
+        // Card only. No automatic dialogs on load.
         _showPermissionCard = await _permissionManager.shouldShowPermissionCard(
           screen: 'owner_dashboard',
           action: null,
         );
-
-        if (UniversalPlatform.isWeb && _showPermissionCard) {
-          final status = await _notificationService.getWebPermissionStatus();
-          if (status == 'denied') {
-            _showPermissionCard = false;
-            if (mounted) {
-              _showWebPermissionHelp();
-            }
-          }
-        }
       } else {
         _showPermissionCard = false;
       }
@@ -2099,7 +2044,6 @@ Future<void> _loadNotificationCount() async {
       await _loadSubscription();
       if (token != _switchOperationToken) return;
 
-
       debugPrint('✅ Subscription reloaded after salon switch');
     } catch (e) {
       debugPrint('Error switching salon: $e');
@@ -2576,16 +2520,18 @@ Future<void> _loadNotificationCount() async {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (_ownerSalons.isNotEmpty) _buildSalonSelectorChip(),
-
+        // ✅ Compact notification banner (very top of the dashboard)
         if (_showPermissionCard && !_hasPermission)
           PermissionCard(
-            onEnable: () => _enableNotifications(action: null),
+            onEnable: _enableNotifications,
             onNotNow: _handleNotNow,
-            title: _permissionManager.getPermissionCardTitle(),
-            message: _permissionManager.getPermissionCardMessage(),
+            title: 'Turn on notifications',
+            message: 'Get instant alerts for new bookings and updates.',
             compact: true,
+            isLoading: _isRequestingPermission,
           ),
+
+        if (_ownerSalons.isNotEmpty) _buildSalonSelectorChip(),
 
         const SizedBox(height: 8),
 

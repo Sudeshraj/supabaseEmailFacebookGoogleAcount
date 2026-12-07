@@ -71,6 +71,7 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
 
   bool _hasPermission = false;
   bool _showPermissionCard = false;
+  bool _isRequestingPermission = false; // ✅ NEW: browser/system prompt open
   bool _isLoading = true;
 
   // Status check state
@@ -192,6 +193,9 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
     });
   }
 
+  // ✅ UPDATED: also re-checks the real permission state on resume, so if the
+  // user allowed notifications from browser / device settings, the banner
+  // disappears automatically (no page refresh needed).
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
@@ -200,6 +204,7 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
       _loadNotificationCount();
       // owner may have changed the package meanwhile
       _loadStaffAccess();
+      _syncPermissionState();
     }
   }
 
@@ -228,26 +233,26 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
     super.dispose();
   }
 
-@override
-void didPopNext() {
-  debugPrint('🔄 Returning to EmployeeDashboard - Auto refresh');
-  if (!mounted || !_isActive) return;
+  @override
+  void didPopNext() {
+    debugPrint('🔄 Returning to EmployeeDashboard - Auto refresh');
+    if (!mounted || !_isActive) return;
 
-  // Notification count එක side menu එකේ වගේම refresh
-  _loadNotificationCount();
+    // Notification count එක side menu එකේ වගේම refresh
+    _loadNotificationCount();
 
-  if (_isReloading) return;
-  _isReloading = true;
-  () async {
-    try {
-      await _loadAssignedSalons();
-      await _loadStaffAccess();
-      await _loadData(showLoading: false);
-    } finally {
-      _isReloading = false;
-    }
-  }();
-}
+    if (_isReloading) return;
+    _isReloading = true;
+    () async {
+      try {
+        await _loadAssignedSalons();
+        await _loadStaffAccess();
+        await _loadData(showLoading: false);
+      } finally {
+        _isReloading = false;
+      }
+    }();
+  }
 
   // ==================== STAFF ACCESS (cashier / admin) ====================
 
@@ -543,40 +548,171 @@ void didPopNext() {
     return months[_salonToday.month - 1];
   }
 
-  // ==================== CONTEXTUAL PERMISSION METHODS ====================
+  // ============================================================
+  // ✅ PERMISSION METHODS
+  // ============================================================
 
-  Future<bool> _showPermissionCardContext({String? action}) async {
-    final shouldShow = await _permissionManager.shouldShowPermissionCard(
-      screen: 'employee_dashboard',
-      action: action,
-    );
+  /// Re-checks the real permission state (no UI, no reload).
+  /// Hides the card if the user allowed it from browser / device settings.
+  Future<void> _syncPermissionState() async {
+    try {
+      final has = await _notificationService.hasPermission();
+      if (!mounted) return;
 
-    if (mounted) {
-      setState(() {
-        _showPermissionCard = shouldShow;
-      });
+      if (has && (!_hasPermission || _showPermissionCard)) {
+        setState(() {
+          _hasPermission = true;
+          _showPermissionCard = false;
+        });
+        await _permissionManager.markPermissionGranted();
+        try {
+          await _notificationService.saveTokenManually();
+        } catch (e) {
+          debugPrint('⚠️ saveTokenManually failed: $e');
+        }
+      }
+    } catch (e) {
+      debugPrint('⚠️ _syncPermissionState error: $e');
     }
-    return shouldShow;
   }
 
-  // ============================================================
-  // SHOW WEB PERMISSION HELP
-  // ============================================================
+  /// ✅ Enable button -> goes DIRECTLY to the browser / system prompt
+  /// (no extra custom dialog, no page refresh, no data reload).
+  ///  - Allowed  -> card disappears.
+  ///  - Not allowed (blocked / dismissed) -> card stays visible.
+  Future<void> _enableNotifications() async {
+    if (_isRequestingPermission) return;
+    setState(() => _isRequestingPermission = true);
 
+    final bool isWeb = UniversalPlatform.isWeb;
+
+    try {
+      bool granted = false;
+
+      if (isWeb) {
+        granted = await _notificationService.requestWebPermission();
+      } else if (UniversalPlatform.isIOS) {
+        granted = await _notificationService.requestIOSPermission();
+      } else if (UniversalPlatform.isAndroid) {
+        granted = await _notificationService.requestAndroidPermission();
+      }
+
+      // Double-check the real state
+      if (!granted) {
+        granted = await _notificationService.hasPermission();
+      }
+
+      if (!mounted) return;
+
+      if (granted) {
+        await _permissionManager.markPermissionGranted();
+        try {
+          await _notificationService.saveTokenManually();
+        } catch (e) {
+          debugPrint('⚠️ saveTokenManually failed: $e');
+        }
+        if (!mounted) return;
+
+        setState(() {
+          _hasPermission = true;
+          _showPermissionCard = false;
+        });
+
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              isWeb
+                  ? '✅ Notifications enabled in browser!'
+                  : '✅ Notifications enabled!',
+            ),
+            backgroundColor: Colors.green,
+            duration: const Duration(seconds: 3),
+          ),
+        );
+        return;
+      }
+
+      // ❌ Not allowed -> keep the card visible
+      setState(() => _showPermissionCard = true);
+
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+
+      if (isWeb) {
+        final status = await _notificationService.getWebPermissionStatus();
+        if (!mounted) return;
+
+        if (status == 'denied') {
+          // Browser will not show its prompt again -> tell the user how
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text('Notifications are blocked in your browser.'),
+              backgroundColor: Colors.orange,
+              duration: const Duration(seconds: 6),
+              action: SnackBarAction(
+                label: 'How to enable',
+                textColor: Colors.white,
+                onPressed: _showWebPermissionHelp,
+              ),
+            ),
+          );
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Tap Allow to get booking updates instantly.'),
+              backgroundColor: Colors.orange,
+              duration: Duration(seconds: 3),
+            ),
+          );
+        }
+      } else {
+        messenger.showSnackBar(
+          SnackBar(
+            content: const Text('Notifications are turned off for this app.'),
+            backgroundColor: Colors.orange,
+            duration: const Duration(seconds: 6),
+            action: SnackBarAction(
+              label: 'Settings',
+              textColor: Colors.white,
+              onPressed: () => _permissionService.openAppSettings(),
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      debugPrint('❌ Error enabling notifications: $e');
+      if (mounted) {
+        setState(() => _showPermissionCard = true);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not enable notifications. Please try again.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isRequestingPermission = false);
+    }
+  }
+
+  /// Only shown when the browser has BLOCKED notifications (it cannot
+  /// show its own prompt again). No page reload button anymore.
   void _showWebPermissionHelp() {
     if (!mounted) return;
     final isDark = context.isDarkMode;
 
     showDialog(
       context: context,
-      barrierDismissible: false,
       builder: (dialogContext) => AlertDialog(
         backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
         title: const Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
             Text('🌐'),
             SizedBox(width: 8),
-            Expanded(
+            Flexible(
               child: Text(
                 'Browser Notification Settings',
                 maxLines: 2,
@@ -600,8 +736,6 @@ void didPopNext() {
               _buildWebStep('2', 'Click "Site settings" or "Permissions"'),
               const SizedBox(height: 8),
               _buildWebStep('3', 'Find "Notifications" and select "Allow"'),
-              const SizedBox(height: 8),
-              _buildWebStep('4', 'Refresh the page'),
               const SizedBox(height: 16),
               Container(
                 padding: const EdgeInsets.all(12),
@@ -611,13 +745,15 @@ void didPopNext() {
                   border: Border.all(color: Colors.amber.shade200),
                 ),
                 child: Row(
+                  mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Icon(Icons.info_outline, color: Colors.amber.shade700),
                     const SizedBox(width: 8),
-                    Expanded(
+                    Flexible(
                       child: Text(
-                        'Once enabled, you\'ll receive notifications even when the tab is not active',
+                        'After you allow it, come back to this tab - '
+                        'the notification banner will disappear automatically.',
                         style: TextStyle(
                           fontSize: 12,
                           color: Colors.amber.shade800,
@@ -631,21 +767,14 @@ void didPopNext() {
           ),
         ),
         actions: [
-          TextButton(
+          ElevatedButton(
             onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Later'),
-          ),
-          ElevatedButton.icon(
-            onPressed: () {
-              Navigator.pop(dialogContext);
-              _permissionService.refreshWebPage();
-            },
             style: ElevatedButton.styleFrom(
               backgroundColor: AppTheme.primary,
               foregroundColor: Colors.white,
+              minimumSize: const Size(0, 36),
             ),
-            icon: const Icon(Icons.refresh),
-            label: const Text('Refresh Page'),
+            child: const Text('Got it'),
           ),
         ],
       ),
@@ -656,6 +785,7 @@ void didPopNext() {
     final isDark = context.isDarkMode;
 
     return Row(
+      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Container(
@@ -677,7 +807,7 @@ void didPopNext() {
           ),
         ),
         const SizedBox(width: 12),
-        Expanded(
+        Flexible(
           child: Text(
             text,
             style: TextStyle(
@@ -690,25 +820,31 @@ void didPopNext() {
     );
   }
 
+  /// X button on the card: just hide it. Buttons keep working either way.
+  Future<void> _handleNotNow() async {
+    setState(() => _showPermissionCard = false);
+    await _permissionManager.markPermissionShown('employee_dashboard');
+  }
+
   // ==================== LOAD NOTIFICATION COUNT ====================
 
-Future<void> _loadNotificationCount() async {
-  if (_employeeId.isEmpty) return;
+  Future<void> _loadNotificationCount() async {
+    if (_employeeId.isEmpty) return;
 
-  try {
-    // ✅ Side menu එකේ වගේම — no guard, no cache
-    final count = await _notificationService.getUnreadCountWithRole(
-      userId: _employeeId,
-      role: 'barber',
-    );
+    try {
+      // ✅ Side menu එකේ වගේම — no guard, no cache
+      final count = await _notificationService.getUnreadCountWithRole(
+        userId: _employeeId,
+        role: 'barber',
+      );
 
-    if (!mounted) return;
-    setState(() => _unreadNotificationCount = count);
-    debugPrint('✅ Unread notifications (barber): $count');
-  } catch (e) {
-    debugPrint('❌ Error loading notification count: $e');
+      if (!mounted) return;
+      setState(() => _unreadNotificationCount = count);
+      debugPrint('✅ Unread notifications (barber): $count');
+    } catch (e) {
+      debugPrint('❌ Error loading notification count: $e');
+    }
   }
-}
 
   /// ✅ Same layout as the customer dashboard (48x48 tap target,
   /// badge anchored at right:8 / top:8) so it looks right on mobile AND web.
@@ -1170,24 +1306,13 @@ Future<void> _loadNotificationCount() async {
       });
 
       if (!hasPermission) {
+        // Card only. No automatic dialogs on load.
         final shouldShow = await _permissionManager.shouldShowPermissionCard(
           screen: 'employee_dashboard',
           action: null,
         );
         if (!mounted) return;
-
-        if (UniversalPlatform.isWeb && shouldShow) {
-          final status = await _notificationService.getWebPermissionStatus();
-          if (!mounted) return;
-          if (status == 'denied') {
-            setState(() => _showPermissionCard = false);
-            _showWebPermissionHelp();
-          } else {
-            setState(() => _showPermissionCard = shouldShow);
-          }
-        } else {
-          setState(() => _showPermissionCard = shouldShow);
-        }
+        setState(() => _showPermissionCard = shouldShow);
       } else {
         setState(() => _showPermissionCard = false);
       }
@@ -1654,123 +1779,11 @@ Future<void> _loadNotificationCount() async {
     );
   }
 
-  // ==================== PERMISSIONS ====================
+  // ==================== NAVIGATION ====================
+  // (No permission check here anymore - buttons ALWAYS work,
+  //  whether the notification banner is visible or not.)
 
-  Future<void> _enableNotifications() async {
-    setState(() => _showPermissionCard = false);
-
-    try {
-      final bool isWeb = UniversalPlatform.isWeb;
-
-      if (isWeb) {
-        final status = await _notificationService.getWebPermissionStatus();
-        if (status == 'denied') {
-          if (mounted) {
-            _showWebPermissionHelp();
-          }
-          return;
-        }
-      }
-
-      final canAsk = await _permissionManager.canAskSystemPermission();
-
-      if (!canAsk) {
-        _showSettingsDialog();
-        return;
-      }
-      if (!mounted) return;
-
-      await _permissionService.requestPermissionAtAction(
-        context: context,
-        action: 'employee_dashboard',
-        customTitle: _permissionManager.getPermissionCardTitle(action: null),
-        customMessage: _permissionManager.getPermissionCardMessage(
-          action: null,
-        ),
-        onGranted: () async {
-          await _permissionManager.markPermissionGranted();
-          if (!mounted) return;
-          setState(() {
-            _hasPermission = true;
-            _showPermissionCard = false;
-          });
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                isWeb
-                    ? '✅ Notifications enabled in browser!'
-                    : '✅ Notifications enabled!',
-              ),
-              backgroundColor: Colors.green,
-            ),
-          );
-        },
-        onDenied: () async {
-          await _permissionManager.markPermissionDenied(permanent: false);
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(
-                  isWeb
-                      ? 'You can enable notifications later from browser settings'
-                      : 'You can enable later from settings',
-                ),
-                backgroundColor: Colors.orange,
-              ),
-            );
-          }
-        },
-      );
-    } catch (e) {
-      debugPrint('❌ Error enabling notifications: $e');
-    }
-  }
-
-  void _showSettingsDialog() {
-    if (!mounted) return;
-    final isDark = context.isDarkMode;
-
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-        title: const Text('🔔 Notifications Disabled'),
-        content: const Text(
-          'To enable notifications, please go to your device settings.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              Navigator.pop(context);
-              _permissionService.openAppSettings();
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppTheme.primary,
-              foregroundColor: Colors.white,
-            ),
-            child: const Text('Open Settings'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _handleNotNow() async {
-    setState(() => _showPermissionCard = false);
-    await _permissionManager.markPermissionShown('employee_dashboard');
-  }
-
-  // ==================== CONTEXTUAL NAVIGATION ====================
-
-  Future<void> _viewMySchedule() async {
-    if (!_hasPermission) {
-      final shouldShow = await _showPermissionCardContext(action: 'schedule');
-      if (shouldShow) return;
-    }
+  void _viewMySchedule() {
     if (!mounted) return;
     if (_selectedSalonId != null) {
       context.push('/barber/schedule?salonId=$_selectedSalonId');
@@ -1779,11 +1792,7 @@ Future<void> _loadNotificationCount() async {
     }
   }
 
-  Future<void> _viewMyAppointments() async {
-    if (!_hasPermission) {
-      final shouldShow = await _showPermissionCardContext(action: 'schedule');
-      if (shouldShow) return;
-    }
+  void _viewMyAppointments() {
     if (!mounted) return;
     if (_selectedSalonId != null) {
       context.push('/barber/appointments?salonId=$_selectedSalonId');
@@ -1792,11 +1801,7 @@ Future<void> _loadNotificationCount() async {
     }
   }
 
-  Future<void> _viewMyReviews() async {
-    if (!_hasPermission) {
-      final shouldShow = await _showPermissionCardContext(action: 'review');
-      if (shouldShow) return;
-    }
+  void _viewMyReviews() {
     if (!mounted) return;
     if (_selectedSalonId != null) {
       context.push('/barber/reviews?salonId=$_selectedSalonId');
@@ -1805,11 +1810,7 @@ Future<void> _loadNotificationCount() async {
     }
   }
 
-  Future<void> _viewMyCustomers() async {
-    if (!_hasPermission) {
-      final shouldShow = await _showPermissionCardContext(action: 'customer');
-      if (shouldShow) return;
-    }
+  void _viewMyCustomers() {
     if (!mounted) return;
     if (_selectedSalonId != null) {
       context.push('/barber/customers?salonId=$_selectedSalonId');
@@ -1818,11 +1819,7 @@ Future<void> _loadNotificationCount() async {
     }
   }
 
-  Future<void> _viewTodayEarnings() async {
-    if (!_hasPermission) {
-      final shouldShow = await _showPermissionCardContext(action: 'earnings');
-      if (shouldShow) return;
-    }
+  void _viewTodayEarnings() {
     if (!mounted) return;
     if (_selectedSalonId != null) {
       context.push('/barber/revenue?salonId=$_selectedSalonId');
@@ -1831,13 +1828,7 @@ Future<void> _loadNotificationCount() async {
     }
   }
 
-  Future<void> _viewUpcomingAppointments() async {
-    if (!_hasPermission) {
-      final shouldShow = await _showPermissionCardContext(
-        action: 'appointment',
-      );
-      if (shouldShow) return;
-    }
+  void _viewUpcomingAppointments() {
     if (!mounted) return;
     if (_selectedSalonId != null) {
       context.push('/barber/appointments?salonId=$_selectedSalonId');
@@ -1849,14 +1840,7 @@ Future<void> _loadNotificationCount() async {
   /// ✅ Refreshes the unread count as soon as we come back
   /// (didPopNext also refreshes everything; this is the explicit safety net)
   Future<void> _viewNotifications() async {
-    if (!_hasPermission) {
-      final shouldShow = await _showPermissionCardContext(
-        action: 'notification',
-      );
-      if (shouldShow) return;
-    }
     if (!mounted) return;
-
     await context.push('/notifications?role=barber');
     if (mounted) await _loadNotificationCount();
   }
@@ -2586,6 +2570,18 @@ Future<void> _loadNotificationCount() async {
 
     return Column(
       children: [
+        // ✅ Compact notification banner (very top of the dashboard,
+        //    shown for desk-only staff as well)
+        if (_showPermissionCard && !_hasPermission)
+          PermissionCard(
+            onEnable: _enableNotifications,
+            onNotNow: _handleNotNow,
+            title: 'Turn on notifications',
+            message: 'Get instant alerts for new bookings and reminders.',
+            compact: true,
+            isLoading: _isRequestingPermission,
+          ),
+
         // ✅ Salon selector chip — CENTERED at top of body
         if (_assignedSalons.isNotEmpty)
           _buildSalonSelectorChip(compact: _isDeskOnly),
@@ -2596,211 +2592,203 @@ Future<void> _loadNotificationCount() async {
           _buildStaffTools(topMargin: 0),
           const SizedBox(height: 12),
         ] else ...[
-        if (_showPermissionCard && !_hasPermission)
-          PermissionCard(
-            onEnable: _enableNotifications,
-            onNotNow: _handleNotNow,
-            title: _permissionManager.getPermissionCardTitle(),
-            message: _permissionManager.getPermissionCardMessage(),
-          ),
+          const SizedBox(height: 8),
 
-        const SizedBox(height: 8),
+          _buildRatingCard(),
+          const SizedBox(height: 16),
 
-        _buildRatingCard(),
-        const SizedBox(height: 16),
+          _buildStatsSection(),
+          const SizedBox(height: 16),
 
-        _buildStatsSection(),
-        const SizedBox(height: 16),
-
-        const SectionHeader(title: 'Quick Actions', actionText: ''),
-        const SizedBox(height: 8),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Row(
-            children: [
-              Expanded(
-                child: _buildQuickAction(
-                  icon: Icons.schedule_outlined,
-                  label: 'My Schedule',
-                  color: Colors.blue,
-                  onTap: _viewMySchedule,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _buildQuickAction(
-                  icon: Icons.calendar_month_outlined,
-                  label: 'My Appointments',
-                  color: Colors.purple,
-                  onTap: _viewMyAppointments,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _buildQuickAction(
-                  icon: Icons.star_outline,
-                  label: 'My Reviews',
-                  color: Colors.amber,
-                  onTap: _viewMyReviews,
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Row(
-            children: [
-              const Expanded(
-                child: Text(
-                  "Today's Schedule",
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                ),
-              ),
-              const SizedBox(width: 8),
-              GestureDetector(
-                onTap: _viewUpcomingAppointments,
-                child: Text(
-                  'View All',
-                  maxLines: 1,
-                  style: TextStyle(
-                    color: AppTheme.primary,
-                    fontWeight: FontWeight.w500,
+          const SectionHeader(title: 'Quick Actions', actionText: ''),
+          const SizedBox(height: 8),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                Expanded(
+                  child: _buildQuickAction(
+                    icon: Icons.schedule_outlined,
+                    label: 'My Schedule',
+                    color: Colors.blue,
+                    onTap: _viewMySchedule,
                   ),
                 ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 8),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: todayList.isEmpty
-              ? Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(32),
-                  decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF1E1E1E) : Colors.grey[50],
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: isDark ? Colors.white12 : Colors.grey[200]!,
-                    ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _buildQuickAction(
+                    icon: Icons.calendar_month_outlined,
+                    label: 'My Appointments',
+                    color: Colors.purple,
+                    onTap: _viewMyAppointments,
                   ),
-                  child: Center(
-                    child: Text(
-                      'No appointments today',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: isDark ? Colors.white60 : Colors.grey,
-                      ),
-                    ),
-                  ),
-                )
-              : Column(
-                  children: todayList.map((apt) {
-                    Color statusColor;
-                    switch (apt['status']) {
-                      case 'completed':
-                        statusColor = Colors.green;
-                        break;
-                      case 'confirmed':
-                        statusColor = Colors.blue;
-                        break;
-                      case 'cancelled':
-                        statusColor = Colors.red;
-                        break;
-                      case 'no_show':
-                        statusColor = Colors.red;
-                        break;
-                      default:
-                        statusColor = Colors.orange;
-                    }
-                    return BookingTile(
-                      customerName: apt['customer_name'],
-                      serviceName: apt['service_name'],
-                      time: apt['start_time'],
-                      status: apt['status'],
-                      statusColor: statusColor,
-                      barberName: 'You',
-                      formattedPrice: _formatPrice(apt['price']),
-                      salonName: apt['salon_name'],
-                      isVip: apt['is_vip'] ?? false,
-                      queueNumber: apt['queue_number'],
-                      queueToken: apt['queue_token'],
-                      showActions: apt['status'] != 'completed',
-                      onTap: () => _viewBookingDetails(apt['customer_name']),
-                    );
-                  }).toList(),
                 ),
-        ),
-        const SizedBox(height: 16),
-
-        // ✅ STAFF TOOLS (cashier / admin who ALSO takes appointments):
-        //    placed right after Today's Schedule. Plain barbers see nothing.
-        _buildStaffTools(),
-
-        Container(
-          width: double.infinity,
-          margin: const EdgeInsets.all(16),
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: isDark ? const Color(0xFF1E1E1E) : Colors.grey[50],
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: isDark ? Colors.white12 : Colors.grey[200]!,
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _buildQuickAction(
+                    icon: Icons.star_outline,
+                    label: 'My Reviews',
+                    color: Colors.amber,
+                    onTap: _viewMyReviews,
+                  ),
+                ),
+              ],
             ),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                "Today's Performance",
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: isDark ? Colors.white : Colors.black87,
+          const SizedBox(height: 16),
+
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    "Today's Schedule",
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: _buildPerformanceItem(
-                      label: 'Completed',
-                      value: '$_completedToday',
-                      icon: Icons.check_circle,
-                      color: Colors.green,
+                const SizedBox(width: 8),
+                GestureDetector(
+                  onTap: _viewUpcomingAppointments,
+                  child: Text(
+                    'View All',
+                    maxLines: 1,
+                    style: TextStyle(
+                      color: AppTheme.primary,
+                      fontWeight: FontWeight.w500,
                     ),
                   ),
-                  Expanded(
-                    child: _buildPerformanceItem(
-                      label: 'No-show',
-                      value: '$_noShowToday',
-                      icon: Icons.cancel,
-                      color: Colors.red,
-                    ),
-                  ),
-                  Expanded(
-                    child: _buildPerformanceItem(
-                      label: 'On Time',
-                      value: '$_onTimePercentage%',
-                      icon: Icons.timer,
-                      color: Colors.blue,
-                    ),
-                  ),
-                ],
-              ),
-            ],
+                ),
+              ],
+            ),
           ),
-        ),
-        const SizedBox(height: 20),
+          const SizedBox(height: 8),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: todayList.isEmpty
+                ? Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(32),
+                    decoration: BoxDecoration(
+                      color: isDark ? const Color(0xFF1E1E1E) : Colors.grey[50],
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: isDark ? Colors.white12 : Colors.grey[200]!,
+                      ),
+                    ),
+                    child: Center(
+                      child: Text(
+                        'No appointments today',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: isDark ? Colors.white60 : Colors.grey,
+                        ),
+                      ),
+                    ),
+                  )
+                : Column(
+                    children: todayList.map((apt) {
+                      Color statusColor;
+                      switch (apt['status']) {
+                        case 'completed':
+                          statusColor = Colors.green;
+                          break;
+                        case 'confirmed':
+                          statusColor = Colors.blue;
+                          break;
+                        case 'cancelled':
+                          statusColor = Colors.red;
+                          break;
+                        case 'no_show':
+                          statusColor = Colors.red;
+                          break;
+                        default:
+                          statusColor = Colors.orange;
+                      }
+                      return BookingTile(
+                        customerName: apt['customer_name'],
+                        serviceName: apt['service_name'],
+                        time: apt['start_time'],
+                        status: apt['status'],
+                        statusColor: statusColor,
+                        barberName: 'You',
+                        formattedPrice: _formatPrice(apt['price']),
+                        salonName: apt['salon_name'],
+                        isVip: apt['is_vip'] ?? false,
+                        queueNumber: apt['queue_number'],
+                        queueToken: apt['queue_token'],
+                        showActions: apt['status'] != 'completed',
+                        onTap: () => _viewBookingDetails(apt['customer_name']),
+                      );
+                    }).toList(),
+                  ),
+          ),
+          const SizedBox(height: 16),
+
+          // ✅ STAFF TOOLS (cashier / admin who ALSO takes appointments):
+          //    placed right after Today's Schedule. Plain barbers see nothing.
+          _buildStaffTools(),
+
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: isDark ? const Color(0xFF1E1E1E) : Colors.grey[50],
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: isDark ? Colors.white12 : Colors.grey[200]!,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  "Today's Performance",
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: isDark ? Colors.white : Colors.black87,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: _buildPerformanceItem(
+                        label: 'Completed',
+                        value: '$_completedToday',
+                        icon: Icons.check_circle,
+                        color: Colors.green,
+                      ),
+                    ),
+                    Expanded(
+                      child: _buildPerformanceItem(
+                        label: 'No-show',
+                        value: '$_noShowToday',
+                        icon: Icons.cancel,
+                        color: Colors.red,
+                      ),
+                    ),
+                    Expanded(
+                      child: _buildPerformanceItem(
+                        label: 'On Time',
+                        value: '$_onTimePercentage%',
+                        icon: Icons.timer,
+                        color: Colors.blue,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 20),
         ], // end of barber (takes appointments) content
       ],
     );
