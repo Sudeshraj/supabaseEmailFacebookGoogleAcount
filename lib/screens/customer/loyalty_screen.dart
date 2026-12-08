@@ -429,7 +429,6 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
 
   // ============================================
   // ✅ LOAD DATA (Salon-Specific via RPC)
-  // ✅ FIXED: Refresh user TZ + use _selectedSalonId
   // ============================================
 
   Future<void> _loadLoyaltyData() async {
@@ -512,8 +511,7 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
         salonLoyaltiesResult is List ? salonLoyaltiesResult : [],
       );
 
-      // ✅ FIXED: Load salon TZ/currency for currently selected salon
-      // (or first salon if none selected yet)
+      // ✅ Load salon TZ/currency for currently selected salon
       if (salonLoyalties.isNotEmpty) {
         final salonToLoad = _selectedSalonId ??
             (salonLoyalties.first['salon_id'] as int?);
@@ -555,7 +553,7 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
     }
   }
 
-  /// ✅ FIXED: Load salon timezone + currency (with setState)
+  /// ✅ Load salon timezone + currency (with setState)
   Future<void> _loadSalonInfo(int? salonId) async {
     if (salonId == null) return;
 
@@ -685,6 +683,17 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
   }
 
   // ============================================
+  // TAB DEFINITIONS
+  // ============================================
+
+  static const List<Map<String, dynamic>> _tabs = [
+    {'label': 'Overview', 'icon': Icons.dashboard_outlined},
+    {'label': 'My Tier', 'icon': Icons.workspace_premium_outlined},
+    {'label': 'History', 'icon': Icons.history},
+    {'label': 'Badges', 'icon': Icons.emoji_events_outlined},
+  ];
+
+  // ============================================
   // BUILD
   // ============================================
 
@@ -709,30 +718,6 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
           onPressed: () => Navigator.pop(context),
           tooltip: 'Back',
         ),
-        bottom: _isLoading || _hasError
-            ? null
-            : TabBar(
-                controller: _tabController,
-                isScrollable: true,
-                labelColor: Colors.white,
-                unselectedLabelColor: Colors.white70,
-                indicatorColor: Colors.white,
-                indicatorWeight: 3,
-                labelStyle: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
-                unselectedLabelStyle: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.normal,
-                ),
-                tabs: const [
-                  Tab(text: 'Overview'),
-                  Tab(text: 'My Tier'),
-                  Tab(text: 'History'),
-                  Tab(text: 'Badges'),
-                ],
-              ),
       ),
       body: SafeArea(
         child: Center(
@@ -740,22 +725,135 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
             constraints: BoxConstraints(
               maxWidth: _isWeb ? 1000 : double.infinity,
             ),
-            child: !_isTimezoneLoaded || _isLoading
-                ? _buildLoadingState()
-                : _hasError
-                    ? _buildErrorState()
-                    : _salonLoyalties.isEmpty
-                        ? _buildEmptyState()
-                        : TabBarView(
-                            controller: _tabController,
-                            children: [
-                              _buildOverviewTab(),
-                              _buildTierDetailsTab(),
-                              _buildHistoryTab(),
-                              _buildBadgesTab(),
-                            ],
-                          ),
+            child: Column(
+              children: [
+                // ============================================
+                // ✅ CUSTOM TAB BAR (below AppBar, like My Bookings)
+                // ============================================
+                if (!_isLoading && !_hasError && _salonLoyalties.isNotEmpty)
+                  _buildCustomTabBar(),
+
+                // ============================================
+                // BODY CONTENT
+                // ============================================
+                Expanded(
+                  child: !_isTimezoneLoaded || _isLoading
+                      ? _buildLoadingState()
+                      : _hasError
+                          ? _buildErrorState()
+                          : _salonLoyalties.isEmpty
+                              ? _buildEmptyState()
+                              : TabBarView(
+                                  controller: _tabController,
+                                  children: [
+                                    _buildOverviewTab(),
+                                    _buildTierDetailsTab(),
+                                    _buildHistoryTab(),
+                                    _buildBadgesTab(),
+                                  ],
+                                ),
+                ),
+              ],
+            ),
           ),
+        ),
+      ),
+    );
+  }
+
+  // ============================================
+  // ✅ CUSTOM TAB BAR
+  // ============================================
+
+  Widget _buildCustomTabBar() {
+    final isDark = context.isDarkMode;
+    final primaryColor = context.primaryColor;
+    final cardColor = context.cardColor;
+
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: cardColor,
+        border: Border(
+          bottom: BorderSide(
+            color: isDark ? Colors.grey[800]! : Colors.grey[200]!,
+            width: 1,
+          ),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.2 : 0.04),
+            blurRadius: 4,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+        child: Row(
+          children: List.generate(_tabs.length, (index) {
+            final tab = _tabs[index];
+            final isSelected = _tabController.index == index;
+            return Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: InkWell(
+                onTap: () {
+                  _tabController.animateTo(index);
+                  setState(() {});
+                },
+                borderRadius: BorderRadius.circular(20),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 200),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isSelected
+                        ? primaryColor.withValues(alpha: isDark ? 0.25 : 0.12)
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: isSelected
+                          ? primaryColor.withValues(alpha: 0.5)
+                          : Colors.transparent,
+                      width: 1.5,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        tab['icon'] as IconData,
+                        size: 18,
+                        color: isSelected
+                            ? primaryColor
+                            : (isDark
+                                ? Colors.white60
+                                : Colors.grey[600]),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        tab['label'] as String,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: isSelected
+                              ? FontWeight.bold
+                              : FontWeight.w500,
+                          color: isSelected
+                              ? primaryColor
+                              : (isDark
+                                  ? Colors.white60
+                                  : Colors.grey[600]),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }),
         ),
       ),
     );
@@ -903,7 +1001,6 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
     );
   }
 
-  // ✅ Timezone info card (salon main + user reference)
   Widget _buildTimezoneInfoCard() {
     final isDark = context.isDarkMode;
     final showUserTz = _isDifferentTimezone;
@@ -995,7 +1092,6 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
     );
   }
 
-  // ✅ Global Summary Card
   Widget _buildGlobalSummaryCard() {
     final isDark = context.isDarkMode;
     final textColor = context.textColor;
@@ -1159,7 +1255,6 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
     );
   }
 
-  // ✅ Per-Salon Loyalty Section
   Widget _buildSalonLoyaltySection() {
     final textColor = context.textColor;
     final secondaryTextColor = context.secondaryTextColor;
@@ -1252,7 +1347,6 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
         ),
       ),
       child: InkWell(
-        // ✅ FIXED: Reload salon info on tap
         onTap: () async {
           if (salonId == null) return;
           setState(() => _selectedSalonId = salonId);
@@ -1451,7 +1545,6 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
     );
   }
 
-  // ✅ Earning guide — with salon currency
   Widget _buildEarningGuide() {
     final isDark = context.isDarkMode;
     final cardColor = context.cardColor;
@@ -1667,7 +1760,6 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
                     ),
                   );
                 }).toList(),
-                // ✅ FIXED: Reload salon info on change
                 onChanged: (value) async {
                   if (value == null) return;
                   setState(() => _selectedSalonId = value);
@@ -2314,7 +2406,6 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
                     );
                   }),
                 ],
-                // ✅ FIXED: Reload salon info on filter change
                 onChanged: (value) async {
                   setState(() => _historySalonFilter = value);
                   if (value != null) {

@@ -152,8 +152,9 @@
       background: #ffffff;
     }
 
-    /* Loading cover: logo + small spinner. Removed on Flutter's first frame
-       (the sign-in screen / dashboard), so there is no blank gap. */
+    /* Loading cover: logo with a ring that runs around the logo's outline.
+       Removed on Flutter's first frame (the sign-in screen / dashboard),
+       so there is no blank gap. */
     .loading-indicator {
       position: fixed;
       inset: 0;
@@ -167,21 +168,60 @@
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     }
 
-    .loading-indicator img {
-      width: 88px;
-      height: 88px;
-      border-radius: 50%;
-      object-fit: cover;
-      margin-bottom: 28px;
+    /* ---- Logo + ring ----
+       --logo   : logo size
+       --stroke : ring thickness
+       --gap    : logo edge eka saha ring eka athara gap eka (0 = ekama thiyenawa)
+       Ring size = logo + 2 * (gap + stroke) */
+    .logo-ring {
+      --logo: 88px;
+      --stroke: 3px;
+      --gap: 2px;
+      --ring-color: #FF6B8B;
+      --ring-track: rgba(255, 107, 139, 0.15);
+
+      position: relative;
+      width: calc(var(--logo) + (var(--gap) + var(--stroke)) * 2);
+      height: calc(var(--logo) + (var(--gap) + var(--stroke)) * 2);
+      display: flex;
+      align-items: center;
+      justify-content: center;
     }
 
-    .spinner {
-      width: 32px;
-      height: 32px;
-      border: 3px solid #f3f3f3;
-      border-top: 3px solid #FF6B8B;
+    .logo-ring img {
+      width: var(--logo);
+      height: var(--logo);
       border-radius: 50%;
-      animation: spin 0.9s linear infinite;
+      object-fit: cover;
+      display: block;
+    }
+
+    /* Faint static track (full circle) */
+    .logo-ring::before,
+    /* Rotating comet: tail fades out, head is solid */
+    .logo-ring::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      -webkit-mask: radial-gradient(farthest-side,
+          transparent calc(100% - var(--stroke)),
+          #000 calc(100% - var(--stroke) + 0.5px));
+      mask: radial-gradient(farthest-side,
+          transparent calc(100% - var(--stroke)),
+          #000 calc(100% - var(--stroke) + 0.5px));
+    }
+
+    .logo-ring::before {
+      background: var(--ring-track);
+    }
+
+    .logo-ring::after {
+      background: conic-gradient(from 0deg,
+          rgba(255, 107, 139, 0) 0deg,
+          rgba(255, 107, 139, 0) 140deg,
+          var(--ring-color) 360deg);
+      animation: spin 1s linear infinite;
     }
 
     .cover-links {
@@ -215,9 +255,8 @@
         background: #0F1820;
       }
 
-      .spinner {
-        border-color: rgba(255, 255, 255, 0.15);
-        border-top-color: #FF6B8B;
+      .logo-ring {
+        --ring-track: rgba(255, 255, 255, 0.15);
       }
 
       .cover-links,
@@ -227,7 +266,7 @@
     }
 
     @media (prefers-reduced-motion: reduce) {
-      .spinner {
+      .logo-ring::after {
         animation-duration: 2.5s;
       }
 
@@ -256,8 +295,9 @@
 
   <!-- ==================== LOADING COVER ==================== -->
   <div class="loading-indicator" id="app-loading" role="status" aria-live="polite" aria-label="Loading Beautibooker">
-    <img src="icons/Icon-192.png" alt="Beautibooker logo" width="88" height="88" fetchpriority="high">
-    <div class="spinner" aria-hidden="true"></div>
+    <div class="logo-ring" aria-hidden="true">
+      <img src="icons/Icon-192.png" alt="" width="88" height="88" fetchpriority="high">
+    </div>
     <div class="cover-links">
       <a href="/privacy">Privacy Policy</a> |
       <a href="/terms">Terms of Service</a>

@@ -1134,7 +1134,7 @@ GoRouter _createRouter() {
     routes: [
       // ✅ No SplashScreen. '/' is resolved by the redirect above straight to
       // /login, /continue or the dashboard. If it ever builds for a split
-      // second, it shows the SAME logo + spinner as the index.html cover,
+      // second, it shows the same logo + ring as the index.html cover,
       // so the user never sees a blank gap or a second "splash".
       GoRoute(path: '/', builder: (_, _) => const _StartupLoader()),
       GoRoute(
@@ -1714,42 +1714,153 @@ GoRouter _createRouter() {
 // ====================
 // STARTUP LOADER (replaces the old SplashScreen)
 // ====================
-// Same look as the index.html cover (logo + small spinner). It only shows
-// for the split second before the router redirect resolves '/' to the
-// sign-in screen / dashboard, so there is never a blank frame.
-class _StartupLoader extends StatelessWidget {
+// Logo eka mada thiyala, logo eke outline eka vata karakenawa wage loading
+// ring ekak (comet tail ekak ekka). Web eke index.html cover eke ring ekatama
+// match wenawa (logo 88, gap 2, stroke 3 => 98px), so cover eken Flutter
+// ekata maru wenakota jump ekak penne na.
+// Router redirect eka '/' eka resolve karana thuru podi welawata witharai
+// pennanne, so blank frame ekak hari second splash ekak hari penne na.
+class _StartupLoader extends StatefulWidget {
   const _StartupLoader();
+
+  @override
+  State<_StartupLoader> createState() => _StartupLoaderState();
+}
+
+class _StartupLoaderState extends State<_StartupLoader>
+    with SingleTickerProviderStateMixin {
+  // index.html eke --logo / --gap / --stroke wage same values.
+  static const double _logoSize = 88;
+  static const double _ringGap = 2; // 0 = ring eka logo edge ekatama
+  static const double _ringStroke = 3;
+
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1000),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final primary = Theme.of(context).colorScheme.primary;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    const double canvasSize = _logoSize + (_ringGap + _ringStroke) * 2;
 
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       body: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ClipOval(
-              child: Image.asset(
-                'assets/images/logo.png',
-                width: 88,
-                height: 88,
-                fit: BoxFit.cover,
-                errorBuilder: (_, _, _) => const SizedBox(width: 88, height: 88),
+        child: SizedBox(
+          width: canvasSize,
+          height: canvasSize,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              // Logo in the center
+              ClipOval(
+                child: Image.asset(
+                  'assets/images/logo.png',
+                  width: _logoSize,
+                  height: _logoSize,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) =>
+                      const SizedBox(width: _logoSize, height: _logoSize),
+                ),
               ),
-            ),
-            const SizedBox(height: 28),
-            SizedBox(
-              width: 32,
-              height: 32,
-              child: CircularProgressIndicator(strokeWidth: 3, color: primary),
-            ),
-          ],
+
+              // Ring eka logo eke outline eka vata karakenawa.
+              // RepaintBoundary: ring eka witharai repaint wenne.
+              RepaintBoundary(
+                child: AnimatedBuilder(
+                  animation: _controller,
+                  builder: (context, _) {
+                    return CustomPaint(
+                      size: const Size(canvasSize, canvasSize),
+                      painter: _OutlineRingPainter(
+                        progress: _controller.value,
+                        color: primary,
+                        trackColor: isDark
+                            ? Colors.white.withValues(alpha: 0.15)
+                            : primary.withValues(alpha: 0.15),
+                        strokeWidth: _ringStroke,
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
+}
+
+class _OutlineRingPainter extends CustomPainter {
+  final double progress; // 0.0 -> 1.0 (one full rotation)
+  final Color color;
+  final Color trackColor;
+  final double strokeWidth;
+
+  _OutlineRingPainter({
+    required this.progress,
+    required this.color,
+    required this.trackColor,
+    required this.strokeWidth,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = (size.width - strokeWidth) / 2;
+    final rect = Rect.fromCircle(center: center, radius: radius);
+
+    // 1) Faint static track - full circle
+    final trackPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..color = trackColor;
+    canvas.drawCircle(center, radius, trackPaint);
+
+    // 2) Rotating comet: tail eka fade wela head eka solid
+    const double twoPi = 6.283185307179586;
+    final angle = progress * twoPi - twoPi / 4;
+
+    final arcPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..strokeCap = StrokeCap.round
+      ..shader = SweepGradient(
+        startAngle: 0,
+        endAngle: twoPi,
+        colors: [
+          color.withValues(alpha: 0.0),
+          color.withValues(alpha: 0.0),
+          color,
+        ],
+        stops: const [0.0, 0.39, 1.0],
+        transform: GradientRotation(angle),
+      ).createShader(rect);
+
+    canvas.drawArc(rect, angle, twoPi, false, arcPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _OutlineRingPainter old) =>
+      old.progress != progress ||
+      old.color != color ||
+      old.trackColor != trackColor ||
+      old.strokeWidth != strokeWidth;
 }
 
 // ====================
