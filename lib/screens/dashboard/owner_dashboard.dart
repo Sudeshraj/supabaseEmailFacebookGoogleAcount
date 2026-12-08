@@ -972,24 +972,47 @@ class _OwnerDashboardState extends State<OwnerDashboard>
   // ✅ PERMISSION METHODS
   // ============================================================
 
-  /// Re-checks the real permission state (no UI, no reload).
-  /// Hides the card if the user allowed it from browser / device settings.
+  /// Re-checks the real permission state on resume (no reload).
+  ///  - Allowed (e.g. from browser / device settings) -> hide the banner.
+  ///  - Still not allowed -> coming back to the app shows the banner again,
+  ///    even if the user closed it earlier.
   Future<void> _syncPermissionState() async {
+    // Don't interfere while the browser / system prompt is open
+    if (_isRequestingPermission) return;
+
     try {
       final has = await _notificationService.hasPermission();
       if (!mounted) return;
 
-      if (has && (!_hasPermission || _showPermissionCard)) {
-        setState(() {
-          _hasPermission = true;
-          _showPermissionCard = false;
-        });
-        await _permissionManager.markPermissionGranted();
-        try {
-          await _notificationService.saveTokenManually();
-        } catch (e) {
-          debugPrint('⚠️ saveTokenManually failed: $e');
+      if (has) {
+        if (!_hasPermission || _showPermissionCard) {
+          setState(() {
+            _hasPermission = true;
+            _showPermissionCard = false;
+          });
+          await _permissionManager.markPermissionGranted();
+          try {
+            await _notificationService.saveTokenManually();
+          } catch (e) {
+            debugPrint('⚠️ saveTokenManually failed: $e');
+          }
         }
+        return;
+      }
+
+      // Not allowed: returning to the app -> allow the banner again
+      _permissionManager.onAppResumed();
+      final shouldShow = await _permissionManager.shouldShowPermissionCard(
+        screen: 'owner_dashboard', // <-- change per dashboard
+        action: null,
+      );
+      if (!mounted) return;
+
+      if (_hasPermission || shouldShow != _showPermissionCard) {
+        setState(() {
+          _hasPermission = false;
+          _showPermissionCard = shouldShow;
+        });
       }
     } catch (e) {
       debugPrint('⚠️ _syncPermissionState error: $e');

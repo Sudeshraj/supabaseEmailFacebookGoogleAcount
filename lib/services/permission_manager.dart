@@ -16,6 +16,28 @@ class PermissionManager {
   bool get isIOS => UniversalPlatform.isIOS;
   bool get isMobile => !isWeb;
 
+  // ===============================================================
+  // ✅ SESSION DISMISSAL (in memory only)
+  // ---------------------------------------------------------------
+  // When the user taps the X on the banner we hide it for the REST OF
+  // THIS SESSION only (so it does not flash back while navigating
+  // between screens). It is cleared when:
+  //   - the app / web page is opened again (memory is reset), or
+  //   - the user comes back to the app (onAppResumed()).
+  // ===============================================================
+  bool _dismissedThisSession = false;
+
+  bool get dismissedThisSession => _dismissedThisSession;
+
+  /// Call when the user returns to the app (lifecycle resumed).
+  /// The banner is allowed to show again if permission is still missing.
+  void onAppResumed() {
+    if (_dismissedThisSession) {
+      debugPrint('🔄 App resumed - banner allowed to show again');
+    }
+    _dismissedThisSession = false;
+  }
+
   // Storage keys
   static const String _keyLastDenied = 'permission_last_denied';
   static const String _keyShownCount = 'permission_shown_count';
@@ -28,6 +50,7 @@ class PermissionManager {
 
   // ===============================================================
   // 🔥 IMPORTANT ACTIONS - Contextual permission triggers
+  // (kept for backward compatibility)
   // ===============================================================
   static const List<String> importantActions = [
     'booking',
@@ -40,16 +63,22 @@ class PermissionManager {
   ];
 
   // ===============================================================
-  // 🔥 CHECK IF SHOULD SHOW PERMISSION CARD - WITH CONTEXT
+  // 🔥 CHECK IF SHOULD SHOW PERMISSION CARD
+  // ---------------------------------------------------------------
+  // Shows the banner whenever notifications are NOT allowed, except:
+  //   - the user already allowed it (system or stored),
+  //   - the user permanently denied it,
+  //   - the user closed the banner during THIS session.
+  // No day-based cooldowns / attempt limits anymore.
   // ===============================================================
   Future<bool> shouldShowPermissionCard({
     required String screen,
-    String? action, // 'booking', 'vip', 'offer', 'notification', etc.
+    String? action, // kept for backward compatibility
   }) async {
     // 1. Already has system permission?
     final hasSystemPermission = await _notificationService.hasPermission();
     debugPrint('🔍 hasSystemPermission: $hasSystemPermission');
-    
+
     if (hasSystemPermission) {
       debugPrint('✅ Already has system permission - not showing card');
       return false;
@@ -58,7 +87,7 @@ class PermissionManager {
     // 2. Check stored permission
     final hasStoredPermission = await _hasStoredPermission();
     debugPrint('🔍 hasStoredPermission: $hasStoredPermission');
-    
+
     if (hasStoredPermission) {
       debugPrint('✅ Already has stored permission - not showing card');
       return false;
@@ -68,84 +97,21 @@ class PermissionManager {
 
     // 3. User permanently denied?
     final permanentDeny = prefs.getBool(_keyPermanentDeny) ?? false;
-    debugPrint('🔍 permanentDeny: $permanentDeny');
-    
     if (permanentDeny) {
       debugPrint('🚫 User permanently denied - never showing again');
       return false;
     }
 
-    // 4. Check if user denied recently
-    final lastDenied = prefs.getInt(_keyLastDenied);
-    if (lastDenied != null) {
-      final daysSinceDenied = DateTime.now()
-          .difference(DateTime.fromMillisecondsSinceEpoch(lastDenied))
-          .inDays;
-      
-      debugPrint('🔍 daysSinceDenied: $daysSinceDenied');
-      
-      // ✅ Web: 3 days, Mobile: 7 days
-      final cooldownDays = isWeb ? 3 : 7;
-      if (daysSinceDenied < cooldownDays) {
-        debugPrint('⏳ User denied $daysSinceDenied days ago - waiting ${cooldownDays - daysSinceDenied} more days');
-        return false;
-      }
+    // 4. Closed (X) during this session?
+    if (_dismissedThisSession) {
+      debugPrint('🙈 Banner closed this session - hidden until app is reopened');
+      return false;
     }
 
-    // 5. Check if we asked recently (cooldown between asks)
-    final lastAskTime = prefs.getInt(_keyLastAskTime);
-    if (lastAskTime != null) {
-      final daysSinceAsk = DateTime.now()
-          .difference(DateTime.fromMillisecondsSinceEpoch(lastAskTime))
-          .inDays;
-      
-      // ✅ Web: 2 days, Mobile: 3 days
-      final askCooldown = isWeb ? 2 : 3;
-      if (daysSinceAsk < askCooldown) {
-        debugPrint('⏳ Asked $daysSinceAsk days ago - waiting ${askCooldown - daysSinceAsk} more days');
-        return false;
-      }
-    }
-
-    // 6. Check screen-specific limits
-    final shownCount = prefs.getInt('${_keyShownCount}_$screen') ?? 0;
-    debugPrint('🔍 shownCount for $screen: $shownCount');
-
-    // ✅ Web users get more attempts
-    final maxAttempts = isWeb ? 5 : 3;
-
-    // ✅ If max attempts reached, only show on important actions
-    if (shownCount >= maxAttempts) {
-      if (action == null || !importantActions.contains(action)) {
-        debugPrint('📊 Max attempts reached ($shownCount/$maxAttempts) - not showing');
-        return false;
-      }
-      debugPrint('📊 Max attempts reached but important action: $action - showing');
-    }
-
-    // 7. Check cooldown period for same screen
-    final lastTime = prefs.getInt('${_keyLastTime}_$screen');
-    
-    if (lastTime != null) {
-      final hoursSince = DateTime.now()
-          .difference(DateTime.fromMillisecondsSinceEpoch(lastTime))
-          .inHours;
-      
-      // ✅ Web: 6 hours, Mobile: 12 hours
-      final cooldownHours = isWeb ? 6 : 12;
-      
-      // ✅ If still in cooldown, only show on important actions
-      if (hoursSince < cooldownHours) {
-        if (action == null || !importantActions.contains(action)) {
-          debugPrint('⏳ Cooldown active ($hoursSince/${cooldownHours}h) - not showing');
-          return false;
-        }
-        debugPrint('⏳ Cooldown active but important action: $action - showing');
-      }
-    }
-
-    // 8. All checks passed!
-    debugPrint('✅ Should show permission card on $screen${action != null ? " (action: $action)" : ""}');
+    debugPrint(
+      '✅ Should show permission card on $screen'
+      '${action != null ? " (action: $action)" : ""}',
+    );
     return true;
   }
 
@@ -165,20 +131,29 @@ class PermissionManager {
   }
 
   // ===============================================================
-  // 🔥 MARK PERMISSION AS SHOWN
+  // 🔥 MARK PERMISSION AS SHOWN / CLOSED (called by the X button)
   // ===============================================================
   Future<void> markPermissionShown(String screen) async {
+    // ✅ Hide for the rest of this session
+    _dismissedThisSession = true;
+
     final prefs = await SharedPreferences.getInstance();
-    
+
     final countKey = '${_keyShownCount}_$screen';
     final currentCount = prefs.getInt(countKey) ?? 0;
     await prefs.setInt(countKey, currentCount + 1);
-    
-    await prefs.setInt('${_keyLastTime}_$screen', DateTime.now().millisecondsSinceEpoch);
+
+    await prefs.setInt(
+      '${_keyLastTime}_$screen',
+      DateTime.now().millisecondsSinceEpoch,
+    );
     await prefs.setString(_keyLastScreen, screen);
     await prefs.setInt(_keyLastAskTime, DateTime.now().millisecondsSinceEpoch);
-    
-    debugPrint('📝 Marked permission shown on $screen (total: ${currentCount + 1})');
+
+    debugPrint(
+      '📝 Banner closed on $screen (total: ${currentCount + 1}) - '
+      'hidden for this session',
+    );
   }
 
   // ===============================================================
@@ -186,14 +161,16 @@ class PermissionManager {
   // ===============================================================
   Future<void> markPermissionGranted() async {
     final prefs = await SharedPreferences.getInstance();
-    
+
     await prefs.setString(_keyUserAction, 'granted');
     await prefs.setBool(_keyPermissionGranted, true);
-    
+
     // Clear deny flags
     await prefs.remove(_keyLastDenied);
     await prefs.remove(_keyPermanentDeny);
-    
+
+    _dismissedThisSession = false;
+
     debugPrint('✅ Permission granted by user');
   }
 
@@ -202,10 +179,10 @@ class PermissionManager {
   // ===============================================================
   Future<void> markPermissionDenied({bool permanent = false}) async {
     final prefs = await SharedPreferences.getInstance();
-    
+
     await prefs.setInt(_keyLastDenied, DateTime.now().millisecondsSinceEpoch);
     await prefs.setString(_keyUserAction, 'denied');
-    
+
     if (permanent) {
       await prefs.setBool(_keyPermanentDeny, true);
       debugPrint('🚫 User permanently denied permission');
@@ -216,25 +193,26 @@ class PermissionManager {
 
   // ===============================================================
   // 🔥 CAN ASK SYSTEM PERMISSION?
+  // (used by the older dialog flow; the dashboards no longer need it)
   // ===============================================================
   Future<bool> canAskSystemPermission() async {
     final prefs = await SharedPreferences.getInstance();
-    
+
     if (await _notificationService.hasPermission()) {
       return false;
     }
-    
+
     final lastDenied = prefs.getInt(_keyLastDenied);
     if (lastDenied != null) {
       final daysSince = DateTime.now()
           .difference(DateTime.fromMillisecondsSinceEpoch(lastDenied))
           .inDays;
-      
+
       // ✅ Web: 3 days, Mobile: 7 days
       final cooldownDays = isWeb ? 3 : 7;
       return daysSince >= cooldownDays;
     }
-    
+
     // Never denied - can ask
     return true;
   }
@@ -244,7 +222,7 @@ class PermissionManager {
   // ===============================================================
   Future<Map<String, dynamic>> getPermissionStats() async {
     final prefs = await SharedPreferences.getInstance();
-    
+
     // Get all screen counts
     Map<String, int> screenCounts = {};
     final keys = prefs.getKeys();
@@ -254,10 +232,11 @@ class PermissionManager {
         screenCounts[screen] = prefs.getInt(key) ?? 0;
       }
     }
-    
+
     return {
       'has_system_permission': await _notificationService.hasPermission(),
       'has_stored_permission': await _hasStoredPermission(),
+      'dismissed_this_session': _dismissedThisSession,
       'screen_counts': screenCounts,
       'last_screen': prefs.getString(_keyLastScreen),
       'last_time': prefs.getInt(_keyLastTime) != null
@@ -284,12 +263,12 @@ class PermissionManager {
   // ===============================================================
   Future<void> resetPermissionState() async {
     final prefs = await SharedPreferences.getInstance();
-    
+
     // Remove all permission-related keys
     final keys = prefs.getKeys();
     for (var key in keys) {
-      if (key.startsWith('permission_') || 
-          key.startsWith(_keyShownCount) || 
+      if (key.startsWith('permission_') ||
+          key.startsWith(_keyShownCount) ||
           key.startsWith(_keyLastTime) ||
           key == _keyLastScreen ||
           key == _keyLastDenied ||
@@ -300,7 +279,9 @@ class PermissionManager {
         await prefs.remove(key);
       }
     }
-    
+
+    _dismissedThisSession = false;
+
     debugPrint('🔄 Permission state reset for testing');
   }
 
@@ -310,10 +291,10 @@ class PermissionManager {
   Future<String?> getNextSuggestedScreen() async {
     if (await _notificationService.hasPermission()) return null;
     if (await _hasStoredPermission()) return null;
-    
+
     final prefs = await SharedPreferences.getInstance();
     final lastScreen = prefs.getString(_keyLastScreen);
-    
+
     // Suggest different screen than last shown
     switch (lastScreen) {
       case 'owner_dashboard':
@@ -334,10 +315,10 @@ class PermissionManager {
   // ===============================================================
   Future<void> clearScreenData(String screen) async {
     final prefs = await SharedPreferences.getInstance();
-    
+
     await prefs.remove('${_keyShownCount}_$screen');
     await prefs.remove('${_keyLastTime}_$screen');
-    
+
     debugPrint('🗑️ Cleared permission data for screen: $screen');
   }
 
@@ -346,7 +327,7 @@ class PermissionManager {
   // ===============================================================
   Future<Map<String, dynamic>> getPlatformPermissionStatus() async {
     final hasPermission = await _notificationService.hasPermission();
-    
+
     if (isWeb) {
       final webStatus = await _notificationService.getWebPermissionStatus();
       return {
@@ -381,7 +362,7 @@ class PermissionManager {
   // ===============================================================
   Future<bool> shouldShowWebPermissionHelp() async {
     if (!isWeb) return false;
-    
+
     final status = await _notificationService.getWebPermissionStatus();
     return status == 'denied';
   }
@@ -415,7 +396,7 @@ class PermissionManager {
               : 'Get instant notifications for booking confirmations, VIP approvals, and special offers.';
       }
     }
-    
+
     return isWeb
         ? 'Get instant notifications for booking confirmations, VIP approvals, and special offers.\n\nℹ️ You will be asked to allow notifications in your browser.'
         : 'Get instant notifications for booking confirmations, VIP approvals, and special offers.';
@@ -437,10 +418,12 @@ class PermissionManager {
         case 'notification':
           return isWeb ? '🌐 Real-time Updates' : '🔔 Real-time Updates';
         default:
-          return isWeb ? '🌐 Enable Browser Notifications' : '🔔 Enable Notifications';
+          return isWeb
+              ? '🌐 Enable Browser Notifications'
+              : '🔔 Enable Notifications';
       }
     }
-    
+
     return isWeb ? '🌐 Enable Browser Notifications' : '🔔 Enable Notifications';
   }
 
