@@ -56,18 +56,6 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
   // ✅ Currency symbol (loaded from salon)
   String _salonCurrencySymbol = 'Rs.';
 
-  // Alternating card colors
-  final List<Color> _cardColors = [
-    const Color(0xFFE3F2FD),
-    const Color(0xFFFCE4EC),
-    const Color(0xFFE8F5E9),
-    const Color(0xFFFFF3E0),
-    const Color(0xFFF3E5F5),
-    const Color(0xFFE0F7FA),
-    const Color(0xFFFFEBEE),
-    const Color(0xFFE8EAF6),
-  ];
-
   // ✅ Web Scroll Controller
   final ScrollController _scrollController = ScrollController();
 
@@ -1288,933 +1276,346 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
   }
 
   // ============================================================
-  // ASSIGN NEW SERVICE CARD (WEB)
+  // PRICE-LIST STYLE SERVICE LIST (category -> service -> variant)
   // ============================================================
-  Widget _buildAssignNewServiceCard() {
-    final isDark = context.isDarkMode;
+  static const List<Color> _categoryAccentPalette = [
+    Color(0xFFD81B60),
+    Color(0xFF1E88E5),
+    Color(0xFF43A047),
+    Color(0xFFFB8C00),
+    Color(0xFF8E24AA),
+    Color(0xFF00ACC1),
+    Color(0xFFE53935),
+    Color(0xFF3949AB),
+  ];
 
-    return Card(
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(
-          color: isDark ? Colors.grey[700]! : Colors.grey[200]!,
-          width: 1,
-        ),
-      ),
-      elevation: 2,
-      color: isDark ? const Color(0xFF2A2A2A) : Colors.white,
-      child: InkWell(
-        onTap: _isProcessing ? null : _addService,
-        borderRadius: BorderRadius.circular(16),
-        child: Container(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: isDark
-                  ? [
-                      AppTheme.primary.withValues(alpha: 0.6),
-                      AppTheme.primary.withValues(alpha: 0.3),
-                    ]
-                  : [
-                      const Color(0xFFF8AEBE),
-                      const Color(0xFFF5A4D3),
-                    ],
-            ),
-          ),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.2),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(Icons.add, size: 40, color: Colors.white),
-              ),
-              const SizedBox(height: 12),
-              const Text(
-                'Assign New Service',
-                style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                  color: Colors.white,
-                ),
-              ),
-              const SizedBox(height: 4),
-              const Text(
-                'Add a new service\nfor this barber',
-                style: TextStyle(fontSize: 11, color: Colors.white70),
-                textAlign: TextAlign.center,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
+  List<String> get _serifFallback => const [
+        'Georgia',
+        'Times New Roman',
+        'serif',
+      ];
+
+  Color _categoryAccent(dynamic raw, int fallbackIndex) {
+    try {
+      if (raw is int) return Color(raw);
+      if (raw is String && raw.trim().isNotEmpty) {
+        var hex = raw.trim().replaceAll('#', '').replaceAll('0x', '');
+        if (hex.length == 6) hex = 'FF$hex';
+        if (hex.length == 8) return Color(int.parse(hex, radix: 16));
+      }
+    } catch (_) {}
+    return _categoryAccentPalette[
+        fallbackIndex % _categoryAccentPalette.length];
   }
 
-  // ============================================================
-  // ASSIGN NEW SERVICE CARD (MOBILE)
-  // ============================================================
-  Widget _buildAssignNewServiceCardMobile() {
-    final isDark = context.isDarkMode;
-
-    return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(
-          color: isDark ? Colors.grey[700]! : Colors.grey[200]!,
-          width: 1,
-        ),
-      ),
-      elevation: 2,
-      color: isDark ? const Color(0xFF2A2A2A) : Colors.white,
-      child: InkWell(
-        onTap: _isProcessing ? null : _addService,
-        borderRadius: BorderRadius.circular(16),
-        child: Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: isDark
-                  ? [
-                      AppTheme.primary.withValues(alpha: 0.6),
-                      AppTheme.primary.withValues(alpha: 0.3),
-                    ]
-                  : [
-                      const Color(0xFFF8AEBE),
-                      const Color(0xFFF5A4D3),
-                    ],
-            ),
-          ),
-          child: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.2),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(Icons.add, size: 24, color: Colors.white),
-              ),
-              const SizedBox(width: 10),
-              const Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Assign New Service',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: Colors.white,
-                      ),
-                    ),
-                    SizedBox(height: 2),
-                    Text(
-                      'Add a new service for this barber',
-                      style: TextStyle(fontSize: 10, color: Colors.white70),
-                    ),
-                  ],
-                ),
-              ),
-              const Icon(
-                Icons.arrow_forward_ios,
-                size: 12,
-                color: Colors.white70,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
+  Map<String, List<Map<String, dynamic>>> _groupByCategory(
+    List<Map<String, dynamic>> services,
+  ) {
+    final Map<String, List<Map<String, dynamic>>> grouped = {};
+    for (final s in services) {
+      final name = (s['category_name'] ?? 'Other').toString();
+      grouped.putIfAbsent(name, () => []).add(s);
+    }
+    return grouped;
   }
 
-  // ============================================================
-  // SERVICE CARD (WEB)
-  // ============================================================
-  Widget _buildServiceCardWeb(Map<String, dynamic> service, int index) {
-    final variants = service['variants'] as List;
-    final hasVariants = variants.isNotEmpty;
-    final hasFullService = service['has_full_service'] == true;
-    final isExpanded = _expandedServices.contains(service['id']);
-    final accentColor = AppTheme.primary;
-    final cardColor = _cardColors[index % _cardColors.length];
+  Widget _buildCategorySection(
+    String catName,
+    List<Map<String, dynamic>> services,
+    int catIndex,
+  ) {
     final isDark = context.isDarkMode;
+    final catColor = _categoryAccent(
+      services.first['category_color'],
+      catIndex,
+    );
 
-    return Card(
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(
-          color: isDark ? Colors.grey[700]! : Colors.grey[200]!,
-          width: 1,
-        ),
+    return Container(
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.fromLTRB(16, 18, 16, 16),
+      decoration: BoxDecoration(
+        color: catColor.withValues(alpha: isDark ? 0.10 : 0.08),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: catColor.withValues(alpha: 0.22)),
       ),
-      elevation: 2,
-      color: isDark ? const Color(0xFF2A2A2A) : Colors.white,
-      child: Container(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(16),
-          color: isDark ? const Color(0xFF2A2A2A) : cardColor,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Center(
+            child: Text(
+              catName,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontFamily: 'serif',
+                fontFamilyFallback: _serifFallback,
+                fontStyle: FontStyle.italic,
+                fontSize: 21,
+                fontWeight: FontWeight.w600,
+                color: catColor,
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Center(
+            child: Container(
+              width: 120,
+              height: 2,
               decoration: BoxDecoration(
-                color: isDark
-                    ? const Color(0xFF1E1E1E)
-                    : Colors.white.withValues(alpha: 0.5),
-                borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(16),
-                  topRight: Radius.circular(16),
-                ),
-              ),
-              child: Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: isDark ? const Color(0xFF3A3A3A) : Colors.white,
-                      borderRadius: BorderRadius.circular(12),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.1),
-                          blurRadius: 4,
-                          offset: const Offset(0, 2),
-                        ),
-                      ],
-                    ),
-                    child: Icon(
-                      _getIconForName(service['icon_name']),
-                      color: accentColor,
-                      size: 28,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          service['name'],
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 18,
-                            color: isDark ? Colors.white : Colors.grey[800],
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          service['category_name'],
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: isDark ? Colors.white60 : Colors.grey[600],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Row(
-                    children: [
-                      IconButton(
-                        icon: const Icon(
-                          Icons.delete,
-                          color: Colors.red,
-                          size: 20,
-                        ),
-                        onPressed: _isProcessing
-                            ? null
-                            : () => _removeService(service),
-                        tooltip: 'Remove Service',
-                      ),
-                      if (hasVariants)
-                        IconButton(
-                          icon: AnimatedRotation(
-                            duration: const Duration(milliseconds: 300),
-                            turns: isExpanded ? 0.5 : 0.0,
-                            child: Icon(
-                              Icons.keyboard_arrow_down,
-                              color: isDark ? Colors.white60 : Colors.grey,
-                            ),
-                          ),
-                          onPressed: () => _toggleExpand(service['id']),
-                        ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-
-            if (service['description'] != null &&
-                (service['description'] as String).isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text(
-                  service['description'],
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: isDark ? Colors.white60 : Colors.grey[600],
-                  ),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-
-            if (hasFullService && !hasVariants)
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? Colors.green[800]!.withValues(alpha: 0.1)
-                        : Colors.green[50],
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.check_circle,
-                        size: 16,
-                        color:
-                            isDark ? Colors.green[300] : Colors.green[700],
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        'Full Service Assigned',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color:
-                              isDark ? Colors.green[300] : Colors.green[700],
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Text(
-                        hasVariants ? 'Assigned Options' : 'Service Options',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: isDark ? Colors.white70 : Colors.grey[700],
-                        ),
-                      ),
-                      const Spacer(),
-                      TextButton.icon(
-                        onPressed: _isProcessing
-                            ? null
-                            : () => _showAssignVariantsDialog(service),
-                        icon: const Icon(Icons.playlist_add, size: 16),
-                        label: const Text('Assign Options'),
-                        style: TextButton.styleFrom(
-                          foregroundColor: accentColor,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-
-                  if (hasVariants && isExpanded) ...[
-                    ...variants.map((variant) {
-                      return Container(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: isDark
-                              ? const Color(0xFF1E1E1E)
-                              : Colors.white.withValues(alpha: 0.7),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: isDark
-                                ? Colors.grey[700]!
-                                : Colors.grey[200]!,
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 40,
-                              height: 40,
-                              decoration: BoxDecoration(
-                                color: Colors.orange.withValues(alpha: 0.1),
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: const Icon(
-                                Icons.local_offer,
-                                color: Colors.orange,
-                                size: 20,
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    variant['display_text'],
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w600,
-                                      fontSize: 13,
-                                      color: isDark
-                                          ? Colors.white
-                                          : Colors.black87,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    '$_salonCurrencySymbol ${variant['price']} | ${variant['duration']} mins',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: isDark
-                                          ? Colors.white60
-                                          : Colors.grey[600],
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            IconButton(
-                              icon: const Icon(
-                                Icons.remove_circle_outline,
-                                color: Colors.red,
-                                size: 20,
-                              ),
-                              onPressed: _isProcessing
-                                  ? null
-                                  : () => _removeVariant(service, variant),
-                              tooltip: 'Remove Option',
-                            ),
-                          ],
-                        ),
-                      );
-                    }),
-                  ] else if (!hasVariants) ...[
-                    Container(
-                      padding: const EdgeInsets.all(24),
-                      decoration: BoxDecoration(
-                        color: isDark
-                            ? const Color(0xFF1E1E1E)
-                            : Colors.white.withValues(alpha: 0.7),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: isDark
-                              ? Colors.grey[700]!
-                              : Colors.grey[200]!,
-                        ),
-                      ),
-                      child: Column(
-                        children: [
-                          Icon(
-                            Icons.info_outline,
-                            size: 48,
-                            color:
-                                isDark ? Colors.blue[300] : Colors.blue[300],
-                          ),
-                          const SizedBox(height: 12),
-                          Text(
-                            'This service has no variants',
-                            style: TextStyle(
-                              fontSize: 14,
-                              color: isDark
-                                  ? Colors.white60
-                                  : Colors.grey[600],
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            'Click "Assign Options" to add gender and age-based pricing',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color:
-                                  isDark ? Colors.white70 : Colors.grey[500],
-                            ),
-                            textAlign: TextAlign.center,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ] else if (hasVariants && !isExpanded) ...[
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: isDark
-                            ? const Color(0xFF1E1E1E)
-                            : Colors.white.withValues(alpha: 0.7),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: isDark
-                              ? Colors.grey[700]!
-                              : Colors.grey[200]!,
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.check_circle,
-                            size: 16,
-                            color: isDark
-                                ? Colors.green[300]
-                                : Colors.green[600],
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            '${variants.length} option(s) assigned',
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: isDark
-                                  ? Colors.green[300]
-                                  : Colors.green[700],
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                borderRadius: BorderRadius.circular(2),
+                gradient: LinearGradient(
+                  colors: [
+                    catColor.withValues(alpha: 0.1),
+                    catColor.withValues(alpha: 0.9),
+                    catColor.withValues(alpha: 0.1),
                   ],
-                ],
+                ),
               ),
             ),
-          ],
-        ),
+          ),
+          const SizedBox(height: 14),
+          ...List.generate(services.length, (i) {
+            return _buildServiceBlock(services[i], i, catColor);
+          }),
+        ],
       ),
     );
   }
 
-  // ============================================================
-  // SERVICE CARD (MOBILE)
-  // ============================================================
-  Widget _buildServiceCardMobile(Map<String, dynamic> service, int index) {
+  Widget _buildServiceBlock(
+    Map<String, dynamic> service,
+    int index,
+    Color catColor,
+  ) {
+    final isDark = context.isDarkMode;
     final variants = service['variants'] as List;
     final hasVariants = variants.isNotEmpty;
     final hasFullService = service['has_full_service'] == true;
     final isExpanded = _expandedServices.contains(service['id']);
-    final accentColor = AppTheme.primary;
-    final cardColor = _cardColors[index % _cardColors.length];
-    final isDark = context.isDarkMode;
+    final textColor = isDark ? Colors.white : Colors.black87;
+    final mutedColor = isDark ? Colors.white60 : Colors.grey[600];
+    final description = service['description'];
 
-    return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(
-          color: isDark ? Colors.grey[700]! : Colors.grey[200]!,
-          width: 1,
-        ),
-      ),
-      elevation: 2,
-      color: isDark ? const Color(0xFF2A2A2A) : Colors.white,
-      child: Container(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(16),
-          color: isDark ? const Color(0xFF2A2A2A) : cardColor,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Container(
-                    width: 36,
-                    height: 36,
-                    decoration: BoxDecoration(
-                      color: isDark ? const Color(0xFF3A3A3A) : Colors.white,
-                      borderRadius: BorderRadius.circular(10),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                child: Text(
+                  '${index + 1}. ${(service['name'] ?? '').toString().toUpperCase()}',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 1.3,
+                    color: textColor,
+                  ),
+                ),
+              ),
+              if (hasVariants)
+                SizedBox(
+                  width: 30,
+                  height: 30,
+                  child: IconButton(
+                    icon: Icon(
+                      isExpanded ? Icons.expand_less : Icons.expand_more,
+                      color: mutedColor,
+                      size: 18,
                     ),
-                    child: Center(
-                      child: Icon(
-                        _getIconForName(service['icon_name']),
-                        color: accentColor,
-                        size: 18,
+                    onPressed: () => _toggleExpand(service['id']),
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(),
+                  ),
+                ),
+              SizedBox(
+                width: 30,
+                height: 30,
+                child: IconButton(
+                  icon: const Icon(Icons.delete, color: Colors.red, size: 17),
+                  onPressed:
+                      _isProcessing ? null : () => _removeService(service),
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(),
+                ),
+              ),
+            ],
+          ),
+          if (description is String && description.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                description,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontStyle: FontStyle.italic,
+                  color: mutedColor,
+                ),
+              ),
+            ),
+          if (hasFullService && !hasVariants)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.check_circle,
+                    size: 12,
+                    color: isDark ? Colors.green[300] : Colors.green[700],
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    'Full Service Assigned',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                      color: isDark ? Colors.green[300] : Colors.green[700],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.only(left: 22, top: 2),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (hasVariants && isExpanded)
+                  ...variants.map((variant) => _buildVariantRow(
+                        service,
+                        variant as Map<String, dynamic>,
+                        catColor,
+                      ))
+                else if (hasVariants)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Text(
+                      '${variants.length} option(s) assigned',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontStyle: FontStyle.italic,
+                        color: isDark ? Colors.green[300] : Colors.green[700],
+                      ),
+                    ),
+                  )
+                else if (!hasFullService)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Text(
+                      'No options assigned',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontStyle: FontStyle.italic,
+                        color: mutedColor,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                InkWell(
+                  onTap: _isProcessing
+                      ? null
+                      : () => _showAssignVariantsDialog(service),
+                  borderRadius: BorderRadius.circular(6),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        Icon(Icons.add_circle_outline,
+                            size: 14, color: AppTheme.primary),
+                        const SizedBox(width: 6),
                         Text(
-                          service['name'],
+                          'Assign Options',
                           style: TextStyle(
+                            fontSize: 11.5,
                             fontWeight: FontWeight.w600,
-                            fontSize: 13,
-                            color: isDark ? Colors.white : Colors.black87,
+                            color: AppTheme.primary,
                           ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        const SizedBox(height: 2),
-                        Row(
-                          children: [
-                            Text(
-                              service['category_name'],
-                              style: TextStyle(
-                                fontSize: 9,
-                                color: isDark
-                                    ? Colors.white60
-                                    : Colors.grey[600],
-                              ),
-                            ),
-                            if (hasVariants) ...[
-                              const SizedBox(width: 4),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 4,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: isDark
-                                      ? Colors.grey[700]
-                                      : Colors.grey[200],
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: Text(
-                                  '${variants.length}',
-                                  style: TextStyle(
-                                    fontSize: 8,
-                                    color: isDark
-                                        ? Colors.white60
-                                        : Colors.grey[600],
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ],
                         ),
                       ],
                     ),
                   ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      SizedBox(
-                        width: 30,
-                        height: 30,
-                        child: IconButton(
-                          icon: const Icon(
-                            Icons.delete,
-                            color: Colors.red,
-                            size: 16,
-                          ),
-                          onPressed: _isProcessing
-                              ? null
-                              : () => _removeService(service),
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(),
-                        ),
-                      ),
-                      if (hasVariants)
-                        SizedBox(
-                          width: 30,
-                          height: 30,
-                          child: IconButton(
-                            icon: Icon(
-                              isExpanded
-                                  ? Icons.expand_less
-                                  : Icons.expand_more,
-                              color: isDark
-                                  ? Colors.white60
-                                  : Colors.grey[600],
-                              size: 16,
-                            ),
-                            onPressed: () => _toggleExpand(service['id']),
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(),
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
+          ),
+        ],
+      ),
+    );
+  }
 
-            if (service['description'] != null &&
-                (service['description'] as String).isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-                child: Text(
-                  service['description'],
+  Widget _buildVariantRow(
+    Map<String, dynamic> service,
+    Map<String, dynamic> variant,
+    Color catColor,
+  ) {
+    final isDark = context.isDarkMode;
+    final textColor = isDark ? Colors.white : Colors.black87;
+    final mutedColor = isDark ? Colors.white60 : Colors.grey[600];
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Container(
+            width: 5,
+            height: 5,
+            decoration: BoxDecoration(
+              color: catColor.withValues(alpha: 0.85),
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${variant['display_text']}',
                   style: TextStyle(
-                    fontSize: 10,
-                    color: isDark ? Colors.white60 : Colors.grey[600],
-                  ),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-
-            if (hasFullService && !hasVariants)
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 4,
-                ),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? Colors.green[800]!.withValues(alpha: 0.1)
-                        : Colors.green[50],
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.check_circle,
-                        size: 10,
-                        color:
-                            isDark ? Colors.green[300] : Colors.green[700],
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        'Full Service',
-                        style: TextStyle(
-                          fontSize: 9,
-                          color:
-                              isDark ? Colors.green[300] : Colors.green[700],
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ],
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: textColor,
                   ),
                 ),
-              ),
-
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Divider(
-                    color: isDark ? Colors.grey[700] : Colors.grey[200],
-                    height: 1,
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      Text(
-                        hasVariants ? 'Options' : 'No Variants',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: isDark ? Colors.white60 : Colors.grey[500],
-                        ),
-                      ),
-                      const Spacer(),
-                      SizedBox(
-                        height: 28,
-                        child: TextButton.icon(
-                          onPressed: _isProcessing
-                              ? null
-                              : () => _showAssignVariantsDialog(service),
-                          icon: Icon(
-                            Icons.playlist_add,
-                            size: 12,
-                            color: accentColor,
-                          ),
-                          label: Text(
-                            'Assign',
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: accentColor,
-                            ),
-                          ),
-                          style: TextButton.styleFrom(
-                            foregroundColor: accentColor,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 2,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-
-                  if (hasVariants && isExpanded) ...[
-                    ...variants.map((variant) {
-                      return Container(
-                        margin: const EdgeInsets.only(bottom: 6),
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: isDark
-                              ? const Color(0xFF1E1E1E)
-                              : Colors.white.withValues(alpha: 0.7),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                            color: isDark
-                                ? Colors.grey[700]!
-                                : Colors.grey[200]!,
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 24,
-                              height: 24,
-                              decoration: BoxDecoration(
-                                color: Colors.orange.withValues(alpha: 0.1),
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: const Icon(
-                                Icons.local_offer,
-                                color: Colors.orange,
-                                size: 12,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    variant['display_text'],
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w500,
-                                      fontSize: 10,
-                                      color: isDark
-                                          ? Colors.white
-                                          : Colors.black87,
-                                    ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  Text(
-                                    '$_salonCurrencySymbol ${variant['price']} | ${variant['duration']} min',
-                                    style: TextStyle(
-                                      fontSize: 9,
-                                      color: isDark
-                                          ? Colors.white60
-                                          : Colors.grey[600],
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            IconButton(
-                              icon: const Icon(
-                                Icons.remove_circle_outline,
-                                color: Colors.red,
-                                size: 14,
-                              ),
-                              onPressed: _isProcessing
-                                  ? null
-                                  : () => _removeVariant(service, variant),
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(),
-                              splashRadius: 14,
-                            ),
-                          ],
-                        ),
-                      );
-                    }),
-                  ] else if (hasVariants && !isExpanded) ...[
-                    Container(
-                      padding: const EdgeInsets.all(6),
-                      decoration: BoxDecoration(
-                        color: isDark
-                            ? const Color(0xFF1E1E1E)
-                            : Colors.white.withValues(alpha: 0.7),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: isDark
-                              ? Colors.grey[700]!
-                              : Colors.grey[200]!,
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.check_circle,
-                            size: 12,
-                            color: isDark
-                                ? Colors.green[300]
-                                : Colors.green[600],
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            '${variants.length} option(s) assigned',
-                            style: TextStyle(
-                              fontSize: 10,
-                              color: isDark
-                                  ? Colors.green[300]
-                                  : Colors.green[700],
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ] else if (!hasVariants) ...[
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: isDark
-                            ? const Color(0xFF1E1E1E)
-                            : Colors.white.withValues(alpha: 0.7),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: isDark
-                              ? Colors.grey[700]!
-                              : Colors.grey[200]!,
-                        ),
-                      ),
-                      child: Center(
-                        child: Text(
-                          'No variants available',
-                          style: TextStyle(
-                            fontSize: 10,
-                            color:
-                                isDark ? Colors.white70 : Colors.grey[500],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
+                Text(
+                  '${variant['duration']} mins',
+                  style: TextStyle(fontSize: 11, color: mutedColor),
+                ),
+              ],
             ),
-          ],
-        ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            '$_salonCurrencySymbol ${variant['price'] ?? 0}',
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: textColor,
+            ),
+          ),
+          const SizedBox(width: 4),
+          SizedBox(
+            width: 26,
+            height: 26,
+            child: IconButton(
+              icon: const Icon(
+                Icons.remove_circle_outline,
+                color: Colors.red,
+                size: 16,
+              ),
+              onPressed:
+                  _isProcessing ? null : () => _removeVariant(service, variant),
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(),
+              splashRadius: 14,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -2264,22 +1665,28 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
       );
     }
 
-    return GridView.builder(
+    final grouped = _groupByCategory(filteredServices);
+    final entries = grouped.entries.toList();
+
+    return ListView(
       padding: const EdgeInsets.all(16),
-      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-        maxCrossAxisExtent: 400,
-        crossAxisSpacing: 16,
-        mainAxisSpacing: 16,
-        childAspectRatio: 0.85,
-      ),
-      itemCount: filteredServices.length + 1,
-      itemBuilder: (context, index) {
-        if (index == filteredServices.length) {
-          return _buildAssignNewServiceCard();
-        }
-        final service = filteredServices[index];
-        return _buildServiceCardWeb(service, index);
-      },
+      children: [
+        Wrap(
+          spacing: 16,
+          runSpacing: 0,
+          crossAxisAlignment: WrapCrossAlignment.start,
+          children: List.generate(entries.length, (i) {
+            return SizedBox(
+              width: 380,
+              child: _buildCategorySection(
+                entries[i].key,
+                entries[i].value,
+                i,
+              ),
+            );
+          }),
+        ),
+      ],
     );
   }
 
@@ -2329,19 +1736,23 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
       );
     }
 
-    return ListView.builder(
+    final grouped = _groupByCategory(filteredServices);
+    final entries = grouped.entries.toList();
+
+    return ListView(
       padding: EdgeInsets.symmetric(
         horizontal: screenWidth < 400 ? 8 : 12,
         vertical: 12,
       ),
-      itemCount: filteredServices.length + 1,
-      itemBuilder: (context, index) {
-        if (index == filteredServices.length) {
-          return _buildAssignNewServiceCardMobile();
-        }
-        final service = filteredServices[index];
-        return _buildServiceCardMobile(service, index);
-      },
+      children: [
+        ...List.generate(entries.length, (i) {
+          return _buildCategorySection(
+            entries[i].key,
+            entries[i].value,
+            i,
+          );
+        }),
+      ],
     );
   }
 

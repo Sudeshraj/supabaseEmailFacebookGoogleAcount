@@ -97,6 +97,8 @@ class _AddBarberScreenState extends State<AddBarberScreen>
   Set<String> _knownServiceIds = {};
 
   // ==================== CATEGORY TAB STATE ====================
+  // null / _kAllTab = the "All" chip (default), otherwise a category name.
+  static const String _kAllTab = '__all__';
   String? _selectedCategoryTab;
 
   // ==================== BARBER ASSIGNED SERVICES ====================
@@ -112,22 +114,6 @@ class _AddBarberScreenState extends State<AddBarberScreen>
 
   // ==================== RESPONSIVE HELPERS ====================
   late bool _isWeb;
-
-  // ✅ Alternating card colors
-  final List<Color> _cardColorTints = [
-    const Color(0xFFE3F2FD),
-    const Color(0xFFFCE4EC),
-    const Color(0xFFE8F5E9),
-    const Color(0xFFFFF3E0),
-    const Color(0xFFF3E5F5),
-    const Color(0xFFE0F7FA),
-    const Color(0xFFFFEBEE),
-    const Color(0xFFE8EAF6),
-  ];
-
-  // ==================== ✅ CURRENCY GETTERS ====================
-  String get _salonCurrencySymbol =>
-      _currencyService.getSymbol(_salonCurrencyCode);
 
   // ==================== ✅ CURRENCY HELPERS ====================
   String _formatPrice(dynamic price) {
@@ -721,7 +707,7 @@ class _AddBarberScreenState extends State<AddBarberScreen>
 
       final categoriesResponse = await supabase
           .from('salon_categories')
-          .select('id, display_name, icon_name, color')
+          .select('id, display_name, description, icon_name, color')
           .eq('salon_id', salonIdInt)
           .eq('is_active', true);
 
@@ -739,6 +725,7 @@ class _AddBarberScreenState extends State<AddBarberScreen>
             .select('''
               id,
               service_id,
+              name,
               price,
               duration,
               is_active,
@@ -789,15 +776,27 @@ class _AddBarberScreenState extends State<AddBarberScreen>
             {'display_name': 'Unknown', 'min_age': 0, 'max_age': 0};
         final ageName =
             '${ageData['display_name']} (${ageData['min_age']}-${ageData['max_age']} yrs)';
+        final vName = (variant['name'] ?? '').toString().trim();
+        final genderLabel = genderId != null ? genderName : '';
+        final ageLabel = ageId != null ? ageName : '';
+        final labelParts = <String>[
+          if (vName.isNotEmpty) vName,
+          if (genderLabel.isNotEmpty) genderLabel,
+          if (ageLabel.isNotEmpty) ageLabel,
+        ];
         variantsByService[serviceId]!.add({
           'id': variant['id'],
+          'name': vName,
+          'gender_label': genderLabel,
+          'age_label': ageLabel,
           'price': (variant['price'] as num?)?.toDouble() ?? 0.0,
           'duration': variant['duration'] ?? 0,
           'gender_id': genderId,
           'gender_name': genderName,
           'age_category_id': ageId,
           'age_category_name': ageName,
-          'display_text': '$genderName • $ageName',
+          'display_text':
+              labelParts.isEmpty ? 'Standard' : labelParts.join(' • '),
         });
       }
 
@@ -832,6 +831,8 @@ class _AddBarberScreenState extends State<AddBarberScreen>
           'description': service['description']?.toString() ?? '',
           'category_id': categoryId,
           'category_name': category['display_name'],
+          'category_description': (category['description'] ?? '').toString(),
+          'category_icon_name': (category['icon_name'] ?? 'build').toString(),
           'icon': _getIconFromName(
             service['icon_name']?.toString() ??
                 category['icon_name'] ??
@@ -1351,29 +1352,18 @@ class _AddBarberScreenState extends State<AddBarberScreen>
         return;
       }
 
-      final services = res['services_added'] ?? 0;
-      final variants = res['variants_added'] ?? 0;
+final services = res['services_added'] ?? 0;
+final variants = res['variants_added'] ?? 0;
 
-      final msg = StringBuffer(
-        _isExistingMember
-            ? 'Saved successfully!\n'
-            : (_takesAppointments
-                ? 'Barber added successfully!\n'
-                : 'Staff member added successfully!\n'),
-      );
-      if (_takesAppointments && _createsSchedule) {
-        msg.write(
-          '• ${res['schedules'] ?? 7} schedules configured\n'
-          '• Lunch breaks configured\n'
-          '• $services services, $variants variants added\n',
-        );
-      }
-      if (_canSetStaffRole) msg.write('• Role: $_roleSummary\n');
-      msg.write(
-        '• Salon timezone: ${_salonTimezone.split('/').last}\n'
-        '• Currency: $_salonCurrencyCode ($_salonCurrencySymbol)',
-      );
-      _showSnackBar(msg.toString(), context.successColor);
+final title = _isExistingMember
+    ? 'Saved!'
+    : (_takesAppointments ? 'Barber added!' : 'Staff added!');
+final detail = _takesAppointments && _createsSchedule
+    ? ' • $services services, $variants variants'
+    : '';
+final role = _canSetStaffRole ? ' • $_roleSummary' : '';
+
+_showSnackBar('$title$detail$role', context.successColor);
 
       _resetAfterAdd();
     } on PostgrestException catch (e) {
@@ -1387,225 +1377,248 @@ class _AddBarberScreenState extends State<AddBarberScreen>
     }
   }
 
-  Future<bool> _showConfirmAddBarberDialog() async {
-    final primaryColor = context.primaryColor;
-    final textColor = context.textColor;
-    final secondaryTextColor = context.secondaryTextColor;
+Future<bool> _showConfirmAddBarberDialog() async {
+  final primaryColor = context.primaryColor;
+  final textColor = context.textColor;
+  final secondaryTextColor = context.secondaryTextColor;
 
-    _isDialogShowing = true;
-    bool? confirm;
-    try {
-      confirm = await showDialog<bool>(
-        context: context,
-        barrierDismissible: false,
-        builder: (dialogContext) {
-          final screenHeight = MediaQuery.of(dialogContext).size.height;
-          final maxDialogHeight = screenHeight * 0.85;
+  _isDialogShowing = true;
+  bool? confirm;
+  try {
+    confirm = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) {
+        final screenHeight = MediaQuery.of(dialogContext).size.height;
+        final maxDialogHeight = screenHeight * 0.85;
 
-          return Dialog(
-            backgroundColor: context.backgroundColor,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(20),
+        return Dialog(
+          backgroundColor: context.backgroundColor,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 24,
+            vertical: 24,
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: maxDialogHeight,
+              maxWidth: _isWeb ? 450 : 420,
             ),
-            insetPadding: const EdgeInsets.symmetric(
-              horizontal: 24,
-              vertical: 24,
-            ),
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: maxDialogHeight,
-                maxWidth: _isWeb ? 450 : 420,
-              ),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(24, 24, 24, 0),
-                      child: Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              color: primaryColor,
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Icon(
-                              Icons.person_add,
-                              color: Colors.white,
-                              size: 24,
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Text(
-                              'Confirm Add Barber',
-                              style: TextStyle(
-                                fontSize: 20,
-                                fontWeight: FontWeight.bold,
-                                color: textColor,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: primaryColor.withValues(alpha: 0.05),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Row(
-                              children: [
-                                Icon(
-                                  Icons.person,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // ✅ Scroll වෙන content (header + body)
+                Flexible(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // ===== HEADER =====
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(24, 24, 24, 0),
+                          child: Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
                                   color: primaryColor,
-                                  size: 20,
+                                  shape: BoxShape.circle,
                                 ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Text(
-                                    '${_isExistingMember ? 'Update' : 'Add'} ${_getBarberName()} ${_isExistingMember ? 'in' : 'to'} ${_selectedSalonDetails?['name'] ?? 'salon'}?',
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w500,
-                                      color: textColor,
-                                    ),
+                                child: const Icon(
+                                  Icons.person_add,
+                                  color: Colors.white,
+                                  size: 24,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Text(
+                                  'Confirm Add Barber',
+                                  style: TextStyle(
+                                    fontSize: 20,
+                                    fontWeight: FontWeight.bold,
+                                    color: textColor,
                                   ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        // ===== BODY =====
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: primaryColor.withValues(alpha: 0.05),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      Icons.person,
+                                      color: primaryColor,
+                                      size: 20,
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Text(
+                                        '${_isExistingMember ? 'Update' : 'Add'} ${_getBarberName()} ${_isExistingMember ? 'in' : 'to'} ${_selectedSalonDetails?['name'] ?? 'salon'}?',
+                                        style: TextStyle(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w500,
+                                          color: textColor,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                              if (_createsSchedule) ...[
+                                _buildInfoBox(
+                                  icon: Icons.schedule,
+                                  color: Colors.green,
+                                  title: 'Auto Schedule',
+                                  subtitle:
+                                      'All days (Mon-Sun) will be set as working days with salon hours',
+                                ),
+                                const SizedBox(height: 12),
+                                _buildInfoBox(
+                                  icon: Icons.restaurant,
+                                  color: Colors.orange,
+                                  title: 'Lunch Break',
+                                  subtitle:
+                                      'Loaded from: Special → Regular → Default (12-1 PM)',
+                                ),
+                                const SizedBox(height: 12),
+                                _buildInfoBox(
+                                  icon: Icons.access_time,
+                                  color: Colors.blue,
+                                  title: 'Timezone',
+                                  subtitle:
+                                      'Business hours saved in UTC. Salon: ${_salonTimezone.split('/').last}',
                                 ),
                               ],
-                            ),
+                              if (_canSetStaffRole &&
+                                  (_isCashier || _isAdmin || !_isBarber)) ...[
+                                if (_createsSchedule) const SizedBox(height: 12),
+                                _buildInfoBox(
+                                  icon: Icons.badge_outlined,
+                                  color: Colors.purple,
+                                  title: _roleSummary,
+                                  subtitle: _roleDescription,
+                                ),
+                              ],
+                              if (_takesAppointments && _totalSelectedItems > 0) ...[
+                                const SizedBox(height: 20),
+                                Text(
+                                  'Selected Services:',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 16,
+                                    color: textColor,
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                // ✅ Limit to 10 items + "+N more"
+                                Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    ..._buildSelectedServicesList().take(10),
+                                    if (_buildSelectedServicesList().length > 10)
+                                      Padding(
+                                        padding: const EdgeInsets.only(
+                                          left: 8,
+                                          top: 4,
+                                        ),
+                                        child: Text(
+                                          '+${_buildSelectedServicesList().length - 10} more services',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontStyle: FontStyle.italic,
+                                            color: secondaryTextColor,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ],
+                              const SizedBox(height: 16),
+                            ],
                           ),
-                          const SizedBox(height: 16),
-                          if (_createsSchedule) ...[
-                            _buildInfoBox(
-                              icon: Icons.schedule,
-                              color: Colors.green,
-                              title: 'Auto Schedule',
-                              subtitle:
-                                  'All days (Mon-Sun) will be set as working days with salon hours',
-                            ),
-                            const SizedBox(height: 12),
-                            _buildInfoBox(
-                              icon: Icons.restaurant,
-                              color: Colors.orange,
-                              title: 'Lunch Break',
-                              subtitle:
-                                  'Loaded from: Special → Regular → Default (12-1 PM)',
-                            ),
-                            const SizedBox(height: 12),
-                            _buildInfoBox(
-                              icon: Icons.access_time,
-                              color: Colors.blue,
-                              title: 'Timezone',
-                              subtitle:
-                                  'Business hours saved in UTC. Salon: ${_salonTimezone.split('/').last}',
-                            ),
-                          ],
-                          if (_canSetStaffRole &&
-                              (_isCashier || _isAdmin || !_isBarber)) ...[
-                            if (_createsSchedule) const SizedBox(height: 12),
-                            _buildInfoBox(
-                              icon: Icons.badge_outlined,
-                              color: Colors.purple,
-                              title: _roleSummary,
-                              subtitle: _roleDescription,
-                            ),
-                          ],
-                          if (_takesAppointments && _totalSelectedItems > 0) ...[
-                            const SizedBox(height: 20),
-                            Text(
-                              'Selected Services:',
-                              style: TextStyle(
-                                fontWeight: FontWeight.bold,
-                                fontSize: 16,
-                                color: textColor,
-                              ),
-                            ),
-                            const SizedBox(height: 12),
-                            Column(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: _buildSelectedServicesList(),
-                            ),
-                          ],
-                          const SizedBox(height: 16),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
-                    Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: TextButton(
-                              onPressed: () =>
-                                  Navigator.pop(dialogContext, false),
-                              style: TextButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 12,
-                                ),
-                              ),
-                              child: Text(
-                                'Cancel',
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  color: secondaryTextColor,
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: ElevatedButton(
-                              onPressed: () =>
-                                  Navigator.pop(dialogContext, true),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: primaryColor,
-                                foregroundColor: Colors.white,
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 12,
-                                ),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                              ),
-                              child: const Text(
-                                'Confirm Add',
-                                style: TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
-              ),
+                // ✅ FIXED BUTTONS — scroll එකෙන් එළියේ
+                Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: TextButton(
+                          onPressed: () => Navigator.pop(dialogContext, false),
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                          ),
+                          child: Text(
+                            'Cancel',
+                            style: TextStyle(
+                              fontSize: 14,
+                              color: secondaryTextColor,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: ElevatedButton(
+                          onPressed: () => Navigator.pop(dialogContext, true),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: primaryColor,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          child: const Text(
+                            'Confirm Add',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
-          );
-        },
-      );
-    } finally {
-      _isDialogShowing = false;
-    }
-    return confirm == true;
+          ),
+        );
+      },
+    );
+  } finally {
+    _isDialogShowing = false;
   }
+  return confirm == true;
+}
 
   void _showSnackBar(String message, Color color) {
     if (!mounted) return;
@@ -1703,13 +1716,123 @@ class _AddBarberScreenState extends State<AddBarberScreen>
     );
   }
 
-  Widget _buildServiceCard(Map<String, dynamic> service, int index) {
+  static const List<String> _serifFallback = [
+    'Georgia',
+    'Times New Roman',
+    'serif',
+  ];
+
+  Color _hexToCategoryColor(String? hex) {
+    if (hex != null && hex.startsWith('#') && hex.length >= 7) {
+      try {
+        return Color(int.parse('0xFF${hex.substring(1, 7)}'));
+      } catch (_) {}
+    }
+    return context.primaryColor;
+  }
+
+  /// 45 -> "45 min", 60 -> "1 hr", 90 -> "1 hr 30 min", 120 -> "2 hrs".
+  String _formatDuration(int minutes) {
+    final h = minutes ~/ 60;
+    final m = minutes % 60;
+    if (h == 0) return '$m min';
+    final hText = h == 1 ? '1 hr' : '$h hrs';
+    return m == 0 ? hText : '$hText $m min';
+  }
+
+  // CATEGORY: tinted section, centered serif italic heading, small
+  // description under the name, underline (only categories get a line).
+  Widget _buildCategorySection(
+    String catName,
+    List<Map<String, dynamic>> services,
+  ) {
     final isDark = context.isDarkMode;
+    final secondaryTextColor = context.secondaryTextColor;
+    final first = services.first;
+    final color = _hexToCategoryColor(first['color']?.toString());
+    final icon = _getIconFromName(
+      first['category_icon_name']?.toString() ?? 'build',
+    );
+    final desc = (first['category_description'] ?? '').toString().trim();
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.fromLTRB(12, 14, 12, 8),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: isDark ? 0.10 : 0.08),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: color.withValues(alpha: 0.22)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 19, color: color),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  catName,
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: 'serif',
+                    fontFamilyFallback: _serifFallback,
+                    fontStyle: FontStyle.italic,
+                    fontSize: 21,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.3,
+                    color: color,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (desc.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Center(
+                child: Text(
+                  desc,
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontStyle: FontStyle.italic,
+                    color: secondaryTextColor,
+                  ),
+                ),
+              ),
+            ),
+          Container(
+            margin: const EdgeInsets.only(top: 6, bottom: 12),
+            height: 1.4,
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: [
+                  color.withValues(alpha: 0.1),
+                  color.withValues(alpha: 0.9),
+                  color.withValues(alpha: 0.1),
+                ],
+              ),
+            ),
+          ),
+          for (int i = 0; i < services.length; i++)
+            _buildServiceCard(services[i], i),
+        ],
+      ),
+    );
+  }
+
+  // SERVICE: numbered, UPPERCASE bold, starts at the far left, no line.
+  // Its options (variants) start further to the right.
+  Widget _buildServiceCard(Map<String, dynamic> service, int index) {
     final primaryColor = context.primaryColor;
     final textColor = context.textColor;
     final secondaryTextColor = context.secondaryTextColor;
-    final cardColor = context.cardColor;
-    final borderColor = context.dividerColor;
 
     final serviceId = service['id'] as String;
     final hasVariants = service['hasVariants'] as bool;
@@ -1718,452 +1841,376 @@ class _AddBarberScreenState extends State<AddBarberScreen>
     final isExpanded = _expandedServices.contains(serviceId);
     final isFullyAssigned =
         _selectedBarberId != null && _isServiceFullyAssigned(service);
+    final description = (service['description'] ?? '').toString().trim();
+    final totalSelected =
+        hasVariants ? selectedCount : (_isSelected(serviceId) ? 1 : 0);
 
-    final tintColor = isDark
-        ? cardColor.withValues(alpha: 0.3)
-        : _cardColorTints[index % _cardColorTints.length].withValues(
-            alpha: 0.4,
-          );
-
-    return Card(
-      elevation: 2,
-      color: cardColor,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(
-          color: selectedCount > 0 ? primaryColor : borderColor,
-          width: selectedCount > 0 ? 2 : 1,
-        ),
-      ),
-      child: Container(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(16),
-          color: tintColor,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: isDark
-                    ? Colors.black.withValues(alpha: 0.2)
-                    : Colors.white.withValues(alpha: 0.4),
-                borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(16),
-                  topRight: Radius.circular(16),
-                ),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: cardColor,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Icon(
-                      service['icon'] ?? Icons.build,
-                      color: primaryColor,
-                      size: 28,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          service['name'] ?? 'Service',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 16,
-                            color: textColor,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        const SizedBox(height: 4),
-                        Wrap(
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 8,
-                          runSpacing: 4,
-                          children: [
-                            Text(
-                              service['category_name'],
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: secondaryTextColor,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            if (hasVariants)
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: isDark
-                                      ? Colors.grey[800]
-                                      : Colors.grey[200],
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: Text(
-                                  '${variants.length} options',
-                                  style: TextStyle(
-                                    fontSize: 10,
-                                    color: secondaryTextColor,
-                                  ),
-                                ),
-                              ),
-                            if (isFullyAssigned)
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Colors.blueGrey.withValues(
-                                    alpha: 0.15,
-                                  ),
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: const Text(
-                                  'Already Assigned',
-                                  style: TextStyle(
-                                    fontSize: 10,
-                                    color: Colors.blueGrey,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (selectedCount > 0)
-                    Container(
-                      margin: const EdgeInsets.only(left: 8),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: primaryColor,
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Text(
-                        '$selectedCount',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                  if (hasVariants)
-                    IconButton(
-                      icon: AnimatedRotation(
-                        duration: const Duration(milliseconds: 300),
-                        turns: isExpanded ? 0.5 : 0.0,
-                        child: Icon(
-                          Icons.keyboard_arrow_down,
-                          color: secondaryTextColor,
-                        ),
-                      ),
-                      onPressed: () => _toggleExpand(serviceId),
-                    ),
-                ],
-              ),
-            ),
-            if (service['description'] != null &&
-                service['description'].toString().isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text(
-                  service['description'],
-                  style: TextStyle(fontSize: 13, color: secondaryTextColor),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (hasVariants) ...[
-                    if (isExpanded) ...[
-                      Divider(color: borderColor),
-                      const SizedBox(height: 8),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell(
+            onTap: hasVariants ? () => _toggleExpand(serviceId) : null,
+            borderRadius: BorderRadius.circular(8),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
                       Text(
-                        'Select Options:',
+                        '${index + 1}. ${(service['name'] ?? 'Service').toString().toUpperCase()}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: secondaryTextColor,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 1.3,
+                          color: textColor,
                         ),
                       ),
-                      const SizedBox(height: 12),
-                      ...variants.map(
-                        (variant) => _buildVariantCard(serviceId, variant),
-                      ),
-                    ] else if (selectedCount > 0) ...[
-                      Divider(color: borderColor),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.check_circle,
-                            size: 14,
-                            color: context.successColor,
-                          ),
-                          const SizedBox(width: 8),
-                          Flexible(
-                            child: Text(
-                              '$selectedCount option${selectedCount > 1 ? 's' : ''} selected',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w500,
-                                color: context.successColor,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                      if (description.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            description,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontStyle: FontStyle.italic,
+                              color: secondaryTextColor,
                             ),
                           ),
-                        ],
-                      ),
+                        ),
                     ],
-                  ] else ...[
-                    Divider(color: borderColor),
-                    const SizedBox(height: 12),
-                    if (_selectedBarberId != null &&
-                        _barberAssignedServiceIds.contains(serviceId))
-                      SizedBox(
-                        width: double.infinity,
-                        child: ElevatedButton.icon(
-                          onPressed: null,
-                          icon: const Icon(Icons.lock, size: 18),
-                          label: const Text(
-                            'Already Assigned',
-                            style: TextStyle(fontSize: 13),
-                          ),
-                          style: ElevatedButton.styleFrom(
-                            disabledBackgroundColor: isDark
-                                ? Colors.grey[700]
-                                : Colors.grey[300],
-                            disabledForegroundColor: secondaryTextColor,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            padding: const EdgeInsets.symmetric(vertical: 10),
-                          ),
-                        ),
-                      )
-                    else
-                      SizedBox(
-                        width: double.infinity,
-                        child: ElevatedButton.icon(
-                          onPressed: () => _toggleSelection(serviceId),
-                          icon: Icon(
-                            _isSelected(serviceId)
-                                ? Icons.check_circle
-                                : Icons.add_circle_outline,
-                            size: 18,
-                          ),
-                          label: Text(
-                            _isSelected(serviceId)
-                                ? 'Selected'
-                                : 'Select Service',
-                            style: const TextStyle(fontSize: 13),
-                          ),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: _isSelected(serviceId)
-                                ? context.successColor
-                                : primaryColor,
-                            foregroundColor: Colors.white,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            padding: const EdgeInsets.symmetric(vertical: 10),
-                          ),
-                        ),
+                  ),
+                ),
+                if (isFullyAssigned)
+                  Container(
+                    margin: const EdgeInsets.only(left: 6),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.blueGrey.withValues(alpha: 0.15),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: const Text(
+                      'Already Assigned',
+                      style: TextStyle(
+                        fontSize: 10,
+                        color: Colors.blueGrey,
+                        fontWeight: FontWeight.w600,
                       ),
-                  ],
-                ],
+                    ),
+                  ),
+                if (totalSelected > 0)
+                  Container(
+                    margin: const EdgeInsets.only(left: 6),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: primaryColor,
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      '$totalSelected',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ),
+                if (hasVariants)
+                  AnimatedRotation(
+                    duration: const Duration(milliseconds: 300),
+                    turns: isExpanded ? 0.5 : 0.0,
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(
+                        Icons.keyboard_arrow_down,
+                        color: secondaryTextColor,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(left: 22, top: 2),
+            child: hasVariants
+                ? (isExpanded
+                      ? Column(
+                          children: variants
+                              .map<Widget>(
+                                (variant) => _buildVariantCard(
+                                  serviceId,
+                                  Map<String, dynamic>.from(variant as Map),
+                                ),
+                              )
+                              .toList(),
+                        )
+                      : (selectedCount > 0
+                            ? Padding(
+                                padding: const EdgeInsets.only(top: 6),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      Icons.check_circle,
+                                      size: 14,
+                                      color: context.successColor,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Flexible(
+                                      child: Text(
+                                        '$selectedCount option${selectedCount > 1 ? 's' : ''} selected',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w500,
+                                          color: context.successColor,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              )
+                            : const SizedBox.shrink()))
+                : _buildWholeServiceRow(serviceId),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // Service without options: one selectable row for the whole service.
+  Widget _buildWholeServiceRow(String serviceId) {
+    final isDark = context.isDarkMode;
+    final primaryColor = context.primaryColor;
+    final textColor = context.textColor;
+    final secondaryTextColor = context.secondaryTextColor;
+    final dividerColor = context.dividerColor;
+
+    final isAssigned =
+        _selectedBarberId != null && _barberAssignedServiceIds.contains(serviceId);
+    final isSelected = _isSelected(serviceId);
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Opacity(
+        opacity: isAssigned ? 0.55 : 1.0,
+        child: InkWell(
+          onTap: isAssigned ? null : () => _toggleSelection(serviceId),
+          borderRadius: BorderRadius.circular(10),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+            decoration: BoxDecoration(
+              color: isAssigned
+                  ? (isDark ? Colors.grey[850] : Colors.grey[200])
+                  : (isSelected
+                        ? primaryColor.withValues(alpha: 0.08)
+                        : Colors.transparent),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: (isSelected && !isAssigned)
+                    ? primaryColor.withValues(alpha: 0.5)
+                    : dividerColor.withValues(alpha: 0.7),
               ),
             ),
-          ],
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: isAssigned
+                      ? Icon(Icons.lock, size: 18, color: secondaryTextColor)
+                      : Checkbox(
+                          value: isSelected,
+                          onChanged: (_) => _toggleSelection(serviceId),
+                          activeColor: primaryColor,
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                        ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    isAssigned ? 'Already Assigned' : 'Select this service',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
+                      color: isAssigned ? secondaryTextColor : textColor,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
   }
 
+  // VARIANT: checkbox as the bullet, name/details on the left, price right.
   Widget _buildVariantCard(String serviceId, Map<String, dynamic> variant) {
     final isDark = context.isDarkMode;
     final primaryColor = context.primaryColor;
     final textColor = context.textColor;
     final secondaryTextColor = context.secondaryTextColor;
-    final cardColor = context.cardColor;
     final dividerColor = context.dividerColor;
 
     final isSelected = _isSelected(serviceId, variant['id']);
     final isAssigned = _isVariantAssigned(variant['id'] as int);
 
-    return GestureDetector(
-      onTap: isAssigned
-          ? null
-          : () => _toggleSelection(serviceId, variant['id']),
+    final vName = (variant['name'] ?? '').toString().trim();
+    final gender = (variant['gender_label'] ?? '').toString();
+    final age = (variant['age_label'] ?? '').toString();
+    final detailParts = <String>[
+      if (gender.isNotEmpty) gender,
+      if (age.isNotEmpty) age,
+    ];
+    final title = vName.isNotEmpty
+        ? vName
+        : (detailParts.isEmpty ? 'Standard' : detailParts.join(' • '));
+    final duration = (variant['duration'] as num?)?.toInt() ?? 0;
+    final subtitle = [
+      if (vName.isNotEmpty) ...detailParts,
+      if (duration > 0) _formatDuration(duration),
+    ].join(' • ');
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
       child: Opacity(
         opacity: isAssigned ? 0.55 : 1.0,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          margin: const EdgeInsets.only(bottom: 8),
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: isAssigned
-                ? (isDark ? Colors.grey[850] : Colors.grey[200])
-                : isSelected
-                ? primaryColor.withValues(alpha: 0.1)
-                : cardColor.withValues(alpha: 0.7),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: (isSelected && !isAssigned) ? primaryColor : dividerColor,
-              width: (isSelected && !isAssigned) ? 1.5 : 1,
-            ),
-          ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: (isSelected && !isAssigned)
-                      ? primaryColor.withValues(alpha: 0.2)
-                      : (isDark ? const Color(0xFF2A2A2A) : Colors.white),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(
-                  variant['gender_name'].toLowerCase().contains('male')
-                      ? Icons.male
-                      : variant['gender_name'].toLowerCase().contains('female')
-                      ? Icons.female
-                      : Icons.people,
-                  color: (isSelected && !isAssigned)
-                      ? primaryColor
-                      : secondaryTextColor,
-                  size: 20,
-                ),
+        child: InkWell(
+          onTap: isAssigned
+              ? null
+              : () => _toggleSelection(serviceId, variant['id']),
+          borderRadius: BorderRadius.circular(10),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+            decoration: BoxDecoration(
+              color: isAssigned
+                  ? (isDark ? Colors.grey[850] : Colors.grey[200])
+                  : (isSelected
+                        ? primaryColor.withValues(alpha: 0.08)
+                        : Colors.transparent),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: (isSelected && !isAssigned)
+                    ? primaryColor.withValues(alpha: 0.5)
+                    : dividerColor.withValues(alpha: 0.7),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Wrap(
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 6,
-                      runSpacing: 2,
-                      children: [
-                        Text(
-                          variant['display_text'] ??
-                              '${variant['gender_name']} • ${variant['age_category_name']}',
-                          style: TextStyle(
-                            fontWeight: (isSelected && !isAssigned)
-                                ? FontWeight.w600
-                                : FontWeight.w500,
-                            fontSize: 13,
-                            color: (isSelected && !isAssigned)
-                                ? primaryColor
-                                : textColor,
-                          ),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: isAssigned
+                      ? Icon(Icons.lock, size: 18, color: secondaryTextColor)
+                      : Checkbox(
+                          value: isSelected,
+                          onChanged: (_) =>
+                              _toggleSelection(serviceId, variant['id']),
+                          activeColor: primaryColor,
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
                         ),
-                        if (isAssigned)
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 1,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 6,
+                        runSpacing: 2,
+                        children: [
+                          Text(
+                            title,
+                            style: TextStyle(
+                              fontWeight: FontWeight.w500,
+                              fontSize: 12.5,
+                              color: (isSelected && !isAssigned)
+                                  ? primaryColor
+                                  : textColor,
                             ),
-                            decoration: BoxDecoration(
-                              color: Colors.blueGrey.withValues(alpha: 0.15),
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                            child: const Text(
-                              'Already Assigned',
-                              style: TextStyle(
-                                fontSize: 9,
-                                color: Colors.blueGrey,
-                                fontWeight: FontWeight.w600,
+                          ),
+                          if (isAssigned)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.blueGrey.withValues(alpha: 0.15),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: const Text(
+                                'Already Assigned',
+                                style: TextStyle(
+                                  fontSize: 9,
+                                  color: Colors.blueGrey,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
                             ),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Wrap(
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 8,
-                      runSpacing: 2,
-                      children: [
-                        Text(
-                          _formatPrice(variant['price']),
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: secondaryTextColor,
-                          ),
-                        ),
+                        ],
+                      ),
+                      if (subtitle.isNotEmpty) ...[
+                        const SizedBox(height: 2),
                         Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(
-                              Icons.timer,
-                              size: 12,
-                              color: secondaryTextColor,
-                            ),
-                            const SizedBox(width: 2),
-                            Text(
-                              '${variant['duration']} min',
-                              style: TextStyle(
-                                fontSize: 12,
+                            if (duration > 0) ...[
+                              Icon(
+                                Icons.timer_outlined,
+                                size: 11,
                                 color: secondaryTextColor,
+                              ),
+                              const SizedBox(width: 3),
+                            ],
+                            Flexible(
+                              child: Text(
+                                subtitle,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  color: secondaryTextColor,
+                                ),
                               ),
                             ),
                           ],
                         ),
                       ],
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              if (isAssigned)
-                Icon(Icons.lock, size: 18, color: secondaryTextColor)
-              else
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  width: 24,
-                  height: 24,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: isSelected ? primaryColor : Colors.transparent,
-                    border: Border.all(
-                      color: isSelected ? primaryColor : dividerColor,
-                      width: 1.5,
-                    ),
+                    ],
                   ),
-                  child: isSelected
-                      ? const Icon(Icons.check, size: 14, color: Colors.white)
-                      : null,
                 ),
-            ],
+                const SizedBox(width: 8),
+                // Price on the right, like the price list
+                Text(
+                  _formatPrice(variant['price']),
+                  textAlign: TextAlign.right,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: isAssigned ? secondaryTextColor : primaryColor,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -2239,18 +2286,24 @@ class _AddBarberScreenState extends State<AddBarberScreen>
     }
 
     final List<String> categories = groupedServices.keys.toList();
-    if (_selectedCategoryTab == null && categories.isNotEmpty) {
-      _selectedCategoryTab = categories.first;
-    }
+    // Default (and fallback) is "All": nothing chosen yet, or the chosen
+    // category no longer exists -> show every category.
+    final bool showAll = _selectedCategoryTab == null ||
+        _selectedCategoryTab == _kAllTab ||
+        !groupedServices.containsKey(_selectedCategoryTab);
 
-    List<Map<String, dynamic>> servicesToShow = [];
-    if (_selectedCategoryTab == null) {
-      for (var services in groupedServices.values) {
-        servicesToShow.addAll(services);
-      }
-    } else {
-      servicesToShow = groupedServices[_selectedCategoryTab] ?? [];
-    }
+    // One section per category ("All" = every category)
+    final List<MapEntry<String, List<Map<String, dynamic>>>> sectionsToShow =
+        showAll
+        ? groupedServices.entries.toList()
+        : [
+            if (groupedServices[_selectedCategoryTab] != null &&
+                groupedServices[_selectedCategoryTab]!.isNotEmpty)
+              MapEntry(
+                _selectedCategoryTab!,
+                groupedServices[_selectedCategoryTab]!,
+              ),
+          ];
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2315,8 +2368,8 @@ class _AddBarberScreenState extends State<AddBarberScreen>
           child: ListView(
             scrollDirection: Axis.horizontal,
             children: [
-              _buildCategoryChip('All', _selectedCategoryTab == null, () {
-                setState(() => _selectedCategoryTab = null);
+              _buildCategoryChip('All', showAll, () {
+                setState(() => _selectedCategoryTab = _kAllTab);
               }),
               const SizedBox(width: 8),
               ...categories.map(
@@ -2333,27 +2386,25 @@ class _AddBarberScreenState extends State<AddBarberScreen>
           ),
         ),
         if (_isWeb)
-          // Wrap lets each card size itself naturally (rows just grow to
-          // fit their tallest card), so nothing overflows regardless of
-          // how many variants are shown or expanded.
           Wrap(
             spacing: 16,
-            runSpacing: 16,
+            runSpacing: 0,
+            crossAxisAlignment: WrapCrossAlignment.start,
             children: [
-              for (int index = 0; index < servicesToShow.length; index++)
+              for (final entry in sectionsToShow)
                 SizedBox(
-                  width: 380,
-                  child: _buildServiceCard(servicesToShow[index], index),
+                  width: 420,
+                  child: _buildCategorySection(entry.key, entry.value),
                 ),
             ],
           )
         else
-          ListView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: servicesToShow.length,
-            itemBuilder: (context, index) =>
-                _buildServiceCard(servicesToShow[index], index),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final entry in sectionsToShow)
+                _buildCategorySection(entry.key, entry.value),
+            ],
           ),
       ],
     );

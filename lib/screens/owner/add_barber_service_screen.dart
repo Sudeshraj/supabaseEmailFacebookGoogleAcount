@@ -320,7 +320,7 @@ class _AddBarberServiceScreenState extends State<AddBarberServiceScreen> {
       // ==================== STEP 6: Load categories ====================
       final categoriesResponse = await supabase
           .from('salon_categories')
-          .select('id, display_name, icon_name, color')
+          .select('id, display_name, icon_name, color, description')
           .eq('salon_id', salonIdInt)
           .eq('is_active', true);
 
@@ -330,6 +330,7 @@ class _AddBarberServiceScreenState extends State<AddBarberServiceScreen> {
           'display_name': c['display_name'],
           'icon_name': c['icon_name'] ?? 'build',
           'color': c['color'] ?? '#FF6B8B',
+          'description': c['description'] ?? '',
         };
       }
 
@@ -440,6 +441,7 @@ class _AddBarberServiceScreenState extends State<AddBarberServiceScreen> {
           'category_name': categoryName,
           'category_icon': category['icon_name'],
           'category_color': category['color'],
+          'category_description': category['description'] ?? '',
           'description': service['description'] ?? '',
           'icon_name': service['icon_name'] ?? category['icon_name'],
           'variants': variants,
@@ -897,41 +899,6 @@ class _AddBarberServiceScreenState extends State<AddBarberServiceScreen> {
     }
   }
 
-  IconData _getIconForName(String? iconName) {
-    switch (iconName) {
-      case 'content_cut':
-        return Icons.content_cut;
-      case 'face':
-        return Icons.face;
-      case 'face_retouching_natural':
-        return Icons.face_retouching_natural;
-      case 'spa':
-        return Icons.spa;
-      case 'handshake':
-        return Icons.handshake;
-      case 'build':
-        return Icons.build;
-      case 'brush':
-        return Icons.brush;
-      case 'cut':
-        return Icons.cut;
-      // ✅ Added missing icons
-      case 'water_drop':
-        return Icons.water_drop;
-      case 'masks':
-        return Icons.masks;
-      case 'spa_outlined':
-        return Icons.spa_outlined;
-      case 'palette':
-        return Icons.palette;
-      case 'shower':
-        return Icons.shower;
-      case 'cleaning_services':
-        return Icons.cleaning_services;
-      default:
-        return Icons.category;
-    }
-  }
 
   void _showSnackBar(String message, Color color) {
     if (!mounted) return;
@@ -945,19 +912,6 @@ class _AddBarberServiceScreenState extends State<AddBarberServiceScreen> {
     );
   }
 
-  // ✅ Alternating card color - uses context colors
-  Color _getCardColor(BuildContext context, int index) {
-    final isDark = context.isDarkMode;
-    final primaryColor = context.primaryColor;
-
-    if (isDark) {
-      final opacity = 0.05 + (index % 8) * 0.01;
-      return context.cardColor.withValues(alpha: opacity);
-    } else {
-      final opacity = 0.03 + (index % 8) * 0.008;
-      return primaryColor.withValues(alpha: opacity);
-    }
-  }
 
   // ============================================================
   // ✅ BUILD METHOD
@@ -1064,20 +1018,30 @@ class _AddBarberServiceScreenState extends State<AddBarberServiceScreen> {
                   //    so cards start exactly where the search bar starts
                   //    (same as ServiceManagement)
                   constraints: const BoxConstraints(maxWidth: 1200),
-                  child: Column(
-                    children: [
-                      if (_canSetRole) _buildRoleCard(padding),
-                      if (_showServices) ...[
-                        _buildSearchAndFilterBar(padding),
-                        Expanded(
-                          child: _filteredServices.isEmpty
-                              ? _buildEmptyState()
-                              : _buildServicesList(padding, selectedCount),
+                  child: _showServices
+                      // ✅ whole screen scrolls (role card, search, chips, list)
+                      ? SingleChildScrollView(
+                          padding: EdgeInsets.only(
+                            bottom: _hasChanges && !_isWeb ? 96 : 0,
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (_canSetRole) _buildRoleCard(padding),
+                              _buildSearchAndFilterBar(padding),
+                              if (_filteredServices.isEmpty)
+                                _buildEmptyState()
+                              else
+                                _buildServicesList(padding, selectedCount),
+                            ],
+                          ),
+                        )
+                      : Column(
+                          children: [
+                            if (_canSetRole) _buildRoleCard(padding),
+                            Expanded(child: _buildDeskOnlyInfo(padding)),
+                          ],
                         ),
-                      ] else
-                        Expanded(child: _buildDeskOnlyInfo(padding)),
-                    ],
-                  ),
                 ),
               ),
       ),
@@ -1520,14 +1484,24 @@ class _AddBarberServiceScreenState extends State<AddBarberServiceScreen> {
   }
 
   // ============================================================
-  // ✅ SERVICES LIST — responsive
-  //    Web: 2-3 column grid (Wrap) | Mobile: single column list
+  // ✅ SERVICES LIST — price-list style (category -> service -> variant)
+  //    Web: category sections in a column grid | Mobile: stacked sections
+  //    (no own scrolling: the whole screen scrolls from build())
   // ============================================================
   Widget _buildServicesList(double padding, int selectedCount) {
-    final filtered = _filteredServices;
+    final Map<String, List<Map<String, dynamic>>> grouped = {};
+    for (final s in _filteredServices) {
+      final name = (s['category_name'] ?? 'Other').toString();
+      grouped.putIfAbsent(name, () => []).add(s);
+    }
+    final names = grouped.keys.toList()..sort();
+
+    final List<Widget> sections = List.generate(names.length, (i) {
+      return _buildCategorySection(names[i], grouped[names[i]]!, i);
+    });
 
     if (_isWeb) {
-      return SingleChildScrollView(
+      return Padding(
         padding: EdgeInsets.fromLTRB(padding, 0, padding, padding),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1539,23 +1513,19 @@ class _AddBarberServiceScreenState extends State<AddBarberServiceScreen> {
             LayoutBuilder(
               builder: (context, constraints) {
                 const double spacing = 16;
-                // Same idea as ServiceManagement's maxCrossAxisExtent: 400
                 int cols = (constraints.maxWidth / 400).ceil();
                 if (cols < 1) cols = 1;
 
-                // ✅ Fixed column grid: every row has `cols` slots, cards fill
-                //    slots from the LEFT; empty slots stay blank on the right.
-                //    (1 filtered service = 1st slot, never centered)
                 final List<Widget> rows = [];
-                for (int i = 0; i < filtered.length; i += cols) {
+                for (int i = 0; i < sections.length; i += cols) {
                   final List<Widget> rowChildren = [];
                   for (int j = 0; j < cols; j++) {
                     if (j > 0) rowChildren.add(const SizedBox(width: spacing));
                     final int idx = i + j;
                     rowChildren.add(
                       Expanded(
-                        child: idx < filtered.length
-                            ? _buildServiceCard(filtered[idx], idx)
+                        child: idx < sections.length
+                            ? sections[idx]
                             : const SizedBox.shrink(),
                       ),
                     );
@@ -1586,20 +1556,17 @@ class _AddBarberServiceScreenState extends State<AddBarberServiceScreen> {
     }
 
     // Mobile / tablet-portrait
-    return ListView.builder(
-      padding: EdgeInsets.fromLTRB(
-        padding,
-        0,
-        padding,
-        _hasChanges ? 96 : padding, // space for the FAB
+    return Padding(
+      padding: EdgeInsets.fromLTRB(padding, 0, padding, padding),
+      child: Column(
+        children: [
+          for (final section in sections)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 16),
+              child: section,
+            ),
+        ],
       ),
-      itemCount: filtered.length,
-      itemBuilder: (context, index) {
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: _buildServiceCard(filtered[index], index),
-        );
-      },
     );
   }
 
@@ -1656,18 +1623,113 @@ class _AddBarberServiceScreenState extends State<AddBarberServiceScreen> {
   }
 
   // ============================================================
-  // ✅ SERVICE CARD (same card for web + mobile)
-  //    Header: icon, name, category chip, variants count, price range
-  //    Body  : variants (expanded by default)
+  // ✅ PRICE-LIST STYLE: CATEGORY SECTION -> SERVICE -> VARIANT
   // ============================================================
-  Widget _buildServiceCard(Map<String, dynamic> service, int index) {
+  List<String> get _serifFallback => const [
+        'Georgia',
+        'Times New Roman',
+        'serif',
+      ];
+
+  Color _parseHexColor(dynamic raw, Color fallback) {
+    try {
+      if (raw is int) return Color(raw);
+      if (raw is String && raw.trim().isNotEmpty) {
+        var hex = raw.trim().replaceAll('#', '').replaceAll('0x', '');
+        if (hex.length == 6) hex = 'FF$hex';
+        if (hex.length == 8) return Color(int.parse(hex, radix: 16));
+      }
+    } catch (_) {}
+    return fallback;
+  }
+
+  Widget _buildCategorySection(
+    String catName,
+    List<Map<String, dynamic>> services,
+    int catIndex,
+  ) {
+    final isDark = context.isDarkMode;
+    final catColor = _parseHexColor(
+      services.first['category_color'],
+      _getCategoryColor(context, catName),
+    );
+    final catDescription =
+        (services.first['category_description'] ?? '').toString();
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 18, 16, 8),
+      decoration: BoxDecoration(
+        color: catColor.withValues(alpha: isDark ? 0.10 : 0.08),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: catColor.withValues(alpha: 0.22)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Center(
+            child: Text(
+              catName,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontFamily: 'serif',
+                fontFamilyFallback: _serifFallback,
+                fontStyle: FontStyle.italic,
+                fontSize: 21,
+                fontWeight: FontWeight.w600,
+                color: catColor,
+              ),
+            ),
+          ),
+          if (catDescription.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Center(
+                child: Text(
+                  catDescription,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontStyle: FontStyle.italic,
+                    color: context.secondaryTextColor,
+                  ),
+                ),
+              ),
+            ),
+          const SizedBox(height: 8),
+          Center(
+            child: Container(
+              width: 120,
+              height: 2,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(2),
+                gradient: LinearGradient(
+                  colors: [
+                    catColor.withValues(alpha: 0.1),
+                    catColor.withValues(alpha: 0.9),
+                    catColor.withValues(alpha: 0.1),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          ...List.generate(services.length, (i) {
+            return _buildServiceBlock(services[i], i, catColor);
+          }),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildServiceBlock(
+    Map<String, dynamic> service,
+    int index,
+    Color catColor,
+  ) {
     final primaryColor = context.primaryColor;
     final textColor = context.textColor;
     final secondaryTextColor = context.secondaryTextColor;
-    final cardColor = context.cardColor;
-    final borderColor = context.dividerColor;
     final successColor = context.successColor;
-    final isDark = context.isDarkMode;
 
     final serviceId = service['id_str'] as String;
     final variants = service['variants'] as List;
@@ -1677,8 +1739,6 @@ class _AddBarberServiceScreenState extends State<AddBarberServiceScreen> {
     final isFullServiceSelected = _isFullServiceSelected(serviceId);
     final selectedVariantCount = _selectedVariants[serviceId]?.length ?? 0;
     final isExpanded = _expandedServices.contains(serviceId);
-    final categoryColor = _getCategoryColor(context, service['category_name']);
-    final cardBgColor = _getCardColor(context, index);
     final description = (service['description'] ?? '').toString();
 
     final isCompletelyAssigned =
@@ -1687,342 +1747,236 @@ class _AddBarberServiceScreenState extends State<AddBarberServiceScreen> {
 
     return Opacity(
       opacity: isCompletelyAssigned ? 0.7 : 1.0,
-      child: Card(
-        margin: EdgeInsets.zero,
-        color: cardColor,
-        elevation: isSelected ? 4 : 2,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-          side: BorderSide(
-            color: isSelected ? primaryColor : borderColor,
-            width: isSelected ? 2 : 1,
-          ),
-        ),
-        child: Container(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            color: cardBgColor,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // ==================== HEADER ====================
-              InkWell(
-                borderRadius: BorderRadius.circular(16),
-                onTap: hasVariants
-                    ? () => _toggleExpand(serviceId)
-                    : (isCompletelyAssigned
-                        ? null
-                        : () => _toggleFullService(serviceId)),
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 40,
-                        height: 40,
-                        decoration: BoxDecoration(
-                          color: isDark
-                              ? cardColor
-                              : Colors.white.withValues(alpha: 0.9),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Center(
-                          child: Icon(
-                            _getIconForName(service['icon_name']),
-                            color: primaryColor,
-                            size: 20,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              service['name'],
-                              style: TextStyle(
-                                fontWeight: isSelected
-                                    ? FontWeight.bold
-                                    : FontWeight.w600,
-                                fontSize: 15,
-                                color: isCompletelyAssigned
-                                    ? secondaryTextColor
-                                    : textColor,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            const SizedBox(height: 4),
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 4,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 2,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color:
-                                        categoryColor.withValues(alpha: 0.15),
-                                    borderRadius: BorderRadius.circular(4),
-                                  ),
-                                  child: Text(
-                                    service['category_name'],
-                                    style: TextStyle(
-                                      fontSize: 10,
-                                      color: categoryColor,
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                  ),
-                                ),
-                                if (hasVariants)
-                                  Text(
-                                    '${variants.length} variants',
-                                    style: TextStyle(
-                                      fontSize: 10,
-                                      color: secondaryTextColor,
-                                    ),
-                                  ),
-                                if (hasVariants && !isCompletelyAssigned)
-                                  Text(
-                                    _formatPriceRange(
-                                      service['minPrice'],
-                                      service['maxPrice'],
-                                    ),
-                                    style: TextStyle(
-                                      fontSize: 10,
-                                      color: secondaryTextColor,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (!hasVariants)
-                        Checkbox(
-                          value: _selectedVariants.containsKey(serviceId),
-                          onChanged: isCompletelyAssigned
-                              ? null
-                              : (_) => _toggleFullService(serviceId),
-                          activeColor: primaryColor,
-                          visualDensity: VisualDensity.compact,
-                        ),
-                      if (hasVariants)
-                        Icon(
-                          isExpanded
-                              ? Icons.expand_less
-                              : Icons.expand_more,
-                          size: 22,
-                          color: selectedVariantCount > 0
-                              ? primaryColor
-                              : secondaryTextColor,
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-
-              // ==================== BODY ====================
-              AnimatedSize(
-                duration: const Duration(milliseconds: 200),
-                alignment: Alignment.topCenter,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // ==================== SERVICE TITLE ====================
+            InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: hasVariants
+                  ? () => _toggleExpand(serviceId)
+                  : (isCompletelyAssigned
+                      ? null
+                      : () => _toggleFullService(serviceId)),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(
                   children: [
-                    if (description.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-                        child: Text(
-                          description,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: secondaryTextColor,
-                          ),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
+                    Expanded(
+                      child: Text(
+                        '${index + 1}. ${(service['name'] ?? '').toString().toUpperCase()}',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 1.3,
+                          color: isCompletelyAssigned
+                              ? secondaryTextColor
+                              : (isSelected ? primaryColor : textColor),
                         ),
                       ),
-
-                    if (isCompletelyAssigned)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: successColor.withValues(alpha: 0.15),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.check_circle,
-                                size: 12,
-                                color: successColor,
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                'Already assigned',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  color: successColor,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-
-                    if (!hasVariants && !isCompletelyAssigned)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                        child: Text(
-                          'Full Service',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: secondaryTextColor,
-                          ),
-                        ),
-                      ),
-
-                    // ✅ Variants (shown when expanded)
-                    if (hasVariants && isExpanded)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                        child: Column(
-                          children: variants.map<Widget>((variant) {
-                            return _buildVariantRow(
-                              serviceId: serviceId,
-                              variant: variant as Map<String, dynamic>,
-                              isCompletelyAssigned: isCompletelyAssigned,
-                            );
-                          }).toList(),
-                        ),
-                      ),
-
-                    if (selectedVariantCount > 0)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                        child: Text(
-                          '$selectedVariantCount variant${selectedVariantCount > 1 ? 's' : ''} selected',
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: primaryColor,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
+                    ),
+                    if (hasVariants)
+                      Icon(
+                        isExpanded ? Icons.expand_less : Icons.expand_more,
+                        size: 20,
+                        color: selectedVariantCount > 0
+                            ? primaryColor
+                            : secondaryTextColor,
                       ),
                   ],
                 ),
               ),
-            ],
-          ),
+            ),
+
+            if (description.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(
+                  description,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontStyle: FontStyle.italic,
+                    color: secondaryTextColor,
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+
+            // ==================== VARIANTS (indented) ====================
+            Padding(
+              padding: const EdgeInsets.only(left: 22, top: 2),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (isCompletelyAssigned)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.check_circle,
+                              size: 12, color: successColor),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Already assigned',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: successColor,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                  if (!hasVariants && !isCompletelyAssigned)
+                    InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => _toggleFullService(serviceId),
+                      child: Row(
+                        children: [
+                          Checkbox(
+                            value: _selectedVariants.containsKey(serviceId),
+                            onChanged: (_) => _toggleFullService(serviceId),
+                            activeColor: primaryColor,
+                            visualDensity: VisualDensity.compact,
+                            materialTapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Full Service',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: secondaryTextColor,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                  if (hasVariants && isExpanded)
+                    ...variants.map<Widget>((variant) {
+                      return _buildVariantRow(
+                        serviceId: serviceId,
+                        variant: variant as Map<String, dynamic>,
+                        isCompletelyAssigned: isCompletelyAssigned,
+                        catColor: catColor,
+                      );
+                    })
+                  else if (hasVariants && !isCompletelyAssigned)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Text(
+                        '${variants.length} variants • ${_formatPriceRange(service['minPrice'], service['maxPrice'])}',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontStyle: FontStyle.italic,
+                          color: secondaryTextColor,
+                        ),
+                      ),
+                    ),
+
+                  if (selectedVariantCount > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        '$selectedVariantCount variant${selectedVariantCount > 1 ? 's' : ''} selected',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: primaryColor,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );
   }
 
-  // ✅ One variant row (checkbox + gender/age + price/duration + badge)
+  // ✅ One variant row (checkbox as bullet + name/duration left, price right)
   Widget _buildVariantRow({
     required String serviceId,
     required Map<String, dynamic> variant,
     required bool isCompletelyAssigned,
+    required Color catColor,
   }) {
     final primaryColor = context.primaryColor;
     final textColor = context.textColor;
     final secondaryTextColor = context.secondaryTextColor;
-    final cardColor = context.cardColor;
-    final borderColor = context.dividerColor;
     final successColor = context.successColor;
-    final isDark = context.isDarkMode;
 
     final variantId = variant['id'] as int;
     final isAssigned = variant['isAssigned'] == true;
     final isVarSelected = _isVariantSelected(serviceId, variantId);
     final disabled = isAssigned || isCompletelyAssigned;
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 6),
-      decoration: BoxDecoration(
-        color: isVarSelected
-            ? primaryColor.withValues(alpha: 0.08)
-            : (isDark
-                ? cardColor.withValues(alpha: 0.5)
-                : Colors.white.withValues(alpha: 0.7)),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: isVarSelected ? primaryColor : borderColor,
-        ),
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(10),
-        onTap: disabled ? null : () => _toggleVariant(serviceId, variantId),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-          child: Row(
-            children: [
-              Checkbox(
-                value: isVarSelected,
-                onChanged:
-                    disabled ? null : (_) => _toggleVariant(serviceId, variantId),
-                activeColor: primaryColor,
-                visualDensity: VisualDensity.compact,
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: disabled ? null : () => _toggleVariant(serviceId, variantId),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: Row(
+          children: [
+            Checkbox(
+              value: isVarSelected,
+              onChanged:
+                  disabled ? null : (_) => _toggleVariant(serviceId, variantId),
+              activeColor: primaryColor,
+              visualDensity: VisualDensity.compact,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${variant['display_text']}',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight:
+                          isVarSelected ? FontWeight.w600 : FontWeight.w500,
+                      color: isVarSelected ? primaryColor : textColor,
+                    ),
+                  ),
+                  Text(
+                    '${variant['duration']} min',
+                    style: TextStyle(fontSize: 11, color: secondaryTextColor),
+                  ),
+                ],
               ),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      variant['display_text'],
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: isVarSelected
-                            ? FontWeight.w600
-                            : FontWeight.normal,
-                        color: isVarSelected ? primaryColor : textColor,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '${_formatPrice(variant['price'])} • ${variant['duration']} min',
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: secondaryTextColor,
-                      ),
-                    ),
-                  ],
+            ),
+            if (isAssigned)
+              Container(
+                margin: const EdgeInsets.only(right: 6),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: successColor.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  'Assigned',
+                  style: TextStyle(fontSize: 9, color: successColor),
                 ),
               ),
-              if (isAssigned)
-                Container(
-                  margin: const EdgeInsets.only(right: 4),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: successColor.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Text(
-                    'Assigned',
-                    style: TextStyle(fontSize: 9, color: successColor),
-                  ),
-                ),
-            ],
-          ),
+            Text(
+              _formatPrice(variant['price']),
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: isVarSelected ? primaryColor : textColor,
+              ),
+            ),
+          ],
         ),
       ),
     );

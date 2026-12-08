@@ -217,19 +217,6 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
   // Does the salon's plan include offers? (null = not known yet)
   bool? _offersAllowed;
 
-  final List<Map<String, dynamic>> _menuIconSuggestions = [
-    {'icon': Icons.content_cut, 'name': 'content_cut'},
-    {'icon': Icons.face, 'name': 'face'},
-    {'icon': Icons.face_retouching_natural, 'name': 'face_retouching_natural'},
-    {'icon': Icons.spa, 'name': 'spa'},
-    {'icon': Icons.handshake, 'name': 'handshake'},
-    {'icon': Icons.build, 'name': 'build'},
-    {'icon': Icons.brush, 'name': 'brush'},
-    {'icon': Icons.water_drop, 'name': 'water_drop'},
-    {'icon': Icons.masks, 'name': 'masks'},
-    {'icon': Icons.spa_outlined, 'name': 'spa_outlined'},
-  ];
-
   bool _isSaving = false;
   bool _saved = false;
 
@@ -627,7 +614,7 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
     try {
       final categoriesResponse = await supabase
           .from('salon_categories')
-          .select('id, display_name, icon_name, color, display_order')
+          .select('id, display_name, icon_name, color, display_order, description')
           .eq('salon_id', widget.salonId)
           .eq('is_active', true)
           .order('display_order');
@@ -764,6 +751,7 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
           'display_name': c['display_name'] ?? 'Category',
           'icon_name': c['icon_name'],
           'color': c['color'],
+          'description': c['description'] ?? '',
           'services': services,
         });
       }
@@ -773,6 +761,7 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
           'display_name': 'Other',
           'icon_name': null,
           'color': '#9E9E9E',
+          'description': '',
           'services': uncategorized,
         });
       }
@@ -844,14 +833,6 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
       } catch (_) {}
     }
     return const Color(0xFFFF6B8B);
-  }
-
-  IconData _menuIconFromName(String? name) {
-    final found = _menuIconSuggestions.firstWhere(
-      (i) => i['name'] == name,
-      orElse: () => _menuIconSuggestions.first,
-    );
-    return found['icon'] as IconData;
   }
 
   // ============================================
@@ -2334,42 +2315,92 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
     );
   }
 
+  List<String> get _serifFallback => const [
+        'Georgia',
+        'Times New Roman',
+        'serif',
+      ];
+
   Widget _buildOfferMenuCategoryBlock(Map<String, dynamic> cat) {
     final color = _hexToMenuColor(cat['color']?.toString() ?? '#FF6B8B');
-    final icon = _menuIconFromName(cat['icon_name'] as String?);
     final services = cat['services'] as List;
+    final description = (cat['description'] ?? '').toString();
 
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10, top: 6),
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14, top: 6),
+      padding: const EdgeInsets.fromLTRB(14, 16, 14, 6),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: _isDark ? 0.10 : 0.08),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: color.withValues(alpha: 0.22)),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Icon(icon, size: 15, color: color),
-              const SizedBox(width: 6),
-              Expanded(
+          Center(
+            child: Text(
+              cat['display_name']?.toString() ?? 'Category',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontFamily: 'serif',
+                fontFamilyFallback: _serifFallback,
+                fontStyle: FontStyle.italic,
+                fontSize: 21,
+                fontWeight: FontWeight.w600,
+                color: color,
+              ),
+            ),
+          ),
+          if (description.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Center(
                 child: Text(
-                  cat['display_name']?.toString() ?? 'Category',
+                  description,
+                  textAlign: TextAlign.center,
                   style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.bold,
-                    color: _textColor,
+                    fontSize: 11,
+                    fontStyle: FontStyle.italic,
+                    color: _subTextColor,
                   ),
                 ),
               ),
-            ],
+            ),
+          const SizedBox(height: 8),
+          Center(
+            child: Container(
+              width: 120,
+              height: 2,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(2),
+                gradient: LinearGradient(
+                  colors: [
+                    color.withValues(alpha: 0.1),
+                    color.withValues(alpha: 0.9),
+                    color.withValues(alpha: 0.1),
+                  ],
+                ),
+              ),
+            ),
           ),
-          const SizedBox(height: 4),
-          ...services.map(
-            (s) => _buildOfferServiceBlock(s as Map<String, dynamic>, color),
-          ),
+          const SizedBox(height: 14),
+          ...List.generate(services.length, (i) {
+            return _buildOfferServiceBlock(
+              services[i] as Map<String, dynamic>,
+              color,
+              i,
+            );
+          }),
         ],
       ),
     );
   }
 
-  Widget _buildOfferServiceBlock(Map<String, dynamic> service, Color catColor) {
+  Widget _buildOfferServiceBlock(
+    Map<String, dynamic> service,
+    Color catColor,
+    int index,
+  ) {
     final sid = service['id'] as int;
     final variants = service['variants'] as List;
 
@@ -2385,7 +2416,7 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
     final canSelectService = hasVariants && hasPricedVariants;
 
     return Padding(
-      padding: const EdgeInsets.only(left: 4, bottom: 4),
+      padding: const EdgeInsets.only(bottom: 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -2398,75 +2429,71 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
                   }
                 : null,
             borderRadius: BorderRadius.circular(8),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: 24,
-                    height: 24,
-                    child: Checkbox(
-                      tristate: true,
-                      value: isFull ? true : (isPartial ? null : false),
-                      onChanged: canSelectService
-                          ? (_) {
-                              setState(() {
-                                _selection.toggleServiceAll(
-                                  sid,
-                                  pricedVariantIds,
-                                );
-                              });
-                            }
-                          : null,
-                      activeColor: AppTheme.primary,
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '${index + 1}. ${(service['name']?.toString() ?? 'Service').toUpperCase()}',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1.3,
+                      color: canSelectService ? _textColor : _subTextColor,
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      service['name']?.toString() ?? 'Service',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: canSelectService ? _textColor : _subTextColor,
-                      ),
-                    ),
+                ),
+                if (!hasVariants)
+                  _buildStatusBadge(
+                    'No variants',
+                    Colors.orange,
+                    Icons.warning_amber,
+                  )
+                else if (!hasPricedVariants)
+                  _buildStatusBadge(
+                    'No price set',
+                    Colors.orange,
+                    Icons.warning_amber,
+                  )
+                else
+                  _buildStatusBadge(
+                    '${pricedVariantIds.length} priced',
+                    Colors.green,
+                    Icons.check_circle_outline,
                   ),
-                  if (!hasVariants)
-                    _buildStatusBadge(
-                      'No variants',
-                      Colors.orange,
-                      Icons.warning_amber,
-                    )
-                  else if (!hasPricedVariants)
-                    _buildStatusBadge(
-                      'No price set',
-                      Colors.orange,
-                      Icons.warning_amber,
-                    )
-                  else
-                    _buildStatusBadge(
-                      '${pricedVariantIds.length} priced',
-                      Colors.green,
-                      Icons.check_circle_outline,
-                    ),
-                ],
-              ),
+                const SizedBox(width: 6),
+                SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: Checkbox(
+                    tristate: true,
+                    value: isFull ? true : (isPartial ? null : false),
+                    onChanged: canSelectService
+                        ? (_) {
+                            setState(() {
+                              _selection.toggleServiceAll(
+                                sid,
+                                pricedVariantIds,
+                              );
+                            });
+                          }
+                        : null,
+                    activeColor: AppTheme.primary,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                ),
+              ],
             ),
           ),
           if (hasVariants)
             Padding(
-              padding: const EdgeInsets.only(left: 16),
+              padding: const EdgeInsets.only(left: 22, top: 4),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: variants.asMap().entries.map((e) {
-                  final isLast = e.key == variants.length - 1;
+                children: variants.map((v) {
                   return _buildOfferVariantRow(
                     service,
-                    e.value as Map<String, dynamic>,
+                    v as Map<String, dynamic>,
                     catColor,
-                    isLast,
                   );
                 }).toList(),
               ),
@@ -2505,14 +2532,12 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
     Map<String, dynamic> service,
     Map<String, dynamic> variant,
     Color catColor,
-    bool isLast,
   ) {
     final sid = service['id'] as int;
     final vid = variant['id'] as int;
     final price = variant['price'] as double?;
     final duration = variant['duration'] as int?;
     final label = variant['label']?.toString() ?? 'Standard';
-    final connector = isLast ? '└─' : '├─';
 
     final hasPrice = price != null && price > 0;
 
@@ -2532,18 +2557,9 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
           : null,
       borderRadius: BorderRadius.circular(6),
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 2),
+        padding: const EdgeInsets.symmetric(vertical: 4),
         child: Row(
           children: [
-            Text(
-              connector,
-              style: TextStyle(
-                fontFamily: 'monospace',
-                fontSize: 12,
-                fontWeight: FontWeight.bold,
-                color: catColor.withValues(alpha: 0.6),
-              ),
-            ),
             SizedBox(
               width: 20,
               height: 20,
@@ -2560,25 +2576,28 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
                 materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
             ),
-            const SizedBox(width: 6),
+            const SizedBox(width: 10),
             Expanded(
-              child: Text(
-                label,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  color: hasPrice ? _textColor : _subTextColor,
-                ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: hasPrice ? _textColor : _subTextColor,
+                    ),
+                  ),
+                  if (duration != null && duration > 0)
+                    Text(
+                      '$duration min',
+                      style: TextStyle(fontSize: 11, color: _subTextColor),
+                    ),
+                ],
               ),
             ),
-            if (duration != null && duration > 0) ...[
-              Icon(Icons.timer_outlined, size: 11, color: _subTextColor),
-              const SizedBox(width: 2),
-              Text(
-                '${duration}m',
-                style: TextStyle(fontSize: 11, color: _subTextColor),
-              ),
-              const SizedBox(width: 8),
-            ],
+            const SizedBox(width: 8),
             if (!hasPrice)
               _buildStatusBadge('No price', Colors.orange, Icons.warning_amber)
             else
@@ -2589,8 +2608,8 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
                   withComma: false,
                 ),
                 style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
                   color: AppTheme.primary,
                 ),
               ),
