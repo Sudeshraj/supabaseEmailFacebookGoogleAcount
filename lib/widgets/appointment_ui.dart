@@ -483,15 +483,33 @@ Widget buildApptTabBar(TabController c, ApptCounts n, bool isDark) {
 }
 
 // =====================================================================
-// LIST: 1 column on phones, 2-4 columns on web (cards keep their own height)
+// LIST: grid of equal tiles. Phones: 1 column. Web: up to 3 per row.
+// Every tile (appointment, break, leave, end of work) in one row has the
+// SAME width and the SAME height. The last row keeps the same tile width.
+// The optional [header] scrolls TOGETHER with the tiles (one scroll view)
+// and has the same width, so everything lines up.
+// On web the scrollbar is always visible at the far-right screen edge.
 // =====================================================================
-class ApptList extends StatelessWidget {
+class ApptList extends StatefulWidget {
   final List<Appt> items;
   final Future<void> Function() onRefresh;
   final Widget Function(Appt) cardBuilder;
   final bool isDark;
   final String emptyText;
   final String emptySub;
+
+  /// Search box / period bar / stats / tabs: scrolls with the list.
+  final Widget? header;
+
+  /// Width of the centered content (header + all tiles) on wide screens.
+  final double maxContentWidth;
+
+  /// Smallest comfortable tile width. Columns = how many of these fit (max 3).
+  final double minTileWidth;
+
+  /// Most tiles in one row.
+  final int maxColumns;
+
   const ApptList({
     super.key,
     required this.items,
@@ -500,16 +518,49 @@ class ApptList extends StatelessWidget {
     required this.isDark,
     required this.emptyText,
     required this.emptySub,
+    this.header,
+    this.maxContentWidth = 1300,
+    this.minTileWidth = 380,
+    this.maxColumns = 3,
   });
 
   @override
+  State<ApptList> createState() => _ApptListState();
+}
+
+class _ApptListState extends State<ApptList> {
+  final ScrollController _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final isDark = widget.isDark;
+    final items = widget.items;
+
     return LayoutBuilder(
       builder: (context, cons) {
-        final w = cons.maxWidth;
-        final pad = w < 700 ? 12.0 : 4.0;
-        Widget content;
+        final screenW = cons.maxWidth;
+        final isWeb = screenW > 800;
+        final contentW =
+            screenW < widget.maxContentWidth ? screenW : widget.maxContentWidth;
 
+        // same side padding as the screens' header (12 mobile / 20 web)
+        final side = isWeb ? 20.0 : 12.0;
+        const gap = 16.0;
+
+        final inner = contentW - side * 2;
+        final cols = screenW < 700
+            ? 1
+            : ((inner + gap) / (widget.minTileWidth + gap))
+                .floor()
+                .clamp(1, widget.maxColumns);
+
+        Widget content;
         if (items.isEmpty) {
           content = Padding(
             padding: const EdgeInsets.symmetric(vertical: 70),
@@ -518,10 +569,10 @@ class ApptList extends StatelessWidget {
                 Icon(Icons.event_busy,
                     size: 60, color: isDark ? Colors.white30 : Colors.grey[400]),
                 const SizedBox(height: 12),
-                Text(emptyText,
+                Text(widget.emptyText,
                     style: TextStyle(fontSize: 16, color: _muted(isDark))),
                 const SizedBox(height: 4),
-                Text(emptySub,
+                Text(widget.emptySub,
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 12, color: _muted(isDark))),
                 const SizedBox(height: 10),
@@ -533,38 +584,88 @@ class ApptList extends StatelessWidget {
               ],
             ),
           );
-        } else if (w < 700) {
+        } else if (cols == 1) {
+          // phone: one tile under the other, full width
           content = Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               for (final a in items)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 12),
-                  child: cardBuilder(a),
+                  child: widget.cardBuilder(a),
                 ),
             ],
           );
         } else {
-          final inner = w - pad * 2;
-          final cols = (inner / 400).floor().clamp(1, 4);
-          final cardW = (inner - 16 * (cols - 1)) / cols;
-          content = Wrap(
-            spacing: 16,
-            runSpacing: 16,
-            crossAxisAlignment: WrapCrossAlignment.start,
-            children: [
-              for (final a in items) SizedBox(width: cardW, child: cardBuilder(a)),
-            ],
+          // web: rows of [cols] tiles. Inside a row all tiles have the same
+          // width (Expanded) and the same height (IntrinsicHeight + stretch).
+          // The last row is filled with empty slots so its tiles keep the
+          // same width as the tiles above.
+          final rows = <Widget>[];
+          for (var i = 0; i < items.length; i += cols) {
+            final slots = <Widget>[];
+            for (var c = 0; c < cols; c++) {
+              if (c > 0) slots.add(const SizedBox(width: gap));
+              final idx = i + c;
+              slots.add(Expanded(
+                child: idx < items.length
+                    ? widget.cardBuilder(items[idx])
+                    : const SizedBox.shrink(),
+              ));
+            }
+            rows.add(
+              Padding(
+                padding: const EdgeInsets.only(bottom: gap),
+                child: IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: slots,
+                  ),
+                ),
+              ),
+            );
+          }
+          content = Column(children: rows);
+        }
+
+        // header + tiles: ONE centered column with ONE width
+        Widget scroller = SingleChildScrollView(
+          controller: _scroll,
+          physics: const AlwaysScrollableScrollPhysics(),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: widget.maxContentWidth),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (widget.header != null) widget.header!,
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(side, 6, side, 32),
+                    child: content,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+
+        // web: scrollbar always visible, at the far-right edge of the screen
+        if (isWeb) {
+          scroller = Scrollbar(
+            controller: _scroll,
+            thumbVisibility: true,
+            trackVisibility: true,
+            thickness: 8.0,
+            radius: const Radius.circular(10),
+            scrollbarOrientation: ScrollbarOrientation.right,
+            child: scroller,
           );
         }
 
         return RefreshIndicator(
-          onRefresh: onRefresh,
+          onRefresh: widget.onRefresh,
           color: AppTheme.primary,
-          child: SingleChildScrollView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: EdgeInsets.fromLTRB(pad, 4, pad, 28),
-            child: content,
-          ),
+          child: scroller,
         );
       },
     );

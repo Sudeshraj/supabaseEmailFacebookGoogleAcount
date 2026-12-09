@@ -1,13 +1,17 @@
 // Owner Dashboard - Appointments Screen (mobile + web)
 // Owner can: START / END / PAY / BILL / SERVICES / NO-SHOW / MOVE /
 //            REASSIGN / CANCEL
-//  - the list refreshes itself every minute
+//  - the list refreshes itself every minute (and by pull-down)
 //  - PAY on pending/confirmed  -> only marks paid (stays pending)
 //  - PAY on in_progress        -> paid + ended (goes to Complete)
 //  - once paid, PAY becomes BILL (download bill PDF)
 //  - with ONE barber and ONE date selected, Pending / All show that barber's
 //    day in real order: appointments, breaks, leave and the end of work
 //  - bookings of earlier days that were never closed are listed on top
+//  - the header (search / period / stats / tabs) scrolls together with the
+//    tiles: the whole screen scrolls on mobile; on web the scrollbar is
+//    always visible at the far-right edge of the screen
+//  - tiles: 1 per row on phones, up to 3 per row on web, all equal size
 // Cards / buttons / dialogs: widgets/appointment_ui.dart and
 // widgets/day_timeline_ui.dart
 
@@ -37,7 +41,7 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
     with SingleTickerProviderStateMixin, ApptAutoRefresh<AppointmentsScreen> {
   static const String _kDefaultTz = 'Asia/Colombo';
 
-  // max content width on web (header + cards are centered inside this)
+  // max content width on web (header + tiles are centered inside this)
   static const double _kMaxContentWidth = 1300;
 
   final supabase = Supabase.instance.client;
@@ -782,8 +786,7 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
         elevation: 0,
         centerTitle: _isWeb,
         automaticallyImplyLeading: false,
-        // ✅ FIX: back arrow now has an explicit white color (the theme was
-        // hiding it), same as the other screens
+        // ✅ back arrow with an explicit white color (the theme was hiding it)
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: Colors.white),
           tooltip: 'Back',
@@ -800,13 +803,7 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
                   style: const TextStyle(fontSize: 12, color: Colors.white70)),
           ],
         ),
-        actions: [
-          IconButton(
-            tooltip: 'Refresh',
-            icon: const Icon(Icons.refresh, color: Colors.white),
-            onPressed: _loading ? null : _loadAppointments,
-          ),
-        ],
+        // ✅ refresh button removed (auto refresh + pull-down still work)
       ),
       body: SafeArea(
         child: (!_tzLoaded || _loading)
@@ -819,97 +816,77 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
                     buttonText: 'Retry',
                     onPressed: _loadData,
                   )
-                // ✅ FIX: no max-width box around the whole content anymore.
-                // The header is centered (max 1300) inside _content, and the
-                // list spans the full screen width so its scrollbar sits at
-                // the far-right edge of the screen.
                 : _content(dark),
       ),
     );
   }
 
-  Widget _content(bool dark) {
-    final side = _isWeb ? 20.0 : 12.0;
-    // horizontal padding that the list used to have (kept the same)
-    final listSide = side - 8 < 0 ? 0.0 : side - 8;
-
-    return Column(
-      children: [
-        // ---------- header (centered, max 1300) ----------
-        Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: _kMaxContentWidth),
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(side, 12, side, 0),
-              child: Column(
-                children: [
-                  if (_tzDiffers) ...[
-                    _tzBanner(dark),
-                    const SizedBox(height: 10),
-                  ],
-                  _searchBox(dark),
-                  const SizedBox(height: 10),
-                  _periodBar(dark),
-                  const SizedBox(height: 10),
-                  if (_unclosed.isNotEmpty) ...[
-                    UnclosedBanner(
-                      count: _unclosed.length,
-                      isDark: dark,
-                      onTap: () => _run(() => showUnclosedSheet(context,
-                          items: _unclosed, isDark: _isDark)),
-                    ),
-                    const SizedBox(height: 10),
-                  ],
-                  ApptStatsRow(
-                    counts: _counts,
-                    isDark: dark,
-                    onTap: (i) => _tabController.animateTo(i),
-                  ),
-                  const SizedBox(height: 10),
-                  buildApptTabBar(_tabController, _counts, dark),
-                  const SizedBox(height: 6),
-                ],
-              ),
+  /// Search / period bar / stats / tabs. Scrolls together with the tiles.
+  /// Centered (max 1300) inside the full-width scroll view.
+  Widget _header(bool dark, double side) {
+    return Padding(
+      padding: EdgeInsets.fromLTRB(side, 12, side, 0),
+      child: Column(
+        children: [
+          if (_tzDiffers) ...[
+            _tzBanner(dark),
+            const SizedBox(height: 10),
+          ],
+          _searchBox(dark),
+          const SizedBox(height: 10),
+          _periodBar(dark),
+          const SizedBox(height: 10),
+          if (_unclosed.isNotEmpty) ...[
+            UnclosedBanner(
+              count: _unclosed.length,
+              isDark: dark,
+              onTap: () => _run(() => showUnclosedSheet(context,
+                  items: _unclosed, isDark: _isDark)),
             ),
-          ),
-        ),
-        // ---------- list (full width → scrollbar at the screen edge) ----------
-        Expanded(
-          child: ApptList(
-            items: _filtered,
+            const SizedBox(height: 10),
+          ],
+          ApptStatsRow(
+            counts: _counts,
             isDark: dark,
-            onRefresh: _loadAppointments,
-            emptyText: _emptyText(),
-            emptySub: 'for $_periodText',
-            // cards are centered (max 1300) with the same side padding as before
-            cardBuilder: (a) => Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: _kMaxContentWidth),
-                child: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: listSide),
-                  child: isDayEntry(a)
-                      ? _dayCard(a, dark)
-                      : ApptCard(
-                        apt: a,
-                        isDark: dark,
-                        busy: _busy,
-                        showBarber: true,
-                        h: _handlers(a),
-                        onTap: () => showApptDetails(
-                          context,
-                          apt: a,
-                          isDark: dark,
-                          busy: _busy,
-                          showBarber: true,
-                          h: _handlers(a),
-                        ),
-                      ),
-                ),
+            onTap: (i) => _tabController.animateTo(i),
+          ),
+          const SizedBox(height: 10),
+          buildApptTabBar(_tabController, _counts, dark),
+          const SizedBox(height: 6),
+        ],
+      ),
+    );
+  }
+
+  Widget _content(bool dark) {
+    // ONE scroll view: header + tiles. The list builds the grid itself
+    // (equal width + height tiles, up to 3 per row on web), so the
+    // card builder returns the bare tile.
+    return ApptList(
+      header: _header(dark, _isWeb ? 20.0 : 12.0),
+      maxContentWidth: _kMaxContentWidth,
+      items: _filtered,
+      isDark: dark,
+      onRefresh: _loadAppointments,
+      emptyText: _emptyText(),
+      emptySub: 'for $_periodText',
+      cardBuilder: (a) => isDayEntry(a)
+          ? _dayCard(a, dark)
+          : ApptCard(
+              apt: a,
+              isDark: dark,
+              busy: _busy,
+              showBarber: true,
+              h: _handlers(a),
+              onTap: () => showApptDetails(
+                context,
+                apt: a,
+                isDark: dark,
+                busy: _busy,
+                showBarber: true,
+                h: _handlers(a),
               ),
             ),
-          ),
-        ),
-      ],
     );
   }
 

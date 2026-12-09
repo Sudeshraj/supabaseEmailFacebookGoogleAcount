@@ -5,6 +5,10 @@
 //  - BILL download for paid bookings
 //  - cancel (pending/confirmed only) with refund warning
 //  - review only once per booking
+//  - the header (view bar / stats / tabs) scrolls together with the cards:
+//    the whole screen scrolls on mobile; on web the scrollbar is always
+//    visible at the far-right edge of the screen
+//  - cards: 1 per row on phones, up to 3 per row on web, all equal size
 // Uses widgets/appointment_ui.dart (list, stats row, chips) and bill_service.dart
 
 import 'package:flutter/material.dart';
@@ -31,6 +35,9 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
     with SingleTickerProviderStateMixin {
   static const String _kDefaultSalonTimezone = 'Asia/Colombo';
   static const String _kDefaultCurrency = 'LKR';
+
+  // max content width on web (header + cards are centered inside this)
+  static const double _kMaxContentWidth = 1300;
 
   final supabase = Supabase.instance.client;
   final CurrencyService _currencyService = CurrencyService.instance;
@@ -135,6 +142,10 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
   void initState() {
     super.initState();
     _tabController = TabController(length: 4, vsync: this);
+    // the list shows the cards of the open tab: rebuild when the tab changes
+    _tabController.addListener(() {
+      if (mounted && !_tabController.indexIsChanging) setState(() {});
+    });
     _initialize();
   }
 
@@ -1635,17 +1646,42 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
     );
   }
 
-  Widget _tabPage(int tab) {
-    final dark = context.isDarkMode;
-    final items = _bookingsFor(tab);
+  /// View bar / stats / tabs. Scrolls together with the cards.
+  Widget _header(bool dark, double side) {
+    return Padding(
+      padding: EdgeInsets.fromLTRB(side, 12, side, 0),
+      child: Column(
+        children: [
+          _viewBar(),
+          const SizedBox(height: 10),
+          ApptStatsRow(
+            counts: _counts,
+            isDark: dark,
+            onTap: (i) => _tabController.animateTo(i),
+          ),
+          const SizedBox(height: 10),
+          _tabBar(),
+          const SizedBox(height: 6),
+        ],
+      ),
+    );
+  }
+
+  Widget _content(bool dark, bool isWeb) {
     const empty = [
       'No pending bookings',
       'No pending payments',
       'No completed bookings',
       'No cancelled bookings',
     ];
+    final tab = _tabController.index;
+
+    // ONE scroll view: header + cards. The list builds the grid itself
+    // (equal width + height cards, up to 3 per row on web).
     return ApptList(
-      items: items,
+      header: _header(dark, isWeb ? 20.0 : 12.0),
+      maxContentWidth: _kMaxContentWidth,
+      items: _bookingsFor(tab),
       isDark: dark,
       onRefresh: _loadData,
       emptyText: empty[tab],
@@ -1675,13 +1711,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
           icon: const Icon(Icons.arrow_back_ios, color: Colors.white),
           onPressed: () => Navigator.pop(context),
         ),
-        actions: [
-          IconButton(
-            tooltip: 'Refresh',
-            icon: const Icon(Icons.refresh, color: Colors.white),
-            onPressed: _isLoading ? null : _loadData,
-          ),
-        ],
+        // ✅ refresh button removed (pull-down refresh still works)
       ),
       body: _isLoading
           ? Center(child: CircularProgressIndicator(color: AppTheme.primary))
@@ -1693,39 +1723,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
                   buttonText: 'TRY AGAIN',
                   onPressed: _loadData,
                 )
-              : Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 1100),
-                    child: Column(
-                      children: [
-                        Padding(
-                          padding: EdgeInsets.fromLTRB(
-                              isWeb ? 20 : 12, 12, isWeb ? 20 : 12, 0),
-                          child: Column(
-                            children: [
-                              _viewBar(),
-                              const SizedBox(height: 10),
-                              ApptStatsRow(
-                                counts: _counts,
-                                isDark: dark,
-                                onTap: (i) => _tabController.animateTo(i),
-                              ),
-                              const SizedBox(height: 10),
-                              _tabBar(),
-                              const SizedBox(height: 6),
-                            ],
-                          ),
-                        ),
-                        Expanded(
-                          child: TabBarView(
-                            controller: _tabController,
-                            children: [for (var i = 0; i < 4; i++) _tabPage(i)],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+              : _content(dark, isWeb),
     );
   }
 }
