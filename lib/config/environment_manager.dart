@@ -247,18 +247,18 @@ class EnvironmentManager {
   }
 
   /// UPDATED: Validate OAuth configuration
+  /// Validate OAuth configuration
   bool hasValidOAuthConfiguration(String provider) {
     switch (provider.toLowerCase()) {
       case 'google':
         return enableGoogleOAuth &&
             googleWebClientId.isNotEmpty &&
-            googleWebClientSecret.isNotEmpty &&
             googleWebClientId.endsWith('.apps.googleusercontent.com');
       case 'facebook':
-        return enableFacebookOAuth &&
-            facebookAppId.isNotEmpty &&
-            facebookClientToken.isNotEmpty;
-      case 'apple': // 👈 Apple validation
+        // Native Facebook login reads App ID / Client Token from
+        // strings.xml (Android) and Info.plist (iOS), not from .env.
+        return enableFacebookOAuth;
+      case 'apple':
         return enableAppleOAuth;
       default:
         return false;
@@ -312,15 +312,12 @@ class EnvironmentManager {
       errors.add('SUPABASE_URL must be a valid Supabase URL');
     }
 
-    // Validate OAuth configurations if enabled
+    // Google: only the public client IDs are needed in the app.
+    // The client SECRET must stay in the Supabase dashboard.
     if (enableGoogleOAuth) {
       if (googleWebClientId.isEmpty ||
           googleWebClientId.contains('your-client-id')) {
         errors.add('GOOGLE_WEB_CLIENT_ID is invalid');
-      }
-      if (googleWebClientSecret.isEmpty ||
-          googleWebClientSecret.contains('your-client-secret')) {
-        errors.add('GOOGLE_WEB_CLIENT_SECRET is invalid');
       }
       if (!googleWebClientId.endsWith('.apps.googleusercontent.com')) {
         errors.add(
@@ -329,19 +326,10 @@ class EnvironmentManager {
       }
     }
 
-    if (enableFacebookOAuth) {
-      if (facebookAppId.isEmpty || facebookAppId.contains('your-app-id')) {
-        errors.add('FACEBOOK_APP_ID is invalid');
-      }
-      if (facebookClientToken.isEmpty ||
-          facebookClientToken.contains('your-client-token')) {
-        errors.add('FACEBOOK_CLIENT_TOKEN is invalid');
-      }
-    }
+    // Facebook: native login uses strings.xml / Info.plist, nothing needed
+    // in .env.
 
-    // 👈 Apple validation (optional)
     if (enableAppleOAuth) {
-      // Apple doesn't require client ID validation for basic OAuth
       if (appleServiceId.isNotEmpty) {
         debugPrint('🍎 Apple Service ID configured: $appleServiceId');
       }
@@ -496,7 +484,6 @@ class EnvironmentManager {
       case 'google':
         return {
           'clientId': googleWebClientId,
-          'clientSecret': googleWebClientSecret,
           'androidClientId': googleAndroidClientId,
           'iosClientId': googleIosClientId,
           'enabled': enableGoogleOAuth,
@@ -507,7 +494,7 @@ class EnvironmentManager {
           'clientToken': facebookClientToken,
           'enabled': enableFacebookOAuth,
         };
-      case 'apple': // 👈 Apple config
+      case 'apple':
         return {
           'serviceId': appleServiceId,
           'redirectUrl': appleRedirectUrl,

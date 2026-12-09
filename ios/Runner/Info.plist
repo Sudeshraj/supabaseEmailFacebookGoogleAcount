@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Flutter Application 1</string>
+	<string>Beautibooker</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -45,103 +45,74 @@
 	<true/>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
-    <key>FirebaseMessagingInstallationIdEnabled</key>
-    <true/>
+
+	<!-- Export compliance: standard HTTPS encryption only -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+
+	<!-- Firebase Messaging: Installation ID (must match Android + Dart flag) -->
+	<key>FirebaseMessagingInstallationIdEnabled</key>
+	<true/>
+
+	<!-- Privacy descriptions -->
+	<key>NSCameraUsageDescription</key>
+	<string>Beautibooker needs camera access so you can take a profile photo.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Beautibooker needs access to your photos so you can choose a profile picture.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-    <string>We need your location to show your company position on the map.</string>
+	<string>Beautibooker uses your location to set your business position on the map.</string>
 
-                                               <!-- NEW UPDATE -->
-	 <!-- Permissions -->
-    <key>NSAppTransportSecurity</key>
-    <dict>
-        <key>NSAllowsArbitraryLoads</key>
-        <true/>
-    </dict>
-    
-    <!-- Local Network Permission (if needed) -->
-    <!--
-    <key>NSLocalNetworkUsageDescription</key>
-    <string>App needs to connect to local servers</string>
-    -->
-    
-    <!-- URL Schemes for Deep Linking -->
-    <key>CFBundleURLTypes</key>
-    <array>
-        <!-- Custom URL Scheme: myapp:// -->
-        <dict>
-            <key>CFBundleURLSchemes</key>
-            <array>
-                <string>myapp</string>
-            </array>
-            <key>CFBundleURLName</key>
-            <string>com.example.flutter_application_1</string> <!-- ⚠️ CHANGE THIS -->
-        </dict>
-        
-        <!-- For OAuth (Google, Facebook) -->
-        <dict>
-            <key>CFBundleURLSchemes</key>
-            <array>
-                <string>com.googleusercontent.apps.YOUR_GOOGLE_CLIENT_ID</string> <!-- ⚠️ CHANGE FOR GOOGLE OAUTH -->
-                <string>fbYOUR_FACEBOOK_APP_ID</string> <!-- ⚠️ CHANGE FOR FACEBOOK OAUTH -->
-            </array>
-        </dict>
-    </array>
-    
-    <!-- Associated Domains for Universal Links -->
-    <key>com.apple.developer.associated-domains</key>
-    <array>
-        <!-- Universal Link for your domain -->
-        <string>applinks:yourdomain.com</string> <!-- ⚠️ CHANGE TO YOUR DOMAIN -->
-        
-        <!-- For local development -->
-        <string>applinks:localhost</string>
-    </array>
-    
-    <!-- Background Modes-->
-    
-    <key>UIBackgroundModes</key>
-    <array>
-        <string>fetch</string>
-        <string>remote-notification</string>
-    </array>
-   
-    
-    <!-- Privacy Descriptions -->
-    <!-- Camera Permission -->
-    <key>NSCameraUsageDescription</key>
-    <string>We need camera access to take profile photos</string>
-    
-    <!-- Photo Library Permission -->
-    <key>NSPhotoLibraryUsageDescription</key>
-    <string>We need photo library access to select profile photos</string>
-    
-    <!-- Photo Library Add Only Permission (iOS 11+) -->
-    <key>NSPhotoLibraryAddUsageDescription</key>
-    <string>We need permission to save photos to your library</string>
-    
-    <!-- Microphone Permission (if needed) -->
-    <key>NSMicrophoneUsageDescription</key>
-    <string>We need microphone access for video recording</string>
-    
-    <key>NSLocationWhenInUseUsageDescription</key>
-    <string>This app needs location access</string>
+	<!-- Facebook (same values as Android strings.xml) -->
+	<key>FacebookAppID</key>
+	<string>1957218565146104</string>
+	<key>FacebookClientToken</key>
+	<string>fac153a4848f8ee9a80543c379b01b2f</string>
+	<key>FacebookDisplayName</key>
+	<string>Beautibooker</string>
 
-    <!-- time zone eka device eken ganna permison -->
-    <key>NSLocationWhenInUseUsageDescription</key>
-    <string>We need your location to detect timezone</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>fbapi</string>
+		<string>fb-messenger-share-api</string>
+		<string>fbauth2</string>
+		<string>fbshareextension</string>
+	</array>
 
-    <key>UIBackgroundModes</key>
-    <array>
-        <string>fetch</string>
-        <string>processing</string>
-        <string>remote-notification</string>
-    </array>
-    <key>BGTaskSchedulerPermittedIdentifiers</key>
-    <array>
-        <!-- mai.dart eke දී ඔයා දාපු Task ID එකම මෙතනට දෙන්න -->
-        <string>com.beautibooker.app.supabaseDataSyncTask</string>
-    </array>
+	<!-- URL schemes -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<!-- Supabase auth deep link (same scheme as Android) -->
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.beautibooker.app</string>
+			</array>
+		</dict>
 
+		<!-- Google Sign-In + Facebook -->
+		<dict>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<!-- ⚠️ CHANGE: REVERSED_CLIENT_ID (iOS client) from GoogleService-Info.plist -->
+				<string>com.googleusercontent.apps.YOUR_GOOGLE_CLIENT_ID</string>
+				<string>fb1957218565146104</string>
+			</array>
+		</dict>
+	</array>
 
+	<!-- Background modes -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+		<string>processing</string>
+		<string>remote-notification</string>
+	</array>
+
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>com.beautibooker.app.supabaseDataSyncTask</string>
+	</array>
 </dict>
 </plist>

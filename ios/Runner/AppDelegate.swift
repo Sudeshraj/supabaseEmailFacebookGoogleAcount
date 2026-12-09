@@ -10,7 +10,4 @@ import UIKit
     GeneratedPluginRegistrant.register(with: self)
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
-
-  GMSServices.provideAPIKey("AIzaSyAneT1e71a84MIL76EgSHjJ1LG3TIU9yMI")
-
 }

@@ -10,38 +10,33 @@
 
     <!-- Notifications - Android 13+ (API 33+) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    
-    <!-- Required for Android 16 background notifications -->   
+
+    <!-- Background notifications / WorkManager -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
-    <!-- ✅ Android 16 (API 36) Battery optimizations -->
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Exact alarms: only keep if you really schedule exact-time local
+         notifications. If not, remove it (Play restricts it). -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
-    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
 
     <!-- Vibration for notifications -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
-    <!-- Camera -->
+    <!-- Camera ("Take a Photo"). Gallery needs NO permission: image_picker
+         uses the system Photo Picker. -->
     <uses-permission android:name="android.permission.CAMERA" />
 
-    <!-- Storage - Android 12 and below (API 32-) -->
-    <uses-permission
-        android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="32" />
-    <uses-permission
-        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
-        android:maxSdkVersion="32" />
-
-    <!-- Storage - Android 13+ (API 33+) -->
-    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <!-- Location (geolocator: "use current location" for the business map) -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
     <!-- ================================================================ -->
     <!-- 🔥 OPTIONAL HARDWARE FEATURES -->
     <!-- ================================================================ -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+    <uses-feature android:name="android.hardware.location" android:required="false" />
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
 
     <!-- ================================================================ -->
     <!-- 🔥 APPLICATION -->
@@ -52,79 +47,63 @@
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:usesCleartextTraffic="true"
-        android:requestLegacyExternalStorage="true"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         tools:replace="android:label"
         tools:targetApi="33">
 
-        <!-- ================================================================ -->
-        <!-- 🔥 NOTIFICATION CHANNEL CONFIGURATION (FIXED)                   -->
-        <!-- ================================================================ -->
-
-        <!-- ✅ Default notification icon -->
+        <!-- Default notification icon -->
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_icon"
             android:resource="@mipmap/ic_launcher" />
 
-        <!-- ✅ Default notification color -->
+        <!-- Default notification color -->
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_color"
             android:resource="@color/notification_color" />
 
-        <!-- ✅ Default notification channel ID -->
+        <!-- Default notification channel ID -->
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
             android:value="salon_channel" />
 
-        <!-- ✅ Notification channel name (Android 8+ settings) -->
+        <!-- Notification channel name (Android 8+ settings) -->
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_name"
             android:value="Salon Booking Notifications" />
 
-        <!-- ✅ Notification channel description -->
+        <!-- Notification channel description -->
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_description"
             android:value="Notifications for salon booking updates, offers, and reminders" />
 
-        <!-- ================================================================ -->
-        <!-- 🔥 FCM: USE FIREBASE INSTALLATION ID (FID) INSTEAD OF FCM TOKEN  -->
-        <!-- ================================================================ -->
-        <!-- NEW: register() + onRegistered deliver a FID. This MUST match   -->
-        <!-- the Dart flag (_fidOnAndroid in notification_service.dart).     -->
+        <!-- FCM: USE FIREBASE INSTALLATION ID (FID) INSTEAD OF FCM TOKEN.
+             MUST match the Dart flag (_fidOnAndroid in notification_service.dart). -->
         <meta-data
             android:name="firebase_messaging_installation_id_enabled"
             android:value="true" />
 
-        <!-- ================================================================ -->
-        <!-- 🔥 FIREBASE MESSAGING SERVICES (FIXED)                          -->
-        <!-- ================================================================ -->
-
-        <!-- ❌ REMOVED: manual declaration of the base                    -->
-        <!-- com.google.firebase.messaging.FirebaseMessagingService.        -->
-        <!-- The firebase_messaging Flutter plugin already declares its own -->
-        <!-- service (FlutterFirebaseMessagingService) in its manifest;     -->
-        <!-- declaring the base class here competes with it, so the FID     -->
-        <!-- (onRegistered) callback never reaches Dart.                    -->
-
-        <!-- ✅ Required for FCM message forwarding (Android 12+) -->
+        <!-- Required for FCM message forwarding (Android 12+) -->
         <service
             android:name="com.google.firebase.messaging.MessageForwardingService"
             android:exported="false" />
 
-
-        <!-- ================================================================ -->
-        <!-- 🔥 ANDROID 16 (API 36) FOREGROUND SERVICE                        -->
-        <!-- ================================================================ -->
-        
-        <!-- ✅ WorkManager Background Sync Service -->
+        <!-- WorkManager Background Sync Service -->
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"
             android:exported="false" />
 
         <!-- ================================================================ -->
-        <!-- 🔥 FACEBOOK LOGIN                                               -->
+        <!-- 🔥 IMAGE CROPPER (image_cropper) -->
+        <!-- ================================================================ -->
+        <activity
+            android:name="com.yalantis.ucrop.UCropActivity"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.AppCompat.Light.NoActionBar" />
+
+        <!-- ================================================================ -->
+        <!-- 🔥 FACEBOOK LOGIN (native SDK) -->
         <!-- ================================================================ -->
 
         <meta-data
@@ -157,7 +136,7 @@
 
         <activity
             android:name=".MainActivity"
-            android:screenOrientation="portrait" 
+            android:screenOrientation="portrait"
             android:exported="true"
             android:launchMode="singleTop"
             android:taskAffinity=""
@@ -175,9 +154,9 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>           
+            </intent-filter>
 
-            <!-- Auth scheme intent filter -->
+            <!-- Auth scheme intent filter (Supabase email links / OAuth return) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -190,23 +169,19 @@
 
         </activity>
 
-        <!-- ================================================================ -->
-        <!-- 🔥 FLUTTER EMBEDDING -->
-        <!-- ================================================================ -->
-
+        <!-- Flutter embedding -->
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
 
-
     </application>
 
     <!-- ================================================================ -->
-    <!-- 🔥 TEXT PROCESSING & URL LAUNCHER (QUERIES)                     -->
+    <!-- 🔥 QUERIES -->
     <!-- ================================================================ -->
 
     <queries>
-        <!--Android 11+ සඳහා Facebook App එක හඳුනා ගැනීමට අවසර දීම -->
+        <!-- Android 11+ සඳහා Facebook App එක හඳුනා ගැනීමට අවසර දීම -->
         <provider android:authorities="com.facebook.katana.provider.PlatformProvider" />
         <package android:name="com.facebook.katana" />
 
@@ -241,6 +216,11 @@
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="sms" />
+        </intent>
+
+        <!-- Chrome Custom Tabs (used by the Facebook web login dialog) -->
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
         </intent>
     </queries>
 

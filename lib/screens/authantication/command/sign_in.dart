@@ -112,16 +112,15 @@ class _SignInScreenState extends State<SignInScreen>
 
   StreamSubscription<AuthState>? _authSubscription;
 
-  // ✅ API 36: Responsive variables
-  bool _isTablet = false;
-  bool _isWeb = false;
+  /// True while any social sign-in (Google / Facebook / Apple) is running.
+  bool get _socialBusy => _loadingGoogle || _loadingFacebook || _loadingApple;
 
   @override
   void initState() {
     super.initState();
 
     _googleSignInService = GoogleSignInService();
-    _googleSignInService.initialize();
+    unawaited(_googleSignInService.initialize());
     debugPrint('✅ Google Sign-In SDK initialize() called from SignInScreen');
 
     _emailController = TextEditingController(text: widget.prefilledEmail ?? '');
@@ -150,31 +149,13 @@ class _SignInScreenState extends State<SignInScreen>
     });
   }
 
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _checkScreenSize();
-  }
-
-  void _checkScreenSize() {
-    final size = MediaQuery.of(context).size;
-    final isTablet = size.shortestSide >= 600;
-    final isWeb = size.width > 800;
-
-    if (_isTablet != isTablet || _isWeb != isWeb) {
-      setState(() {
-        _isTablet = isTablet;
-        _isWeb = isWeb;
-      });
-    }
-  }
-
   Future<void> _loadRememberMeSetting() async {
     try {
       final profiles = await SessionManager.getProfiles();
       final hasExistingProfile = profiles.isNotEmpty;
       final savedRememberMe = await SessionManager.isRememberMeEnabled();
 
+      if (!mounted) return;
       setState(() {
         if (hasExistingProfile) {
           _rememberMe = savedRememberMe;
@@ -184,11 +165,12 @@ class _SignInScreenState extends State<SignInScreen>
       });
 
       if (kDebugMode) {
-        print(' Remember Me setting loaded: $_rememberMe');
-        print(' Has saved profile: $_hasSavedProfile');
+        debugPrint(' Remember Me setting loaded: $_rememberMe');
+        debugPrint(' Has saved profile: $_hasSavedProfile');
       }
     } catch (e) {
       debugPrint(' Error loading remember me: $e');
+      if (!mounted) return;
       setState(() => _rememberMe = true);
     }
   }
@@ -276,6 +258,8 @@ class _SignInScreenState extends State<SignInScreen>
       final profiles = await SessionManager.getProfiles();
       final currentUser = await SessionManager.getCurrentUserEmail();
 
+      if (!mounted) return;
+
       if (currentUser != null) {
         final profile = profiles.firstWhere(
           (p) => p['email'] == currentUser,
@@ -294,7 +278,7 @@ class _SignInScreenState extends State<SignInScreen>
         }
       }
     } catch (e) {
-      if (kDebugMode) print(' Error loading consent: $e');
+      if (kDebugMode) debugPrint(' Error loading consent: $e');
     }
   }
 
@@ -346,6 +330,7 @@ class _SignInScreenState extends State<SignInScreen>
   Future<void> _checkSavedProfile() async {
     try {
       final profiles = await SessionManager.getProfiles();
+      if (!mounted) return;
       setState(() {
         _hasSavedProfile = profiles.isNotEmpty;
       });
@@ -1088,7 +1073,11 @@ class _SignInScreenState extends State<SignInScreen>
           height: size,
         );
       case 'apple':
-        return Icon(Icons.apple, size: size, color: Colors.black);
+        return Icon(
+          Icons.apple,
+          size: size,
+          color: context.isDarkMode ? Colors.white : Colors.black,
+        );
       default:
         return Icon(Icons.lock, size: size);
     }
@@ -1101,7 +1090,7 @@ class _SignInScreenState extends State<SignInScreen>
       case 'facebook':
         return const Color(0xFF1877F2);
       case 'apple':
-        return Colors.black;
+        return context.isDarkMode ? Colors.grey.shade400 : Colors.black;
       default:
         return const Color(0xFF1877F3);
     }
@@ -1133,11 +1122,37 @@ class _SignInScreenState extends State<SignInScreen>
     }
   }
 
+  /// Returns the user's email. If the provider did not share one, signs the
+  /// user out, shows an alert and returns null (the app's profile system is
+  /// email based).
+  Future<String?> _requireEmail(User user, String provider) async {
+    final email = user.email;
+    if (email != null && email.isNotEmpty) return email;
+
+    try {
+      await supabase.auth.signOut();
+    } catch (e) {
+      debugPrint('⚠️ signOut after missing email failed: $e');
+    }
+
+    if (!mounted) return null;
+    await showCustomAlert(
+      context: context,
+      title: "Email Required",
+      message:
+          "$provider did not share your email address. Please allow email access, or use another sign-in method.",
+      isError: true,
+    );
+    return null;
+  }
+
   Future<void> _signInWithGoogle() async {
-    if (_loadingGoogle) return;
+    if (_socialBusy) return;
 
     try {
       setState(() => _loadingGoogle = true);
+      _authSubscription?.cancel();
+      _authSubscription = null;
 
       debugPrint('Starting Google Sign-In process...');
 
@@ -1152,7 +1167,6 @@ class _SignInScreenState extends State<SignInScreen>
 
       if (result == null) {
         debugPrint('User cancelled dialog');
-        setState(() => _loadingGoogle = false);
         return;
       }
 
@@ -1182,125 +1196,84 @@ class _SignInScreenState extends State<SignInScreen>
         }
       }
 
+      // ---------------- WEB: Supabase browser OAuth ----------------
       if (kIsWeb) {
         debugPrint('Web platform - starting Supabase OAuth');
-        _authSubscription?.cancel();
-
-        _authSubscription = supabase.auth.onAuthStateChange.listen((
-          data,
-        ) async {
-          debugPrint('Auth event: ${data.event}');
-          if (data.event == AuthChangeEvent.signedIn && mounted) {
-            final user = supabase.auth.currentUser;
-            final session = supabase.auth.currentSession;
-            if (user != null && user.email != null) {
-              await _completeGoogleSignIn(
-                user: user,
-                session: session,
-                userWantsAutoLogin: userWantsAutoLogin,
-                marketingConsent: marketingConsent,
-                existingRoles: returningUserCheck.existingRoles,
-              );
-            }
-          }
-        });
-
-        // ✅ Web reloads the page during OAuth - save the dialog choices so
-        // the /auth/callback screen can apply them.
-        await SessionManager.setPendingOAuthConsent(
-          provider: 'google',
-          rememberMe: userWantsAutoLogin,
-          marketingConsent: marketingConsent,
-        );
-
-        await supabase.auth.signInWithOAuth(
-          OAuthProvider.google,
-          redirectTo: _env.getRedirectUrl(),
-          scopes: 'email profile',
-          queryParams: {'prompt': 'select_account'},
+        await _signInWithGoogleOAuth(
+          userWantsAutoLogin,
+          marketingConsent,
+          returningUserCheck,
         );
         return;
       }
 
+      // ---------------- MOBILE: native Google Sign-In ----------------
       if (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS) {
         debugPrint('Mobile platform - using native Google Sign-In');
 
         final authData = await _googleSignInService.authenticateAndGetDetails();
 
-        if (authData != null && authData['idToken'] != null) {
-          debugPrint('Got auth data from Google');
-
-          try {
-            final response = await supabase.auth.signInWithIdToken(
-              provider: OAuthProvider.google,
-              idToken: authData['idToken']!,
-              accessToken: authData['accessToken'],
+        if (authData == null || authData['idToken'] == null) {
+          debugPrint(
+            'Google authentication cancelled or failed - stopping (no browser fallback)',
+          );
+          if (mounted) {
+            SimpleToast.info(
+              context,
+              'Google sign-in was cancelled or could not be completed.',
             );
-
-            final user = response.user;
-            final session = response.session;
-
-            if (user != null && mounted) {
-              await _completeGoogleSignIn(
-                user: user,
-                session: session,
-                userWantsAutoLogin: userWantsAutoLogin,
-                marketingConsent: marketingConsent,
-                existingRoles: returningUserCheck.existingRoles,
-              );
-            }
-          } catch (e) {
-            debugPrint('Supabase sign-in failed: $e');
-            if (mounted) {
-              await showCustomAlert(
-                context: context,
-                title: "Sign In Failed",
-                message:
-                    "Google sign-in couldn't be completed. Please try again.",
-                isError: true,
-              );
-            }
           }
           return;
         }
 
-        debugPrint(
-          'Google authentication cancelled or failed - stopping (no browser fallback)',
-        );
+        debugPrint('Got auth data from Google');
+
+        User? user;
+        Session? session;
+
+        try {
+          final response = await supabase.auth.signInWithIdToken(
+            provider: OAuthProvider.google,
+            idToken: authData['idToken']!,
+            accessToken: authData['accessToken'],
+          );
+          user = response.user;
+          session = response.session;
+        } catch (e) {
+          debugPrint('Supabase sign-in failed: $e');
+          if (mounted) {
+            await showCustomAlert(
+              context: context,
+              title: "Sign In Failed",
+              message:
+                  "Google sign-in couldn't be completed. Please try again.",
+              isError: true,
+            );
+          }
+          return;
+        }
+
+        // Completion is OUTSIDE the try block above, so an error while
+        // saving the profile is never reported as a failed Google sign-in.
+        if (user != null && mounted) {
+          await _completeGoogleSignIn(
+            user: user,
+            session: session,
+            userWantsAutoLogin: userWantsAutoLogin,
+            marketingConsent: marketingConsent,
+            existingRoles: returningUserCheck.existingRoles,
+          );
+        }
         return;
       }
 
+      // ---------------- OTHER PLATFORMS: Supabase browser OAuth ----------------
       debugPrint('Non-mobile/web platform - using Supabase OAuth');
-      _authSubscription?.cancel();
-
-      _authSubscription = supabase.auth.onAuthStateChange.listen((data) async {
-        if (data.event == AuthChangeEvent.signedIn && mounted) {
-          final user = supabase.auth.currentUser;
-          final session = supabase.auth.currentSession;
-          if (user != null && user.email != null) {
-            await _completeGoogleSignIn(
-              user: user,
-              session: session,
-              userWantsAutoLogin: userWantsAutoLogin,
-              marketingConsent: marketingConsent,
-              existingRoles: returningUserCheck.existingRoles,
-            );
-          }
-        }
-      });
-
-      await SessionManager.setPendingOAuthConsent(
-        provider: 'google',
-        rememberMe: userWantsAutoLogin,
-        marketingConsent: marketingConsent,
-      );
-
-      await supabase.auth.signInWithOAuth(
-        OAuthProvider.google,
-        redirectTo: _env.getRedirectUrl(),
-        scopes: 'email profile',
-        queryParams: {'prompt': 'select_account'},
+      await _signInWithGoogleOAuth(
+        userWantsAutoLogin,
+        marketingConsent,
+        returningUserCheck,
       );
     } on AuthException catch (e) {
       debugPrint('AuthException: ${e.message}');
@@ -1325,6 +1298,48 @@ class _SignInScreenState extends State<SignInScreen>
     }
   }
 
+  /// Google via Supabase browser OAuth (web, and platforms without native).
+  Future<void> _signInWithGoogleOAuth(
+    bool userWantsAutoLogin,
+    bool marketingConsent,
+    _ReturningUserCheck returningUserCheck,
+  ) async {
+    _authSubscription?.cancel();
+    _authSubscription = supabase.auth.onAuthStateChange.listen((data) async {
+      debugPrint('Auth event: ${data.event}');
+      if (data.event == AuthChangeEvent.signedIn && mounted) {
+        // Handle the first signedIn only.
+        _authSubscription?.cancel();
+        final user = supabase.auth.currentUser;
+        final session = supabase.auth.currentSession;
+        if (user != null) {
+          await _completeGoogleSignIn(
+            user: user,
+            session: session,
+            userWantsAutoLogin: userWantsAutoLogin,
+            marketingConsent: marketingConsent,
+            existingRoles: returningUserCheck.existingRoles,
+          );
+        }
+      }
+    });
+
+    // The page reloads during OAuth - save the dialog choices so the
+    // /auth/callback screen can apply them.
+    await SessionManager.setPendingOAuthConsent(
+      provider: 'google',
+      rememberMe: userWantsAutoLogin,
+      marketingConsent: marketingConsent,
+    );
+
+    await supabase.auth.signInWithOAuth(
+      OAuthProvider.google,
+      redirectTo: _env.getRedirectUrl(),
+      scopes: 'email profile',
+      queryParams: {'prompt': 'select_account'},
+    );
+  }
+
   Future<void> _completeGoogleSignIn({
     required User user,
     required Session? session,
@@ -1333,6 +1348,9 @@ class _SignInScreenState extends State<SignInScreen>
     List<String>? existingRoles,
   }) async {
     if (!mounted) return;
+
+    final email = await _requireEmail(user, 'Google');
+    if (email == null) return;
 
     await _saveOAuthProfile(
       user: user,
@@ -1346,7 +1364,7 @@ class _SignInScreenState extends State<SignInScreen>
 
     if (marketingConsent) {
       await SessionManager.updateMarketingConsent(
-        email: user.email!,
+        email: email,
         consent: true,
         consentedAt: DateTime.now(),
       );
@@ -1357,14 +1375,15 @@ class _SignInScreenState extends State<SignInScreen>
   }
 
   Future<void> _signInWithFacebook() async {
-    if (_loadingFacebook) return;
+    if (_socialBusy) return;
 
     try {
       setState(() => _loadingFacebook = true);
+      _authSubscription?.cancel();
+      _authSubscription = null;
 
       if (!_env.enableFacebookOAuth) {
         SimpleToast.info(context, 'Facebook sign in is currently disabled');
-        setState(() => _loadingFacebook = false);
         return;
       }
 
@@ -1378,7 +1397,6 @@ class _SignInScreenState extends State<SignInScreen>
       );
 
       if (result == null) {
-        setState(() => _loadingFacebook = false);
         return;
       }
 
@@ -1400,6 +1418,7 @@ class _SignInScreenState extends State<SignInScreen>
         );
       }
 
+      // ---------------- WEB: Supabase browser OAuth ----------------
       if (kIsWeb) {
         await _signInWithFacebookWeb(
           userWantsAutoLogin,
@@ -1409,48 +1428,96 @@ class _SignInScreenState extends State<SignInScreen>
         return;
       }
 
+      // ---------------- MOBILE: native Facebook SDK ----------------
+      // iOS     -> Limited Login (LimitedToken.tokenString = OIDC ID token)
+      // Android -> webOnly + 'openid' (ClassicToken.authenticationToken
+      //            = OIDC ID token). Needs flutter_facebook_auth >= 7.1.7
+      User? nativeUser;
+      Session? nativeSession;
+
       if (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS) {
+        // ONLY the SDK login + Supabase token exchange is inside this try.
+        // If it fails (not a cancel) we fall back to the browser OAuth.
+        // The profile completion is deliberately OUTSIDE, so an error there
+        // can never trigger a second Facebook login prompt.
         try {
-          final LoginResult fbResult = await _facebookAuth.login(
-            permissions: ['email', 'public_profile'],
-          );
+          // Clear any stale Facebook SDK token first.
+          try {
+            await _facebookAuth.logOut();
+          } catch (_) {}
 
-          if (fbResult.status == LoginStatus.success) {
-            final AccessToken accessToken = fbResult.accessToken!;
-            final response = await supabase.auth.signInWithIdToken(
-              provider: OAuthProvider.facebook,
-              idToken: accessToken.tokenString, // Note: active flutter_facebook_auth versions format tokens this way
-              accessToken: accessToken.tokenString, // Facebook වලට accessToken එක අනිවාර්යයෙන්ම දෙන්න ඕනේ
-              
+          final LoginResult fbResult;
+
+          if (defaultTargetPlatform == TargetPlatform.iOS) {
+            fbResult = await _facebookAuth.login(
+              permissions: ['public_profile', 'email'],
+              loginTracking: LoginTracking.limited,
             );
+          } else {
+            fbResult = await _facebookAuth.login(
+              permissions: ['public_profile', 'email', 'openid'],
+              loginBehavior: LoginBehavior.webOnly,
+            );
+          }
 
-            final user = response.user;
-            final session = response.session;
-
-            if (user != null && mounted) {
-              await _completeFacebookSignIn(
-                user: user,
-                session: session,
-                userWantsAutoLogin: userWantsAutoLogin,
-                marketingConsent: marketingConsent,
-                existingRoles: returningUserCheck.existingRoles,
-              );
-            }
-            return;
-          } else if (fbResult.status == LoginStatus.cancelled) {
+          if (fbResult.status == LoginStatus.cancelled) {
             debugPrint('User cancelled Facebook native login');
             return;
           }
 
-          debugPrint(
-            'Native Facebook login failed (status: ${fbResult.status}), falling back to web',
+          if (fbResult.status == LoginStatus.operationInProgress) {
+            debugPrint('Facebook login already in progress');
+            return;
+          }
+
+          if (fbResult.status != LoginStatus.success) {
+            throw Exception('Facebook login failed: ${fbResult.message}');
+          }
+
+          final token = fbResult.accessToken;
+          String? idToken;
+
+          if (token is LimitedToken) {
+            idToken = token.tokenString;
+          } else if (token is ClassicToken) {
+            idToken = token.authenticationToken;
+          }
+
+          if (idToken == null || idToken.isEmpty) {
+            throw Exception(
+              'No OIDC ID token from Facebook. On Android make sure '
+              'LoginBehavior.webOnly + openid scope are used and '
+              'flutter_facebook_auth >= 7.1.7.',
+            );
+          }
+
+          final response = await supabase.auth.signInWithIdToken(
+            provider: OAuthProvider.facebook,
+            idToken: idToken,
           );
+
+          nativeUser = response.user;
+          nativeSession = response.session;
         } catch (e) {
-          debugPrint('Native Facebook login threw exception: $e');
+          debugPrint('Native Facebook login failed, falling back: $e');
         }
       }
 
+      // Native login succeeded -> finish here (no browser, no second prompt).
+      if (nativeUser != null) {
+        if (!mounted) return;
+        await _completeFacebookSignIn(
+          user: nativeUser,
+          session: nativeSession,
+          userWantsAutoLogin: userWantsAutoLogin,
+          marketingConsent: marketingConsent,
+          existingRoles: returningUserCheck.existingRoles,
+        );
+        return;
+      }
+
+      // Native failed before we got a session -> browser OAuth fallback.
       await _signInWithFacebookWeb(
         userWantsAutoLogin,
         marketingConsent,
@@ -1486,9 +1553,11 @@ class _SignInScreenState extends State<SignInScreen>
     _authSubscription?.cancel();
     _authSubscription = supabase.auth.onAuthStateChange.listen((data) async {
       if (data.event == AuthChangeEvent.signedIn && mounted) {
+        // Handle the first signedIn only.
+        _authSubscription?.cancel();
         final user = supabase.auth.currentUser;
         final session = supabase.auth.currentSession;
-        if (user != null && user.email != null) {
+        if (user != null) {
           await _completeFacebookSignIn(
             user: user,
             session: session,
@@ -1500,6 +1569,8 @@ class _SignInScreenState extends State<SignInScreen>
       }
     });
 
+    // The page / app can reload during OAuth - save the dialog choices so
+    // the /auth/callback screen can apply them.
     await SessionManager.setPendingOAuthConsent(
       provider: 'facebook',
       rememberMe: userWantsAutoLogin,
@@ -1509,7 +1580,12 @@ class _SignInScreenState extends State<SignInScreen>
     await supabase.auth.signInWithOAuth(
       OAuthProvider.facebook,
       redirectTo: _env.getRedirectUrl(),
-      scopes: 'public_profile',
+      scopes: 'email public_profile',
+      // Mobile: stay inside the app (Chrome Custom Tab on Android, in-app
+      // Safari sheet on iOS). Web: normal behaviour.
+      authScreenLaunchMode: kIsWeb
+          ? LaunchMode.platformDefault
+          : LaunchMode.inAppBrowserView,
     );
   }
 
@@ -1521,6 +1597,9 @@ class _SignInScreenState extends State<SignInScreen>
     List<String>? existingRoles,
   }) async {
     if (!mounted) return;
+
+    final email = await _requireEmail(user, 'Facebook');
+    if (email == null) return;
 
     await _saveOAuthProfile(
       user: user,
@@ -1534,7 +1613,7 @@ class _SignInScreenState extends State<SignInScreen>
 
     if (marketingConsent) {
       await SessionManager.updateMarketingConsent(
-        email: user.email!,
+        email: email,
         consent: true,
         consentedAt: DateTime.now(),
       );
@@ -1545,10 +1624,12 @@ class _SignInScreenState extends State<SignInScreen>
   }
 
   Future<void> _signInWithApple() async {
-    if (_loadingApple) return;
+    if (_socialBusy) return;
 
     try {
       setState(() => _loadingApple = true);
+      _authSubscription?.cancel();
+      _authSubscription = null;
 
       final returningUserCheck = await _checkIfReturningUser('apple');
 
@@ -1560,7 +1641,6 @@ class _SignInScreenState extends State<SignInScreen>
       );
 
       if (result == null) {
-        setState(() => _loadingApple = false);
         return;
       }
 
@@ -1582,6 +1662,7 @@ class _SignInScreenState extends State<SignInScreen>
         );
       }
 
+      // ---------------- WEB ----------------
       if (kIsWeb) {
         debugPrint('Web platform - starting Apple OAuth');
         await _signInWithAppleWeb(
@@ -1592,6 +1673,7 @@ class _SignInScreenState extends State<SignInScreen>
         return;
       }
 
+      // ---------------- ANDROID: browser OAuth ----------------
       if (defaultTargetPlatform == TargetPlatform.android) {
         debugPrint('Android platform - starting Apple OAuth');
         await _signInWithAppleWeb(
@@ -1602,9 +1684,16 @@ class _SignInScreenState extends State<SignInScreen>
         return;
       }
 
+      // ---------------- iOS: native Apple Sign-In ----------------
       if (defaultTargetPlatform == TargetPlatform.iOS) {
         debugPrint('iOS platform - trying native Apple Sign-In');
 
+        User? nativeUser;
+        Session? nativeSession;
+
+        // ONLY the Apple credential + Supabase token exchange is inside this
+        // try. Profile completion is OUTSIDE, so an error there can never
+        // trigger a second (browser) Apple login.
         try {
           final credential = await SignInWithApple.getAppleIDCredential(
             scopes: [
@@ -1613,42 +1702,34 @@ class _SignInScreenState extends State<SignInScreen>
             ],
           );
 
-          if (credential.identityToken != null) {
-            debugPrint('Got native Apple credential');
+          final identityToken = credential.identityToken;
+          if (identityToken == null) {
+            throw Exception('Apple did not return an identity token');
+          }
 
-            final response = await supabase.auth.signInWithIdToken(
-              provider: OAuthProvider.apple,
-              idToken: credential.identityToken!,
-            );
+          debugPrint('Got native Apple credential');
 
-            final user = response.user;
-            final session = response.session;
+          final response = await supabase.auth.signInWithIdToken(
+            provider: OAuthProvider.apple,
+            idToken: identityToken,
+          );
 
-            if (user != null && mounted) {
-              if (credential.authorizationCode.isNotEmpty) {
-                try {
-                  await supabase.functions.invoke(
-                    'save-apple-auth-code',
-                    body: {'authorizationCode': credential.authorizationCode},
-                  );
-                  debugPrint(
-                    '✅ Apple authorization code saved for revocation later',
-                  );
-                } catch (e) {
-                  debugPrint('⚠️ Failed to save Apple authorization code: $e');
-                }
-              }
+          nativeUser = response.user;
+          nativeSession = response.session;
 
-              await _completeAppleSignIn(
-                user: user,
-                session: session,
-                userWantsAutoLogin: userWantsAutoLogin,
-                marketingConsent: marketingConsent,
-                existingRoles: returningUserCheck.existingRoles,
+          if (nativeUser != null && credential.authorizationCode.isNotEmpty) {
+            try {
+              await supabase.functions.invoke(
+                'save-apple-auth-code',
+                body: {'authorizationCode': credential.authorizationCode},
               );
+              debugPrint(
+                '✅ Apple authorization code saved for revocation later',
+              );
+            } catch (e) {
+              debugPrint('⚠️ Failed to save Apple authorization code: $e');
             }
           }
-          return;
         } on SignInWithAppleAuthorizationException catch (e) {
           if (e.code == AuthorizationErrorCode.canceled) {
             debugPrint('User cancelled native Apple Sign-In');
@@ -1660,8 +1741,21 @@ class _SignInScreenState extends State<SignInScreen>
         } catch (e) {
           debugPrint('Native Apple Sign-In failed: $e');
         }
+
+        if (nativeUser != null) {
+          if (!mounted) return;
+          await _completeAppleSignIn(
+            user: nativeUser,
+            session: nativeSession,
+            userWantsAutoLogin: userWantsAutoLogin,
+            marketingConsent: marketingConsent,
+            existingRoles: returningUserCheck.existingRoles,
+          );
+          return;
+        }
       }
 
+      // Native failed before we got a session -> browser OAuth fallback.
       debugPrint('Falling back to Supabase OAuth for Apple');
       await _signInWithAppleWeb(
         userWantsAutoLogin,
@@ -1701,9 +1795,11 @@ class _SignInScreenState extends State<SignInScreen>
     _authSubscription = supabase.auth.onAuthStateChange.listen((data) async {
       debugPrint('Apple Auth event: ${data.event}');
       if (data.event == AuthChangeEvent.signedIn && mounted) {
+        // Handle the first signedIn only.
+        _authSubscription?.cancel();
         final user = supabase.auth.currentUser;
         final session = supabase.auth.currentSession;
-        if (user != null && user.email != null) {
+        if (user != null) {
           await _completeAppleSignIn(
             user: user,
             session: session,
@@ -1726,8 +1822,12 @@ class _SignInScreenState extends State<SignInScreen>
 
     await supabase.auth.signInWithOAuth(
       OAuthProvider.apple,
-      redirectTo: _env.getRedirectUrl(),
+      redirectTo: redirectUrl,
       scopes: 'email name',
+      // Mobile fallback: stay inside the app. Web: normal behaviour.
+      authScreenLaunchMode: kIsWeb
+          ? LaunchMode.platformDefault
+          : LaunchMode.inAppBrowserView,
     );
   }
 
@@ -1741,6 +1841,9 @@ class _SignInScreenState extends State<SignInScreen>
     if (!mounted) return;
     debugPrint('Completing Apple Sign-In for: ${user.email}');
 
+    final email = await _requireEmail(user, 'Apple');
+    if (email == null) return;
+
     await _saveOAuthProfile(
       user: user,
       providerToSave: 'apple',
@@ -1753,7 +1856,7 @@ class _SignInScreenState extends State<SignInScreen>
 
     if (marketingConsent) {
       await SessionManager.updateMarketingConsent(
-        email: user.email!,
+        email: email,
         consent: true,
         consentedAt: DateTime.now(),
       );
@@ -2560,9 +2663,6 @@ $provider OAuth Configuration Required:
     );
   }
 
-  /// Web: open the static legal page (/privacy, /terms) so the user sees the
-
-
   /// Footer: Privacy Policy · Terms of Service · Help (+ app version)
   Widget _buildWebFooter() {
     final secondaryTextColor = context.secondaryTextColor;
@@ -2719,14 +2819,18 @@ class _SocialLoginButton extends StatelessWidget {
     this.isLoading = false,
   });
 
-  Color _getButtonColor() {
+  // Apple: black button in light mode, white in dark mode
+  // (Sign in with Apple guideline - and the text is always readable).
+  Color _getButtonColor(BuildContext context) {
     switch (provider) {
       case 'google':
         return const Color(0xFFDB4437);
       case 'facebook':
         return const Color(0xFF1877F2);
       case 'apple':
-        return const Color.fromARGB(255, 227, 227, 227);
+        return Theme.of(context).brightness == Brightness.dark
+            ? Colors.white
+            : Colors.black;
       case 'password':
         return const Color.fromARGB(255, 192, 8, 243);
       default:
@@ -2749,7 +2853,7 @@ class _SocialLoginButton extends StatelessWidget {
     }
   }
 
-  Widget _getIcon() {
+  Widget _getIcon(Color buttonColor) {
     switch (provider) {
       case 'google':
         return SvgPicture.asset(
@@ -2768,12 +2872,13 @@ class _SocialLoginButton extends StatelessWidget {
           'assets/icons/apple.svg',
           width: 20,
           height: 20,
+          colorFilter: ColorFilter.mode(buttonColor, BlendMode.srcIn),
         );
       case 'password':
         return Icon(
           Icons.person_add_alt_1_rounded,
           size: 18,
-          color: _getButtonColor(),
+          color: buttonColor,
         );
       default:
         return const SizedBox();
@@ -2782,8 +2887,8 @@ class _SocialLoginButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Same provider colours in light AND dark mode
-    final buttonColor = _getButtonColor();
+    // Same provider colours in light AND dark mode (Apple adapts)
+    final buttonColor = _getButtonColor(context);
 
     return SizedBox(
       width: double.infinity,
@@ -2811,7 +2916,7 @@ class _SocialLoginButton extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  _getIcon(),
+                  _getIcon(buttonColor),
                   const SizedBox(width: 8),
                   Flexible(
                     child: Text(
