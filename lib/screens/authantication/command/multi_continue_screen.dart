@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart'
-    show defaultTargetPlatform, TargetPlatform;
+    show defaultTargetPlatform, TargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_application_1/config/environment_manager.dart';
 import 'package:flutter_application_1/main.dart';
@@ -61,40 +61,13 @@ class _ContinueScreenState extends State<ContinueScreen> {
   final Set<String> _selectedProfiles = {};
   int _selectedCount = 0;
 
-  // ✅ API 36: Responsive variables
-  bool _isTablet = false;
-  bool _isWeb = false;
-
   @override
   void initState() {
     super.initState();
     _profileLoadingStates.clear();
     _loadProfiles();
     _checkCompliance();
-    _googleSignInService.initialize();
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _checkScreenSize();
-    });
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _checkScreenSize();
-  }
-
-  void _checkScreenSize() {
-    final size = MediaQuery.of(context).size;
-    final isTablet = size.shortestSide >= 600;
-    final isWeb = size.width > 800;
-
-    if (_isTablet != isTablet || _isWeb != isWeb) {
-      setState(() {
-        _isTablet = isTablet;
-        _isWeb = isWeb;
-      });
-    }
+    unawaited(_googleSignInService.initialize());
   }
 
   String _getDisplayName(Map<String, dynamic> profile) {
@@ -399,6 +372,7 @@ class _ContinueScreenState extends State<ContinueScreen> {
 
       if (allProfiles.isEmpty) {
         debugPrint('⚠️ No profiles found');
+        if (!mounted) return;
         setState(() {
           profiles = [];
           _loading = false;
@@ -683,7 +657,7 @@ class _ContinueScreenState extends State<ContinueScreen> {
 
   Future<void> _checkCompliance() async {
     final rememberMe = await SessionManager.isRememberMeEnabled();
-    if (!rememberMe) setState(() {});
+    if (!rememberMe && mounted) setState(() {});
   }
 
   Future<void> _handleProfileLogin(
@@ -924,6 +898,10 @@ class _ContinueScreenState extends State<ContinueScreen> {
     // කරන්න බෑ).
     final role = roles.isNotEmpty ? roles.first.toString() : '';
 
+    final bool isMobile =
+        defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.iOS;
+
     try {
       final currentUser = supabase.auth.currentUser;
       if (currentUser?.email == email) return _OAuthAttemptResult.success;
@@ -945,9 +923,11 @@ class _ContinueScreenState extends State<ContinueScreen> {
       }
 
       switch (provider) {
+        // ---------------------------------------------------------
+        // GOOGLE
+        // ---------------------------------------------------------
         case 'google':
-          if (defaultTargetPlatform == TargetPlatform.android ||
-              defaultTargetPlatform == TargetPlatform.iOS) {
+          if (isMobile) {
             debugPrint(
               '🔐 Continue screen - using native Google Sign-In (MOBILE)',
             );
@@ -955,65 +935,50 @@ class _ContinueScreenState extends State<ContinueScreen> {
             final authData = await _googleSignInService
                 .authenticateAndGetDetails();
 
-            if (authData != null && authData['idToken'] != null) {
-              try {
-                final response = await supabase.auth.signInWithIdToken(
-                  provider: OAuthProvider.google,
-                  idToken: authData['idToken']!,
-                  accessToken: authData['accessToken'],
-                );
-
-                if (response.user != null) {
-                  debugPrint(
-                    '✅ Native Google sign-in successful (Continue screen)',
-                  );
-
-                  await SessionManager.saveUserProfile(
-                    email: email,
-                    userId: response.user!.id,
-                    name:
-                        response.user!.userMetadata?['full_name'] ??
-                        authData['displayName'] ??
-                        email.split('@').first,
-                    photo:
-                        response.user!.userMetadata?['avatar_url'] ??
-                        authData['photoUrl'],
-                    roles: role.isNotEmpty ? [role] : [],
-                    rememberMe: true,
-                    provider: 'google',
-                    refreshToken: response.session?.refreshToken,
-                    accessToken: response.session?.accessToken,
-                  );
-
-                  if (role.isNotEmpty) {
-                    await _addToAvailableProfiles(
-                      email: email,
-                      role: role,
-                      userId: response.user!.id,
-                      photo: authData['photoUrl'],
-                    );
-                  }
-
-                  await SessionManager.setCurrentUser(email);
-                  if (role.isNotEmpty) {
-                    await SessionManager.saveCurrentRole(role);
-                  }
-
-                  debugPrint(
-                    '✅ Continue screen: Profile saved with refresh token',
-                  );
-                  return _OAuthAttemptResult.success;
-                }
-              } catch (e) {
-                debugPrint(
-                  '❌ Native Google sign-in failed (Continue screen): $e',
-                );
-                return _OAuthAttemptResult.failed;
-              }
+            if (authData == null || authData['idToken'] == null) {
+              debugPrint('⏭️ Native Google authentication cancelled');
+              return _OAuthAttemptResult.cancelled;
             }
 
-            debugPrint('⏭️ Native Google authentication cancelled');
-            return _OAuthAttemptResult.cancelled;
+            User? googleUser;
+            Session? googleSession;
+
+            try {
+              final response = await supabase.auth.signInWithIdToken(
+                provider: OAuthProvider.google,
+                idToken: authData['idToken']!,
+                accessToken: authData['accessToken'],
+              );
+              googleUser = response.user;
+              googleSession = response.session;
+            } catch (e) {
+              debugPrint(
+                '❌ Native Google sign-in failed (Continue screen): $e',
+              );
+              return _OAuthAttemptResult.failed;
+            }
+
+            if (googleUser == null) return _OAuthAttemptResult.failed;
+
+            // The account picked in the Google dialog must be the SAME
+            // account as the saved profile that was tapped.
+            if (!await _matchesSavedEmail(googleUser, email, 'Google')) {
+              await _googleSignInService.signOut();
+              return _OAuthAttemptResult.cancelled;
+            }
+
+            await _finishNativeLogin(
+              email: email,
+              role: role,
+              user: googleUser,
+              session: googleSession,
+              provider: 'google',
+              name: authData['displayName'],
+              photo: authData['photoUrl'],
+            );
+
+            debugPrint('✅ Continue screen: Google profile saved');
+            return _OAuthAttemptResult.success;
           }
 
           debugPrint('🔐 Continue screen - using browser OAuth (WEB)');
@@ -1025,70 +990,94 @@ class _ContinueScreenState extends State<ContinueScreen> {
           SessionManager.setLocationContinuesc(true);
           break;
 
+        // ---------------------------------------------------------
+        // FACEBOOK
+        //  iOS     -> Limited Login (LimitedToken.tokenString = OIDC ID token)
+        //  Android -> webOnly + 'openid' (ClassicToken.authenticationToken)
+        //  Needs flutter_facebook_auth >= 7.1.7
+        // ---------------------------------------------------------
         case 'facebook':
-          if (defaultTargetPlatform == TargetPlatform.android ||
-              defaultTargetPlatform == TargetPlatform.iOS) {
+          if (isMobile) {
             debugPrint(
               '🔐 Continue screen - using native Facebook Sign-In (MOBILE)',
             );
 
+            User? fbUser;
+            Session? fbSession;
+
             try {
-              final fbResult = await _facebookAuth.login(
-                permissions: ['email', 'public_profile'],
-              );
+              // Clear any stale Facebook SDK token first.
+              try {
+                await _facebookAuth.logOut();
+              } catch (_) {}
 
-              if (fbResult.status == LoginStatus.success) {
-                final accessToken = fbResult.accessToken!;
-                final response = await supabase.auth.signInWithIdToken(
-                  provider: OAuthProvider.facebook,
-                  idToken: accessToken.tokenString, // Note: active flutter_facebook_auth versions format tokens this way
-                  accessToken: accessToken.tokenString, // Facebook වලට accessToken එක අනිවාර්යයෙන්ම දෙන්න ඕනේ
+              final LoginResult fbResult;
+
+              if (defaultTargetPlatform == TargetPlatform.iOS) {
+                fbResult = await _facebookAuth.login(
+                  permissions: ['public_profile', 'email'],
+                  loginTracking: LoginTracking.limited,
                 );
+              } else {
+                fbResult = await _facebookAuth.login(
+                  permissions: ['public_profile', 'email', 'openid'],
+                  loginBehavior: LoginBehavior.webOnly,
+                );
+              }
 
-                if (response.user != null) {
-                  debugPrint(
-                    '✅ Native Facebook sign-in successful (Continue screen)',
-                  );
-
-                  await SessionManager.saveUserProfile(
-                    email: email,
-                    userId: response.user!.id,
-                    name:
-                        response.user!.userMetadata?['full_name'] ??
-                        email.split('@').first,
-                    photo: response.user!.userMetadata?['avatar_url'],
-                    roles: role.isNotEmpty ? [role] : [],
-                    rememberMe: true,
-                    provider: 'facebook',
-                    refreshToken: response.session?.refreshToken,
-                    accessToken: response.session?.accessToken,
-                  );
-
-                  if (role.isNotEmpty) {
-                    await _addToAvailableProfiles(
-                      email: email,
-                      role: role,
-                      userId: response.user!.id,
-                      photo: response.user!.userMetadata?['avatar_url'],
-                    );
-                  }
-
-                  await SessionManager.setCurrentUser(email);
-                  if (role.isNotEmpty) {
-                    await SessionManager.saveCurrentRole(role);
-                  }
-
-                  return _OAuthAttemptResult.success;
-                }
-              } else if (fbResult.status == LoginStatus.cancelled) {
-                debugPrint('⏭️ User cancelled native Facebook login');
+              if (fbResult.status == LoginStatus.cancelled ||
+                  fbResult.status == LoginStatus.operationInProgress) {
+                debugPrint('⏭️ Native Facebook login cancelled / in progress');
                 return _OAuthAttemptResult.cancelled;
               }
-              debugPrint(
-                '⚠️ Native Facebook login failed (status: ${fbResult.status}), falling back to web',
+
+              if (fbResult.status != LoginStatus.success) {
+                throw Exception('Facebook login failed: ${fbResult.message}');
+              }
+
+              final token = fbResult.accessToken;
+              String? idToken;
+
+              if (token is LimitedToken) {
+                idToken = token.tokenString;
+              } else if (token is ClassicToken) {
+                idToken = token.authenticationToken;
+              }
+
+              if (idToken == null || idToken.isEmpty) {
+                throw Exception(
+                  'No OIDC ID token from Facebook (needs '
+                  'flutter_facebook_auth >= 7.1.7)',
+                );
+              }
+
+              final response = await supabase.auth.signInWithIdToken(
+                provider: OAuthProvider.facebook,
+                idToken: idToken,
               );
+
+              fbUser = response.user;
+              fbSession = response.session;
             } catch (e) {
-              debugPrint('⚠️ Native Facebook login threw exception: $e');
+              debugPrint('⚠️ Native Facebook login failed, falling back: $e');
+            }
+
+            // Native login worked -> finish here (no browser, no 2nd prompt).
+            if (fbUser != null) {
+              if (!await _matchesSavedEmail(fbUser, email, 'Facebook')) {
+                return _OAuthAttemptResult.cancelled;
+              }
+
+              await _finishNativeLogin(
+                email: email,
+                role: role,
+                user: fbUser,
+                session: fbSession,
+                provider: 'facebook',
+              );
+
+              debugPrint('✅ Continue screen: Facebook profile saved');
+              return _OAuthAttemptResult.success;
             }
           }
 
@@ -1096,14 +1085,23 @@ class _ContinueScreenState extends State<ContinueScreen> {
           await supabase.auth.signInWithOAuth(
             OAuthProvider.facebook,
             redirectTo: _env.getRedirectUrl(),
-            scopes: 'email',
+            scopes: 'email public_profile',
+            authScreenLaunchMode: kIsWeb
+                ? LaunchMode.platformDefault
+                : LaunchMode.inAppBrowserView,
           );
           SessionManager.setLocationContinuesc(true);
           break;
 
+        // ---------------------------------------------------------
+        // APPLE
+        // ---------------------------------------------------------
         case 'apple':
           if (defaultTargetPlatform == TargetPlatform.iOS) {
             debugPrint('🔐 Continue screen - using native Apple Sign-In (iOS)');
+
+            User? appleUser;
+            Session? appleSession;
 
             try {
               final credential = await SignInWithApple.getAppleIDCredential(
@@ -1113,61 +1111,27 @@ class _ContinueScreenState extends State<ContinueScreen> {
                 ],
               );
 
-              if (credential.identityToken != null) {
-                final response = await supabase.auth.signInWithIdToken(
-                  provider: OAuthProvider.apple,
-                  idToken: credential.identityToken!,
-                );
+              final identityToken = credential.identityToken;
+              if (identityToken == null) {
+                throw Exception('Apple did not return an identity token');
+              }
 
-                if (response.user != null) {
-                  debugPrint(
-                    '✅ Native Apple sign-in successful (Continue screen)',
+              final response = await supabase.auth.signInWithIdToken(
+                provider: OAuthProvider.apple,
+                idToken: identityToken,
+              );
+
+              appleUser = response.user;
+              appleSession = response.session;
+
+              if (appleUser != null && credential.authorizationCode.isNotEmpty) {
+                try {
+                  await supabase.functions.invoke(
+                    'save-apple-auth-code',
+                    body: {'authorizationCode': credential.authorizationCode},
                   );
-
-                  if (credential.authorizationCode.isNotEmpty) {
-                    try {
-                      await supabase.functions.invoke(
-                        'save-apple-auth-code',
-                        body: {
-                          'authorizationCode': credential.authorizationCode,
-                        },
-                      );
-                    } catch (e) {
-                      debugPrint(
-                        '⚠️ Failed to save Apple authorization code: $e',
-                      );
-                    }
-                  }
-
-                  await SessionManager.saveUserProfile(
-                    email: email,
-                    userId: response.user!.id,
-                    name:
-                        response.user!.userMetadata?['full_name'] ??
-                        email.split('@').first,
-                    photo: response.user!.userMetadata?['avatar_url'],
-                    roles: role.isNotEmpty ? [role] : [],
-                    rememberMe: true,
-                    provider: 'apple',
-                    refreshToken: response.session?.refreshToken,
-                    accessToken: response.session?.accessToken,
-                  );
-
-                  if (role.isNotEmpty) {
-                    await _addToAvailableProfiles(
-                      email: email,
-                      role: role,
-                      userId: response.user!.id,
-                      photo: response.user!.userMetadata?['avatar_url'],
-                    );
-                  }
-
-                  await SessionManager.setCurrentUser(email);
-                  if (role.isNotEmpty) {
-                    await SessionManager.saveCurrentRole(role);
-                  }
-
-                  return _OAuthAttemptResult.success;
+                } catch (e) {
+                  debugPrint('⚠️ Failed to save Apple authorization code: $e');
                 }
               }
             } on SignInWithAppleAuthorizationException catch (e) {
@@ -1181,6 +1145,23 @@ class _ContinueScreenState extends State<ContinueScreen> {
             } catch (e) {
               debugPrint('⚠️ Native Apple Sign-In failed: $e');
             }
+
+            if (appleUser != null) {
+              if (!await _matchesSavedEmail(appleUser, email, 'Apple')) {
+                return _OAuthAttemptResult.cancelled;
+              }
+
+              await _finishNativeLogin(
+                email: email,
+                role: role,
+                user: appleUser,
+                session: appleSession,
+                provider: 'apple',
+              );
+
+              debugPrint('✅ Continue screen: Apple profile saved');
+              return _OAuthAttemptResult.success;
+            }
           }
 
           debugPrint('🔐 Continue screen - using browser OAuth for Apple');
@@ -1188,6 +1169,9 @@ class _ContinueScreenState extends State<ContinueScreen> {
             OAuthProvider.apple,
             redirectTo: _env.getRedirectUrl(),
             scopes: 'email name',
+            authScreenLaunchMode: kIsWeb
+                ? LaunchMode.platformDefault
+                : LaunchMode.inAppBrowserView,
           );
           SessionManager.setLocationContinuesc(true);
           break;
@@ -1226,6 +1210,80 @@ class _ContinueScreenState extends State<ContinueScreen> {
     } catch (e) {
       debugPrint('OAuth error: $e');
       return _OAuthAttemptResult.failed;
+    }
+  }
+
+  /// After a native sign-in: checks that the account the user picked is the
+  /// SAME account as the saved profile that was tapped. If not, signs out,
+  /// shows a message and returns false (so profiles never get mixed up).
+  Future<bool> _matchesSavedEmail(
+    User? user,
+    String savedEmail,
+    String provider,
+  ) async {
+    final signedInEmail = user?.email?.trim().toLowerCase();
+    if (signedInEmail != null &&
+        signedInEmail == savedEmail.trim().toLowerCase()) {
+      return true;
+    }
+
+    try {
+      await supabase.auth.signOut();
+    } catch (e) {
+      debugPrint('⚠️ signOut after account mismatch failed: $e');
+    }
+
+    if (mounted) {
+      await showCustomAlert(
+        context: context,
+        title: "Different Account",
+        message: signedInEmail == null
+            ? "$provider did not share your email address, so we could not confirm this profile ($savedEmail). Please try again or use another sign-in method."
+            : "You signed in with a different $provider account than the saved profile ($savedEmail). Please choose the same account, or use \"Use another profile\".",
+        isError: true,
+      );
+    }
+    return false;
+  }
+
+  /// Saves everything after a successful native sign-in
+  /// (profile, available profiles, current user, current role).
+  Future<void> _finishNativeLogin({
+    required String email,
+    required String role,
+    required User user,
+    required Session? session,
+    required String provider,
+    String? name,
+    String? photo,
+  }) async {
+    final metaName = user.userMetadata?['full_name']?.toString();
+    final metaPhoto = user.userMetadata?['avatar_url']?.toString();
+
+    await SessionManager.saveUserProfile(
+      email: email,
+      userId: user.id,
+      name: metaName ?? name ?? email.split('@').first,
+      photo: metaPhoto ?? photo,
+      roles: role.isNotEmpty ? [role] : [],
+      rememberMe: true,
+      provider: provider,
+      refreshToken: session?.refreshToken,
+      accessToken: session?.accessToken,
+    );
+
+    if (role.isNotEmpty) {
+      await _addToAvailableProfiles(
+        email: email,
+        role: role,
+        userId: user.id,
+        photo: photo ?? metaPhoto,
+      );
+    }
+
+    await SessionManager.setCurrentUser(email);
+    if (role.isNotEmpty) {
+      await SessionManager.saveCurrentRole(role);
     }
   }
 
@@ -1331,10 +1389,15 @@ class _ContinueScreenState extends State<ContinueScreen> {
           height: 18,
         );
       case 'apple':
+        // Black in light mode, white in dark mode (always readable)
         return SvgPicture.asset(
           'assets/icons/apple.svg',
           width: 20,
           height: 20,
+          colorFilter: ColorFilter.mode(
+            isDark ? Colors.white : Colors.black,
+            BlendMode.srcIn,
+          ),
         );
       case 'email':
         return Icon(Icons.email_rounded, size: 18, color: color);
@@ -1841,6 +1904,10 @@ class _ContinueScreenState extends State<ContinueScreen> {
     final isOAuth = provider != 'email';
     final isDark = context.isDarkMode;
 
+    // The OAuth avatar background is light grey in light mode, so the
+    // letter / icon must not be white there.
+    final Color oauthFg = isDark ? Colors.white : Colors.grey.shade700;
+
     if (isOAuth) {
       return Container(
         width: 70,
@@ -1851,44 +1918,46 @@ class _ContinueScreenState extends State<ContinueScreen> {
         ),
         child: Center(
           child: provider == 'google'
-              ? const Text(
+              ? Text(
                   'G',
                   style: TextStyle(
-                    color: Colors.white,
+                    color: oauthFg,
                     fontSize: 24,
                     fontWeight: FontWeight.bold,
                   ),
                 )
               : provider == 'facebook'
-              ? const Text(
+              ? Text(
                   'f',
                   style: TextStyle(
-                    color: Colors.white,
+                    color: oauthFg,
                     fontSize: 28,
                     fontWeight: FontWeight.bold,
                   ),
                 )
               : provider == 'apple'
-              ? const Icon(Icons.apple, color: Colors.white, size: 28)
-              : const Icon(Icons.email, color: Colors.white, size: 24),
+              ? Icon(Icons.apple, color: oauthFg, size: 28)
+              : Icon(Icons.email, color: oauthFg, size: 24),
         ),
       );
     }
+
+    final String initial = displayName.isNotEmpty
+        ? displayName[0].toUpperCase()
+        : '?';
 
     return Container(
       width: 70,
       height: 70,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        color: isDark
-            ? Colors.grey[800]
-            : Colors.blueAccent.withValues(alpha: 0.2),
+        color: isDark ? Colors.grey[800] : Colors.blueAccent,
       ),
       child: Center(
         child: Text(
-          displayName[0].toUpperCase(),
-          style: TextStyle(
-            color: isDark ? Colors.white : Colors.white,
+          initial,
+          style: const TextStyle(
+            color: Colors.white,
             fontWeight: FontWeight.bold,
             fontSize: 24,
           ),
@@ -1930,6 +1999,7 @@ class _ContinueScreenState extends State<ContinueScreen> {
   }
 
   void _deselectAllProfiles() {
+    if (!mounted) return;
     setState(() {
       _selectedProfiles.clear();
       _selectedCount = 0;
@@ -1940,12 +2010,14 @@ class _ContinueScreenState extends State<ContinueScreen> {
   Future<void> _removeSelectedProfiles() async {
     if (_selectedProfiles.isEmpty) return;
 
+    final isDarkMode = context.isDarkMode;
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        backgroundColor: context.isDarkMode
-            ? const Color(0xFF1E1E1E)
-            : const Color(0xFF1C1F26),
+        // Was a dark background in light mode too (dark text on dark
+        // background = unreadable). Now theme aware.
+        backgroundColor: isDarkMode ? const Color(0xFF1E1E1E) : Colors.white,
         title: Text(
           "Remove Selected Profiles?",
           style: TextStyle(color: context.textColor),
@@ -1996,6 +2068,7 @@ class _ContinueScreenState extends State<ContinueScreen> {
         await SessionManager.removeProfile(email);
       }
 
+      if (!mounted) return;
       await _loadProfiles();
       _deselectAllProfiles();
 
@@ -2359,7 +2432,6 @@ class _ContinueScreenState extends State<ContinueScreen> {
     );
   }
 
-  /// Web: open the static legal page (/privacy, /terms) so the user sees the
   /// Page footer: Privacy Policy · Terms of Service · Help (+ app version)
   Widget _buildWebFooter() {
     final secondaryTextColor = context.secondaryTextColor;
@@ -2391,7 +2463,12 @@ class _ContinueScreenState extends State<ContinueScreen> {
         children: [
           link('Privacy Policy', () => openLegalPage(context, '/privacy')),
           link('Terms of Service', () => openLegalPage(context, '/terms')),
-          link('Help', () => context.go('/help')),
+          link(
+            'Help',
+            () => context.push(
+              '/help?from=${Uri.encodeComponent('/continue')}',
+            ),
+          ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Text(
@@ -2992,7 +3069,9 @@ class _ContinueScreenState extends State<ContinueScreen> {
               ),
               const SizedBox(width: 8),
               TextButton(
-                onPressed: () => context.go('/help'),
+                onPressed: () => context.push(
+                  '/help?from=${Uri.encodeComponent('/continue')}',
+                ),
                 child: Text(
                   'Help',
                   style: TextStyle(color: secondaryTextColor),
@@ -3088,7 +3167,7 @@ class _SecurityCompliantPasswordDialogState
     final double calculatedWidth = dialogWidth.clamp(300.0, 400.0).toDouble();
 
     return Dialog(
-      backgroundColor: isDark ? backgroundColor : backgroundColor,
+      backgroundColor: backgroundColor,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       insetPadding: EdgeInsets.symmetric(
         horizontal: isWeb ? (screenSize.width - calculatedWidth) / 2 : 20,
@@ -3098,7 +3177,7 @@ class _SecurityCompliantPasswordDialogState
         width: calculatedWidth,
         padding: EdgeInsets.all(isWeb ? 24 : 20),
         decoration: BoxDecoration(
-          color: isDark ? backgroundColor : backgroundColor,
+          color: backgroundColor,
           borderRadius: BorderRadius.circular(16),
         ),
         child: SingleChildScrollView(
@@ -3300,10 +3379,11 @@ class _SecurityCompliantPasswordDialogState
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Text(
+                            // Was always white (invisible in light mode).
+                            Text(
                               'Auto-login enabled',
                               style: TextStyle(
-                                color: Colors.white,
+                                color: textColor,
                                 fontSize: 12,
                                 fontWeight: FontWeight.w500,
                               ),
@@ -3331,10 +3411,9 @@ class _SecurityCompliantPasswordDialogState
                           ? Colors.white70
                           : Colors.grey.shade600,
                     ),
-                    child: const Text(
-                      'Cancel',
-                      style: TextStyle(color: Colors.white70),
-                    ),
+                    // Was a fixed white70 colour (invisible in light mode);
+                    // now it follows foregroundColor above.
+                    child: const Text('Cancel'),
                   ),
                   const SizedBox(width: 10),
                   ElevatedButton(
