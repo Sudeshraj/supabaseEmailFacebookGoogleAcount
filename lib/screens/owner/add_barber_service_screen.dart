@@ -96,6 +96,9 @@ class _AddBarberServiceScreenState extends State<AddBarberServiceScreen> {
 
   // For search/filter
   final TextEditingController _searchController = TextEditingController();
+
+  // ✅ Web scroll controller (scrollbar at the far-right edge of the screen)
+  final ScrollController _scrollController = ScrollController();
   String _searchQuery = '';
   String _selectedCategory = 'all';
 
@@ -179,6 +182,7 @@ class _AddBarberServiceScreenState extends State<AddBarberServiceScreen> {
   @override
   void dispose() {
     _searchController.dispose();
+    _scrollController.dispose();
     super.dispose();
   }
 
@@ -1011,6 +1015,9 @@ class _AddBarberServiceScreenState extends State<AddBarberServiceScreen> {
       body: SafeArea(
         child: _isLoading
             ? Center(child: CircularProgressIndicator(color: primaryColor))
+            : (_isWeb && _showServices)
+            // ✅ Web: scrollbar spans the full screen width (far-right edge)
+            ? _buildWebScrollBody(padding, selectedCount)
             : Align(
                 alignment: Alignment.topCenter,
                 child: ConstrainedBox(
@@ -1071,6 +1078,44 @@ class _AddBarberServiceScreenState extends State<AddBarberServiceScreen> {
                     ),
             )
           : null,
+    );
+  }
+
+  // ============================================================
+  // ✅ WEB SCROLL BODY
+  //    Scrollbar + ScrollView span the FULL screen width, so the scrollbar
+  //    sits at the far-right edge. The 1200px max-width centering is applied
+  //    INSIDE the scroll view, so the content looks exactly the same.
+  // ============================================================
+  Widget _buildWebScrollBody(double padding, int selectedCount) {
+    return Scrollbar(
+      controller: _scrollController,
+      thumbVisibility: true,
+      trackVisibility: true,
+      thickness: 8.0,
+      radius: const Radius.circular(10),
+      scrollbarOrientation: ScrollbarOrientation.right,
+      child: SingleChildScrollView(
+        controller: _scrollController,
+        physics: const AlwaysScrollableScrollPhysics(),
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1200),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (_canSetRole) _buildRoleCard(padding),
+                _buildSearchAndFilterBar(padding),
+                if (_filteredServices.isEmpty)
+                  _buildEmptyState()
+                else
+                  _buildServicesList(padding, selectedCount),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 

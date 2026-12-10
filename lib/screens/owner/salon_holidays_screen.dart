@@ -434,11 +434,6 @@ class _SalonHolidaysScreenState extends State<SalonHolidaysScreen> {
             onPressed: _addHoliday,
             tooltip: 'Add Holiday',
           ),
-          IconButton(
-            icon: const Icon(Icons.refresh, color: Colors.white),
-            onPressed: _loadHolidays,
-            tooltip: 'Refresh',
-          ),
         ],
       ),
       body: SafeArea(
@@ -453,22 +448,27 @@ class _SalonHolidaysScreenState extends State<SalonHolidaysScreen> {
     );
   }
 
+  /// Scrollbar + ScrollView span the FULL screen width (scrollbar sits at the
+  /// far-right edge, same as the employee dashboard). The 1200px max-width
+  /// centering is applied INSIDE the scroll view.
   Widget _buildWebLayout() {
-    return Center(
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 1200),
-        child: Scrollbar(
-          controller: _scrollController,
-          thumbVisibility: true,
-          trackVisibility: true,
-          thickness: 8.0,
-          radius: const Radius.circular(10),
-          scrollbarOrientation: ScrollbarOrientation.right,
-          child: SingleChildScrollView(
-            controller: _scrollController,
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.all(24),
-            child: _buildContent(),
+    return Scrollbar(
+      controller: _scrollController,
+      thumbVisibility: true,
+      trackVisibility: true,
+      thickness: 8.0,
+      radius: const Radius.circular(10),
+      scrollbarOrientation: ScrollbarOrientation.right,
+      child: SingleChildScrollView(
+        controller: _scrollController,
+        physics: const AlwaysScrollableScrollPhysics(),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1200),
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: _buildContent(),
+            ),
           ),
         ),
       ),

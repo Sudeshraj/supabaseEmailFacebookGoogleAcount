@@ -1668,25 +1668,43 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
     final grouped = _groupByCategory(filteredServices);
     final entries = grouped.entries.toList();
 
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Wrap(
-          spacing: 16,
-          runSpacing: 0,
-          crossAxisAlignment: WrapCrossAlignment.start,
-          children: List.generate(entries.length, (i) {
-            return SizedBox(
-              width: 380,
-              child: _buildCategorySection(
-                entries[i].key,
-                entries[i].value,
-                i,
+    // Scrollbar spans the full screen width (far-right edge). The 1200px
+    // centering is applied via horizontal padding, so content looks the same.
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final double side =
+            ((constraints.maxWidth - 1200) / 2).clamp(0.0, double.infinity);
+
+        return Scrollbar(
+          controller: _scrollController,
+          thumbVisibility: true,
+          trackVisibility: true,
+          thickness: 8.0,
+          radius: const Radius.circular(10),
+          scrollbarOrientation: ScrollbarOrientation.right,
+          child: ListView(
+            controller: _scrollController,
+            padding: EdgeInsets.symmetric(horizontal: side + 16, vertical: 16),
+            children: [
+              Wrap(
+                spacing: 16,
+                runSpacing: 0,
+                crossAxisAlignment: WrapCrossAlignment.start,
+                children: List.generate(entries.length, (i) {
+                  return SizedBox(
+                    width: 380,
+                    child: _buildCategorySection(
+                      entries[i].key,
+                      entries[i].value,
+                      i,
+                    ),
+                  );
+                }),
               ),
-            );
-          }),
-        ),
-      ],
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -1809,25 +1827,33 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
   Widget _buildWebLayout() {
     final isDark = context.isDarkMode;
 
+    // Header (role banner + search) stays centered at max 1200px.
+    // The scrollable list below spans the FULL screen width so the scrollbar
+    // sits at the far-right edge of the screen.
     return Container(
       color: isDark ? const Color(0xFF121212) : Colors.white,
-      child: Center(
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 1200),
-          child: Column(
-            children: [
-              _buildRoleBanner(),
-              _buildSearchAndFilter(),
-              Expanded(
-                child: RefreshIndicator(
-                  onRefresh: _loadData,
-                  color: AppTheme.primary,
-                  child: _buildWebView(),
-                ),
+      child: Column(
+        children: [
+          Center(
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 1200),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _buildRoleBanner(),
+                  _buildSearchAndFilter(),
+                ],
               ),
-            ],
+            ),
           ),
-        ),
+          Expanded(
+            child: RefreshIndicator(
+              onRefresh: _loadData,
+              color: AppTheme.primary,
+              child: _buildWebView(),
+            ),
+          ),
+        ],
       ),
     );
   }

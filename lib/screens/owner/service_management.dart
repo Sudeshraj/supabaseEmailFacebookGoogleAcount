@@ -3300,18 +3300,39 @@ class _ServiceManagementScreenState extends State<ServiceManagementScreen> {
   Widget _buildWebLayout() {
     final isDark = context.isDarkMode;
 
+    // Scrollbar + ScrollView span the FULL screen width (scrollbar sits at the
+    // far-right edge). The 1200px max-width centering is applied INSIDE the
+    // scroll view via horizontal padding, so the content looks the same.
     return Container(
       color: isDark ? const Color(0xFF121212) : Colors.white,
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1200),
-          child: CustomScrollView(
-            slivers: [
-              SliverToBoxAdapter(child: _buildSearchAndFilter()),
-              _buildWebViewSliver(),
-            ],
-          ),
-        ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final double side = ((constraints.maxWidth - 1200) / 2)
+              .clamp(0.0, double.infinity);
+
+          return Scrollbar(
+            controller: _scrollController,
+            thumbVisibility: true,
+            trackVisibility: true,
+            thickness: 8.0,
+            radius: const Radius.circular(10),
+            scrollbarOrientation: ScrollbarOrientation.right,
+            child: CustomScrollView(
+              controller: _scrollController,
+              physics: const AlwaysScrollableScrollPhysics(),
+              slivers: [
+                SliverPadding(
+                  padding: EdgeInsets.symmetric(horizontal: side),
+                  sliver: SliverToBoxAdapter(child: _buildSearchAndFilter()),
+                ),
+                SliverPadding(
+                  padding: EdgeInsets.symmetric(horizontal: side),
+                  sliver: _buildWebViewSliver(),
+                ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }

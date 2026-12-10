@@ -2139,17 +2139,27 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
         child: const Icon(Icons.add),
       ),
       body: SafeArea(
-        child: CustomScrollView(
-          slivers: [
-            SliverToBoxAdapter(
-              child: _buildFiltersSection(_isWeb, padding),
-            ),
-            SliverFillRemaining(
-              hasScrollBody: true,
-              child: _buildMainContent(_isWeb, padding),
-            ),
-          ],
-        ),
+        // ✅ WEB: the filters stay on top and the list below has its OWN
+        // scroll bar at the right edge of the screen (a Scrollbar nested in
+        // an outer CustomScrollView was not shown). MOBILE: unchanged.
+        child: _isWeb
+            ? Column(
+                children: [
+                  _buildFiltersSection(_isWeb, padding),
+                  Expanded(child: _buildMainContent(_isWeb, padding)),
+                ],
+              )
+            : CustomScrollView(
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: _buildFiltersSection(_isWeb, padding),
+                  ),
+                  SliverFillRemaining(
+                    hasScrollBody: true,
+                    child: _buildMainContent(_isWeb, padding),
+                  ),
+                ],
+              ),
       ),
     );
   }
@@ -2434,6 +2444,9 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
       );
     }
 
+    // ✅ WEB: always-visible scroll bar. The default (automatic) scroll bar
+    // of the scroll behavior is switched off for this list, so only this one
+    // Scrollbar (same controller) is drawn.
     return isWeb
         ? Scrollbar(
             controller: _scrollController,
@@ -2442,11 +2455,16 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
             thickness: 8.0,
             radius: const Radius.circular(10),
             scrollbarOrientation: ScrollbarOrientation.right,
-            child: SingleChildScrollView(
-              controller: _scrollController,
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: EdgeInsets.all(padding),
-              child: _buildWebContent(),
+            child: ScrollConfiguration(
+              behavior: ScrollConfiguration.of(context).copyWith(
+                scrollbars: false,
+              ),
+              child: SingleChildScrollView(
+                controller: _scrollController,
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: EdgeInsets.all(padding),
+                child: _buildWebContent(),
+              ),
             ),
           )
         : _buildMobileContent();

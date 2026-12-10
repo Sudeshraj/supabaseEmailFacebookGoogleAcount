@@ -1,3 +1,9 @@
+// Barber List Screen (owner)
+//  - one scroll view: stats row (web) + barber tiles
+//  - web: scrollbar always visible at the far-right edge of the screen
+//  - tiles: 1 per row on phones, up to 3 per row on web, all equal size
+//  - pull-down refresh (no refresh button in the AppBar)
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:go_router/go_router.dart';
@@ -19,6 +25,9 @@ class BarberListScreen extends StatefulWidget {
 class _BarberListScreenState extends State<BarberListScreen> {
   final supabase = Supabase.instance.client;
 
+  // max content width on web (stats + tiles are centered inside this)
+  static const double _kMaxContentWidth = 1300;
+
   bool _isLoading = true;
   String? _selectedFilter = 'all';
 
@@ -28,7 +37,7 @@ class _BarberListScreenState extends State<BarberListScreen> {
 
   final ScrollController _scrollController = ScrollController();
 
-  // ✅ NEW: Dynamic barber role id (loaded once, cached)
+  // ✅ Dynamic barber role id (loaded once, cached)
   int? _barberRoleId;
 
   @override
@@ -48,7 +57,7 @@ class _BarberListScreenState extends State<BarberListScreen> {
   }
 
   // ============================================================
-  // ✅ NEW: Load role ids once (barber = ?)
+  // ✅ Load role ids once (barber = ?)
   // ============================================================
   Future<void> _loadRoleIds() async {
     try {
@@ -99,7 +108,8 @@ class _BarberListScreenState extends State<BarberListScreen> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.badge, color: isDark ? Colors.deepPurple[200] : color, size: 12),
+          Icon(Icons.badge,
+              color: isDark ? Colors.deepPurple[200] : color, size: 12),
           const SizedBox(width: 4),
           Text(
             label,
@@ -121,10 +131,8 @@ class _BarberListScreenState extends State<BarberListScreen> {
   }
 
   // ============================================================
-  // ✅ STATUS MAPPING (NEW: single source of truth)
+  // ✅ STATUS MAPPING (single source of truth)
   // ============================================================
-  /// Map raw (salon_barbers.status, user_roles.status, profile flags)
-  /// into a stable, filterable status.
   String _resolveStatus({
     required String salonBarberStatus,
     required String roleStatus,
@@ -135,7 +143,6 @@ class _BarberListScreenState extends State<BarberListScreen> {
     if (isProfileBlocked) return 'blocked';
 
     // 2. Role status: map unknown values → known filterable values
-    //    scheduled_for_deletion → inactive (barber still visible, not bookable)
     String status = salonBarberStatus;
     switch (roleStatus) {
       case 'active':
@@ -145,11 +152,9 @@ class _BarberListScreenState extends State<BarberListScreen> {
         status = roleStatus;
         break;
       case 'scheduled_for_deletion':
-        // Treat as inactive for UI/filter purposes
         if (status == 'active') status = 'inactive';
         break;
       default:
-        // Unknown role status → keep salon status (defensive)
         break;
     }
 
@@ -189,7 +194,6 @@ class _BarberListScreenState extends State<BarberListScreen> {
       return;
     }
 
-    // ✅ Ensure role id is loaded (safety net for refresh button)
     if (_barberRoleId == null) {
       await _loadRoleIds();
     }
@@ -199,7 +203,8 @@ class _BarberListScreenState extends State<BarberListScreen> {
     try {
       final salonBarbersResponse = await supabase
           .from('salon_barbers')
-          .select('id, barber_id, status, joined_at, staff_role, takes_appointments')
+          .select(
+              'id, barber_id, status, joined_at, staff_role, takes_appointments')
           .eq('salon_id', salonIdInt)
           .order('joined_at', ascending: false);
 
@@ -242,9 +247,8 @@ class _BarberListScreenState extends State<BarberListScreen> {
       }
 
       // ✅ Single query for all service counts (no N+1)
-      final salonBarberIds = salonBarbersResponse
-          .map((sb) => sb['id'] as int)
-          .toList();
+      final salonBarberIds =
+          salonBarbersResponse.map((sb) => sb['id'] as int).toList();
 
       final Map<int, int> countBySalonBarberId = {};
       if (salonBarberIds.isNotEmpty) {
@@ -261,8 +265,7 @@ class _BarberListScreenState extends State<BarberListScreen> {
 
       final Map<String, int> serviceCountMap = {};
       for (var sb in salonBarbersResponse) {
-        serviceCountMap[sb['barber_id']] =
-            countBySalonBarberId[sb['id']] ?? 0;
+        serviceCountMap[sb['barber_id']] = countBySalonBarberId[sb['id']] ?? 0;
       }
 
       final List<Map<String, dynamic>> combinedList = [];
@@ -274,7 +277,6 @@ class _BarberListScreenState extends State<BarberListScreen> {
         final isProfileActive = profile['is_active'] ?? true;
         final isProfileBlocked = profile['is_blocked'] ?? false;
 
-        // ✅ Use centralized status resolver
         final actualStatus = _resolveStatus(
           salonBarberStatus: sb['status'] ?? 'active',
           roleStatus: roleStatus,
@@ -298,7 +300,6 @@ class _BarberListScreenState extends State<BarberListScreen> {
         });
       }
 
-      // ✅ Apply filter
       final filteredList = _applyFilterToList(combinedList, _selectedFilter);
 
       if (mounted) {
@@ -326,9 +327,6 @@ class _BarberListScreenState extends State<BarberListScreen> {
     return source.where((b) => b['status'] == filter).toList();
   }
 
-  // ============================================================
-  // ✅ APPLY FILTER (without reloading from server)
-  // ============================================================
   void _applyFilter() {
     setState(() {
       _filteredBarbers = _applyFilterToList(_allBarbers, _selectedFilter);
@@ -348,7 +346,6 @@ class _BarberListScreenState extends State<BarberListScreen> {
       if (idx != -1) {
         _allBarbers[idx]['status'] = newStatus;
       }
-      // ✅ Apply filter in same setState (no double rebuild)
       _filteredBarbers = _applyFilterToList(_allBarbers, _selectedFilter);
     });
   }
@@ -357,14 +354,12 @@ class _BarberListScreenState extends State<BarberListScreen> {
   // ✅ BARBER ACTIONS
   // ============================================================
 
-  /// ✅ Activate barber (blocked check: client-side fast, server-side safe)
   Future<void> _activateBarber(
     int salonBarberId,
     String barberName,
     String barberId,
   ) async {
     try {
-      // ✅ Fast client-side check (uses cached data, no round trip)
       final cached = _allBarbers.firstWhere(
         (b) => b['salon_barber_id'] == salonBarberId,
         orElse: () => <String, dynamic>{},
@@ -378,7 +373,6 @@ class _BarberListScreenState extends State<BarberListScreen> {
         return;
       }
 
-      // ✅ Server-side safety check (in case block happened mid-session)
       final profileCheck = await supabase
           .from('profiles')
           .select('is_blocked')
@@ -396,9 +390,7 @@ class _BarberListScreenState extends State<BarberListScreen> {
 
       await supabase
           .from('salon_barbers')
-          .update({'status': 'active'})
-          .eq('id', salonBarberId);
-
+          .update({'status': 'active'}).eq('id', salonBarberId);
 
       _updateLocalBarberStatus(salonBarberId, 'active');
       if (mounted) context.showSuccessSnackBar('✅ $barberName activated');
@@ -461,9 +453,7 @@ class _BarberListScreenState extends State<BarberListScreen> {
       try {
         await supabase
             .from('salon_barbers')
-            .update({'status': 'inactive'})
-            .eq('id', salonBarberId);
-
+            .update({'status': 'inactive'}).eq('id', salonBarberId);
 
         _updateLocalBarberStatus(salonBarberId, 'inactive');
         if (mounted) context.showWarningSnackBar('⏸️ $barberName deactivated');
@@ -493,9 +483,7 @@ class _BarberListScreenState extends State<BarberListScreen> {
       try {
         await supabase
             .from('salon_barbers')
-            .update({'status': 'deleted'})
-            .eq('id', salonBarberId);
-
+            .update({'status': 'deleted'}).eq('id', salonBarberId);
 
         _updateLocalBarberStatus(salonBarberId, 'deleted');
         if (mounted) context.showErrorSnackBar('🗑️ $barberName deleted');
@@ -506,14 +494,12 @@ class _BarberListScreenState extends State<BarberListScreen> {
     }
   }
 
-  /// ✅ Restore barber to inactive (blocked check first)
   Future<void> _restoreBarber(
     int salonBarberId,
     String barberName,
     String barberId,
   ) async {
     try {
-      // ✅ Fast client-side check
       final cached = _allBarbers.firstWhere(
         (b) => b['salon_barber_id'] == salonBarberId,
         orElse: () => <String, dynamic>{},
@@ -527,7 +513,6 @@ class _BarberListScreenState extends State<BarberListScreen> {
         return;
       }
 
-      // ✅ Server-side safety check
       final profileCheck = await supabase
           .from('profiles')
           .select('is_blocked')
@@ -546,6 +531,7 @@ class _BarberListScreenState extends State<BarberListScreen> {
       debugPrint('❌ Error checking blocked status: $e');
     }
 
+    if (!mounted) return;
     final confirm = await _showConfirmDialog(
       title: 'Restore Barber',
       message: 'Restore $barberName to inactive status?',
@@ -557,9 +543,7 @@ class _BarberListScreenState extends State<BarberListScreen> {
       try {
         await supabase
             .from('salon_barbers')
-            .update({'status': 'inactive'})
-            .eq('id', salonBarberId);
-
+            .update({'status': 'inactive'}).eq('id', salonBarberId);
 
         _updateLocalBarberStatus(salonBarberId, 'inactive');
         if (mounted) context.showSnackBar('🔄 $barberName restored');
@@ -666,13 +650,11 @@ class _BarberListScreenState extends State<BarberListScreen> {
       case 'blocked':
         return 'Blocked';
       default:
-        // ✅ Safe fallback (shouldn't hit anymore with _resolveStatus)
         return status
             .replaceAll('_', ' ')
             .split(' ')
-            .map((w) => w.isEmpty
-                ? w
-                : '${w[0].toUpperCase()}${w.substring(1)}')
+            .map((w) =>
+                w.isEmpty ? w : '${w[0].toUpperCase()}${w.substring(1)}')
             .join(' ');
     }
   }
@@ -713,7 +695,6 @@ class _BarberListScreenState extends State<BarberListScreen> {
   @override
   Widget build(BuildContext context) {
     final isWeb = context.isWeb;
-    final isTablet = context.isTablet;
 
     return Scaffold(
       backgroundColor: context.backgroundColor,
@@ -740,11 +721,7 @@ class _BarberListScreenState extends State<BarberListScreen> {
             onPressed: _showFilterDialog,
             tooltip: 'Filter',
           ),
-          IconButton(
-            icon: const Icon(Icons.refresh, color: Colors.white),
-            onPressed: _loadData,
-            tooltip: 'Refresh',
-          ),
+          // ✅ refresh button removed (pull-down refresh still works)
           IconButton(
             icon: const Icon(Icons.person_add, color: Colors.white),
             onPressed: () =>
@@ -758,15 +735,7 @@ class _BarberListScreenState extends State<BarberListScreen> {
             ? Center(child: CircularProgressIndicator(color: AppTheme.primary))
             : _allBarbers.isEmpty
                 ? _buildEmptyState()
-                : isWeb
-                    ? _buildDesktopView()
-                    : RefreshIndicator(
-                        onRefresh: _loadData,
-                        color: AppTheme.primary,
-                        child: isTablet
-                            ? _buildTabletView()
-                            : _buildMobileView(),
-                      ),
+                : _buildList(),
       ),
     );
   }
@@ -838,9 +807,117 @@ class _BarberListScreenState extends State<BarberListScreen> {
   }
 
   // ============================================================
-  // ✅ DESKTOP VIEW
+  // ✅ LIST: ONE scroll view (stats on web + equal-size tile grid)
   // ============================================================
-  Widget _buildDesktopView() {
+  Widget _buildList() {
+    return LayoutBuilder(
+      builder: (context, cons) {
+        final screenW = cons.maxWidth;
+        final isWeb = screenW > 800;
+        final contentW =
+            screenW < _kMaxContentWidth ? screenW : _kMaxContentWidth;
+
+        final side = isWeb ? 20.0 : 12.0;
+        const gap = 16.0;
+        const minTileWidth = 380.0;
+
+        final inner = contentW - side * 2;
+        final cols = screenW < 700
+            ? 1
+            : ((inner + gap) / (minTileWidth + gap)).floor().clamp(1, 3);
+
+        Widget tiles;
+        if (_filteredBarbers.isEmpty) {
+          tiles = _buildEmptyFilterState();
+        } else if (cols == 1) {
+          tiles = Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final b in _filteredBarbers)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: _buildBarberCard(b),
+                ),
+            ],
+          );
+        } else {
+          // rows of [cols] tiles: same width (Expanded) and same height
+          // (IntrinsicHeight + stretch). The last row keeps the tile width.
+          final rows = <Widget>[];
+          for (var i = 0; i < _filteredBarbers.length; i += cols) {
+            final slots = <Widget>[];
+            for (var c = 0; c < cols; c++) {
+              if (c > 0) slots.add(const SizedBox(width: gap));
+              final idx = i + c;
+              slots.add(Expanded(
+                child: idx < _filteredBarbers.length
+                    ? _buildBarberCard(_filteredBarbers[idx], stretch: true)
+                    : const SizedBox.shrink(),
+              ));
+            }
+            rows.add(
+              Padding(
+                padding: const EdgeInsets.only(bottom: gap),
+                child: IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: slots,
+                  ),
+                ),
+              ),
+            );
+          }
+          tiles = Column(children: rows);
+        }
+
+        Widget scroller = SingleChildScrollView(
+          controller: _scrollController,
+          physics: const AlwaysScrollableScrollPhysics(),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: _kMaxContentWidth),
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(side, 12, side, 32),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (isWeb) ...[
+                      _buildStatsRow(),
+                      const SizedBox(height: 16),
+                      _buildTitleRow(),
+                      const SizedBox(height: 12),
+                    ],
+                    tiles,
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+
+        // web: scrollbar always visible, at the far-right edge of the screen
+        if (isWeb) {
+          scroller = Scrollbar(
+            controller: _scrollController,
+            thumbVisibility: true,
+            trackVisibility: true,
+            thickness: 8.0,
+            radius: const Radius.circular(10),
+            scrollbarOrientation: ScrollbarOrientation.right,
+            child: scroller,
+          );
+        }
+
+        return RefreshIndicator(
+          onRefresh: _loadData,
+          color: AppTheme.primary,
+          child: scroller,
+        );
+      },
+    );
+  }
+
+  Widget _buildStatsRow() {
     final activeCount = _allBarbers.where((b) => b['status'] == 'active').length;
     final inactiveCount =
         _allBarbers.where((b) => b['status'] == 'inactive').length;
@@ -849,625 +926,73 @@ class _BarberListScreenState extends State<BarberListScreen> {
     final blockedCount =
         _allBarbers.where((b) => b['status'] == 'blocked').length;
 
-    return Center(
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 1200),
-        child: Scrollbar(
-          controller: _scrollController,
-          thumbVisibility: true,
-          trackVisibility: true,
-          thickness: 8.0,
-          radius: const Radius.circular(10),
-          scrollbarOrientation: ScrollbarOrientation.right,
-          child: SingleChildScrollView(
-            controller: _scrollController,
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: _buildStatCard(
-                        'Total Barbers',
-                        _allBarbers.length.toString(),
-                        Icons.people,
-                        Colors.blue,
-                      ),
-                    ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: _buildStatCard(
-                        'Active',
-                        activeCount.toString(),
-                        Icons.check_circle,
-                        AppTheme.success,
-                      ),
-                    ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: _buildStatCard(
-                        'Inactive',
-                        inactiveCount.toString(),
-                        Icons.pause_circle,
-                        AppTheme.warning,
-                      ),
-                    ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: _buildStatCard(
-                        'Deleted',
-                        deletedCount.toString(),
-                        Icons.delete,
-                        AppTheme.error,
-                      ),
-                    ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: _buildStatCard(
-                        'Blocked',
-                        blockedCount.toString(),
-                        Icons.block,
-                        Colors.purple,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 32),
-                Row(
-                  children: [
-                    Container(
-                      width: 4,
-                      height: 24,
-                      decoration: BoxDecoration(
-                        color: AppTheme.primary,
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Text(
-                      'All Barbers',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                        color: context.textColor,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppTheme.primary.withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Text(
-                        '${_filteredBarbers.length}',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                          color: AppTheme.primary,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 16,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppTheme.primary.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: AppTheme.primary.withValues(alpha: 0.2),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        flex: 4,
-                        child: Text(
-                          'BARBER',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 12,
-                            letterSpacing: 1,
-                            color: context.textColor,
-                          ),
-                        ),
-                      ),
-                      Expanded(
-                        flex: 3,
-                        child: Text(
-                          'CONTACT',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 12,
-                            letterSpacing: 1,
-                            color: context.textColor,
-                          ),
-                        ),
-                      ),
-                      Expanded(
-                        flex: 2,
-                        child: Text(
-                          'JOINED',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 12,
-                            letterSpacing: 1,
-                            color: context.textColor,
-                          ),
-                        ),
-                      ),
-                      Expanded(
-                        flex: 2,
-                        child: Text(
-                          'SERVICES',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 12,
-                            letterSpacing: 1,
-                            color: context.textColor,
-                          ),
-                        ),
-                      ),
-                      Expanded(
-                        flex: 2,
-                        child: Text(
-                          'STATUS',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 12,
-                            letterSpacing: 1,
-                            color: context.textColor,
-                          ),
-                        ),
-                      ),
-                      Expanded(
-                        flex: 4,
-                        child: Text(
-                          'ACTIONS',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 12,
-                            letterSpacing: 1,
-                            color: context.textColor,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 8),
-                if (_filteredBarbers.isEmpty)
-                  Padding(
-                    padding: const EdgeInsets.all(32),
-                    child: Center(
-                      child: Column(
-                        children: [
-                          Icon(
-                            Icons.filter_alt_off,
-                            size: 48,
-                            color: context.secondaryTextColor,
-                          ),
-                          const SizedBox(height: 12),
-                          Text(
-                            'No barbers match this filter',
-                            style: TextStyle(
-                              fontSize: 14,
-                              color: context.secondaryTextColor,
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-                          OutlinedButton.icon(
-                            onPressed: () {
-                              setState(() => _selectedFilter = 'all');
-                              _applyFilter();
-                            },
-                            icon: const Icon(Icons.clear, size: 18),
-                            label: const Text('Clear Filter'),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: AppTheme.primary,
-                              side: BorderSide(color: AppTheme.primary),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  )
-                else
-                  ..._filteredBarbers.asMap().entries.map(
-                        (entry) =>
-                            _buildDesktopBarberRow(entry.value, entry.key),
-                      ),
-              ],
+    return Row(
+      children: [
+        Expanded(
+          child: _buildStatCard('Total Barbers', _allBarbers.length.toString(),
+              Icons.people, Colors.blue),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: _buildStatCard('Active', activeCount.toString(),
+              Icons.check_circle, AppTheme.success),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: _buildStatCard('Inactive', inactiveCount.toString(),
+              Icons.pause_circle, AppTheme.warning),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: _buildStatCard('Deleted', deletedCount.toString(),
+              Icons.delete, AppTheme.error),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: _buildStatCard('Blocked', blockedCount.toString(),
+              Icons.block, Colors.purple),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTitleRow() {
+    return Row(
+      children: [
+        Container(
+          width: 4,
+          height: 22,
+          decoration: BoxDecoration(
+            color: AppTheme.primary,
+            borderRadius: BorderRadius.circular(2),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Text(
+          'All Barbers',
+          style: TextStyle(
+            fontSize: 18,
+            fontWeight: FontWeight.bold,
+            color: context.textColor,
+          ),
+        ),
+        const SizedBox(width: 8),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            color: AppTheme.primary.withValues(alpha: 0.1),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Text(
+            '${_filteredBarbers.length}',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.bold,
+              color: AppTheme.primary,
             ),
           ),
         ),
-      ),
-    );
-  }
-
-  // ============================================================
-  // ✅ DESKTOP BARBER ROW
-  // ============================================================
-  Widget _buildDesktopBarberRow(Map<String, dynamic> barber, int index) {
-    final status = barber['status'] ?? 'active';
-    final statusColor = _getStatusColor(status);
-    final statusText = _getStatusText(status);
-    final statusIcon = _getStatusIcon(status);
-    final avatarUrl = _avatarUrl(barber);
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-      decoration: BoxDecoration(
-        color: context.cardColor,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: context.dividerColor),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.03),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            flex: 4,
-            child: Row(
-              children: [
-                Stack(
-                  children: [
-                    CircleAvatar(
-                      radius: 24,
-                      backgroundColor: statusColor.withValues(alpha: 0.15),
-                      backgroundImage: avatarUrl != null
-                          ? CachedNetworkImageProvider(avatarUrl)
-                          : null,
-                      child: avatarUrl == null
-                          ? Text(
-                              _initial(barber['name']),
-                              style: TextStyle(
-                                color: statusColor,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 18,
-                              ),
-                            )
-                          : null,
-                    ),
-                    if (status != 'active')
-                      Positioned(
-                        bottom: 0,
-                        right: 0,
-                        child: Container(
-                          padding: const EdgeInsets.all(2),
-                          decoration: BoxDecoration(
-                            color: statusColor,
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: context.cardColor,
-                              width: 2,
-                            ),
-                          ),
-                          child: Icon(
-                            statusIcon,
-                            color: Colors.white,
-                            size: 10,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        barber['name'],
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 15,
-                          color: context.textColor,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        barber['email'],
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: context.secondaryTextColor,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      if (_roleLabel(barber) != null) ...[
-                        const SizedBox(height: 4),
-                        _buildRoleChip(_roleLabel(barber)!),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Expanded(
-            flex: 3,
-            child: Text(
-              barber['phone'] ?? 'No phone',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 13,
-                color: barber['phone'] == 'No phone'
-                    ? context.secondaryTextColor
-                    : context.textColor,
-              ),
-            ),
-          ),
-          Expanded(
-            flex: 2,
-            child: Text(
-              _formatDate(barber['joined_at']),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 13, color: context.textColor),
-            ),
-          ),
-          Expanded(
-            flex: 2,
-            child: Center(
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 4,
-                ),
-                decoration: BoxDecoration(
-                  color: Colors.blue.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Text(
-                  barber['takes_appointments'] == false
-                      ? '—'
-                      : '${barber['service_count']}',
-                  style: TextStyle(
-                    color: context.isDarkMode
-                        ? Colors.blue[300]
-                        : Colors.blue[700],
-                    fontWeight: FontWeight.bold,
-                    fontSize: 13,
-                  ),
-                ),
-              ),
-            ),
-          ),
-          Expanded(
-            flex: 2,
-            child: Center(
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                decoration: BoxDecoration(
-                  color: statusColor.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: statusColor.withValues(alpha: 0.3),
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(statusIcon, color: statusColor, size: 12),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        statusText,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: statusColor,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 11,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          Expanded(
-            flex: 4,
-            child: Wrap(
-              alignment: WrapAlignment.center,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                _buildDesktopActionButton(
-                  icon: Icons.edit,
-                  color: Colors.blue,
-                  tooltip: 'Role & Services',
-                  onTap: () => _editBarberServices(barber),
-                ),
-                _buildDesktopActionButton(
-                  icon: Icons.schedule,
-                  color: Colors.teal,
-                  tooltip: 'Schedule',
-                  onTap: () => _viewSchedule(barber),
-                ),
-                _buildDesktopActionButton(
-                  icon: Icons.beach_access,
-                  color: Colors.orange,
-                  tooltip: 'Leaves',
-                  onTap: () => _viewLeaves(barber),
-                ),
-                if (status == 'active')
-                  _buildDesktopActionButton(
-                    icon: Icons.pause_circle,
-                    color: AppTheme.warning,
-                    tooltip: 'Deactivate',
-                    onTap: () => _deactivateBarber(
-                      barber['salon_barber_id'],
-                      barber['name'],
-                      barber['id'],
-                    ),
-                  ),
-                if (status == 'inactive') ...[
-                  _buildDesktopActionButton(
-                    icon: Icons.play_circle,
-                    color: AppTheme.success,
-                    tooltip: 'Activate',
-                    onTap: () => _activateBarber(
-                      barber['salon_barber_id'],
-                      barber['name'],
-                      barber['id'],
-                    ),
-                  ),
-                  _buildDesktopActionButton(
-                    icon: Icons.delete,
-                    color: AppTheme.error,
-                    tooltip: 'Delete',
-                    onTap: () => _deleteBarber(
-                      barber['salon_barber_id'],
-                      barber['name'],
-                      barber['id'],
-                    ),
-                  ),
-                ],
-                if (status == 'deleted')
-                  _buildDesktopActionButton(
-                    icon: Icons.restore,
-                    color: Colors.blue,
-                    tooltip: 'Restore',
-                    onTap: () => _restoreBarber(
-                      barber['salon_barber_id'],
-                      barber['name'],
-                      barber['id'],
-                    ),
-                  ),
-                if (status == 'blocked')
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.purple.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(
-                        color: Colors.purple.withValues(alpha: 0.3),
-                      ),
-                    ),
-                    child: Text(
-                      'Contact Support',
-                      style: TextStyle(
-                        fontSize: 10,
-                        color: context.isDarkMode
-                            ? Colors.purple[300]
-                            : Colors.purple,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildDesktopActionButton({
-    required IconData icon,
-    required Color color,
-    required String tooltip,
-    required VoidCallback onTap,
-  }) {
-    return IconButton(
-      icon: Icon(icon, size: 20),
-      color: color,
-      onPressed: onTap,
-      tooltip: tooltip,
-      splashRadius: 20,
-      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 8),
-      constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-    );
-  }
-
-  // ============================================================
-  // ✅ TABLET VIEW
-  // ============================================================
-  Widget _buildTabletView() {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        const double pagePadding = 20;
-        const double spacing = 16;
-        const double maxCardWidth = 400;
-
-        final available = (constraints.maxWidth - pagePadding * 2).clamp(
-          1.0,
-          double.infinity,
-        );
-        final columns = (available / maxCardWidth).ceil().clamp(1, 4).toInt();
-        final cardWidth = (available - spacing * (columns - 1)) / columns;
-
-        return SingleChildScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.all(pagePadding),
-          child: _filteredBarbers.isEmpty
-              ? _buildEmptyFilterState()
-              : Wrap(
-                  spacing: spacing,
-                  runSpacing: 16,
-                  crossAxisAlignment: WrapCrossAlignment.start,
-                  children: _filteredBarbers
-                      .map(
-                        (barber) => SizedBox(
-                          width: cardWidth,
-                          child: _buildBarberCard(barber),
-                        ),
-                      )
-                      .toList(),
-                ),
-        );
-      },
-    );
-  }
-
-  // ============================================================
-  // ✅ MOBILE VIEW
-  // ============================================================
-  Widget _buildMobileView() {
-    if (_filteredBarbers.isEmpty) {
-      return SingleChildScrollView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        child: _buildEmptyFilterState(),
-      );
-    }
-
-    return ListView.builder(
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.all(16),
-      itemCount: _filteredBarbers.length,
-      itemBuilder: (context, index) {
-        return _buildBarberCard(_filteredBarbers[index]);
-      },
+      ],
     );
   }
 
@@ -1523,8 +1048,10 @@ class _BarberListScreenState extends State<BarberListScreen> {
 
   // ============================================================
   // ✅ BARBER CARD
+  // [stretch] = inside a web row: the card fills the row height and the
+  // action chips stay at the bottom of the tile.
   // ============================================================
-  Widget _buildBarberCard(Map<String, dynamic> barber) {
+  Widget _buildBarberCard(Map<String, dynamic> barber, {bool stretch = false}) {
     final status = barber['status'] ?? 'active';
     final statusColor = _getStatusColor(status);
     final statusText = _getStatusText(status);
@@ -1532,7 +1059,7 @@ class _BarberListScreenState extends State<BarberListScreen> {
     final avatarUrl = _avatarUrl(barber);
 
     return Card(
-      margin: const EdgeInsets.only(bottom: 12),
+      margin: EdgeInsets.zero,
       color: context.cardColor,
       elevation: 2,
       shape: RoundedRectangleBorder(
@@ -1552,7 +1079,7 @@ class _BarberListScreenState extends State<BarberListScreen> {
             Padding(
               padding: const EdgeInsets.only(left: 4),
               child: Column(
-                mainAxisSize: MainAxisSize.min,
+                mainAxisSize: stretch ? MainAxisSize.max : MainAxisSize.min,
                 children: [
                   Padding(
                     padding: const EdgeInsets.all(16),
@@ -1562,9 +1089,8 @@ class _BarberListScreenState extends State<BarberListScreen> {
                           children: [
                             CircleAvatar(
                               radius: 28,
-                              backgroundColor: statusColor.withValues(
-                                alpha: 0.15,
-                              ),
+                              backgroundColor:
+                                  statusColor.withValues(alpha: 0.15),
                               backgroundImage: avatarUrl != null
                                   ? CachedNetworkImageProvider(avatarUrl)
                                   : null,
@@ -1709,6 +1235,8 @@ class _BarberListScreenState extends State<BarberListScreen> {
                       ],
                     ),
                   ),
+                  // equal-height tiles: the actions stay at the bottom
+                  if (stretch) const Spacer(),
                   Divider(height: 1, color: context.dividerColor),
                   Padding(
                     padding: const EdgeInsets.all(12),
@@ -2068,7 +1596,6 @@ class _BarberListScreenState extends State<BarberListScreen> {
               ),
               ElevatedButton(
                 onPressed: () {
-                  // ✅ Single setState: update filter + apply (no double rebuild)
                   setState(() {
                     _selectedFilter = tempFilter;
                     _filteredBarbers =
@@ -2112,9 +1639,8 @@ class _BarberListScreenState extends State<BarberListScreen> {
           margin: const EdgeInsets.only(bottom: 4),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           decoration: BoxDecoration(
-            color: isSelected
-                ? color.withValues(alpha: 0.1)
-                : Colors.transparent,
+            color:
+                isSelected ? color.withValues(alpha: 0.1) : Colors.transparent,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
               color: isSelected
@@ -2138,9 +1664,8 @@ class _BarberListScreenState extends State<BarberListScreen> {
                   title,
                   style: TextStyle(
                     fontSize: 14,
-                    fontWeight: isSelected
-                        ? FontWeight.w600
-                        : FontWeight.normal,
+                    fontWeight:
+                        isSelected ? FontWeight.w600 : FontWeight.normal,
                     color: dialogContext.textColor,
                   ),
                 ),

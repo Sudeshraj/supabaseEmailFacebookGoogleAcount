@@ -45,6 +45,11 @@ import 'package:geolocator/geolocator.dart';
 //  - Location: country, province, district, city (+ free text address).
 //  - Business type: loaded from the business_types table.
 //  - AppBar: [Cancel] [Save]
+//
+// WEB LAYOUT
+//  - The scrollbar sits at the far-right edge of the SCREEN (the scroll
+//    view spans the full width; the 1000px centering is inside it).
+//  - In view mode the back button sits at the far-left edge of the SCREEN.
 // ====================================================================
 class EditSalonScreen extends StatefulWidget {
   final int salonId;
@@ -80,6 +85,9 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
   final TextEditingController _phoneController = TextEditingController();
   final TextEditingController _emailController = TextEditingController();
   final TextEditingController _descriptionController = TextEditingController();
+
+  // ✅ Web scroll controller (scrollbar at the far-right screen edge)
+  final ScrollController _scrollController = ScrollController();
 
   // Validation flags
   bool _isPhoneValid = true;
@@ -334,6 +342,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
 
   @override
   void dispose() {
+    _scrollController.dispose();
     _nameController.dispose();
     _addressController.dispose();
     _provinceController.dispose();
@@ -1807,10 +1816,6 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
   }
 
   // ============================================
-  // VIEW MODE — read-only widgets
-  // ============================================
-
-  // ============================================
   // VIEW MODE — business profile
   //
   // Same design as the customer's salon profile screen (cover, logo, info
@@ -1942,15 +1947,18 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
             ),
           ),
         ),
-        Positioned(
-          top: topInset + 12,
-          left: 16,
-          child: _buildViewCircleButton(
-            icon: Icons.arrow_back,
-            tooltip: 'Back',
-            onTap: () => Navigator.pop(context),
+        // ✅ Mobile: back button inside the cover. On WEB the back button
+        // is drawn at the far-left edge of the screen (see build()).
+        if (!isWeb)
+          Positioned(
+            top: topInset + 12,
+            left: 16,
+            child: _buildViewCircleButton(
+              icon: Icons.arrow_back,
+              tooltip: 'Back',
+              onTap: () => Navigator.pop(context),
+            ),
           ),
-        ),
         Positioned(
           top: topInset + 12,
           right: 16,
@@ -5534,6 +5542,70 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
   }
 
   // ============================================
+  // SCREEN CONTENT (shared by mobile + web layouts)
+  // ============================================
+
+  Widget _buildScreenContent(bool isWeb) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (_isEditMode) _buildStepIndicatorRow(),
+        if (_isEditMode)
+          Padding(
+            padding: EdgeInsets.all(isWeb ? 32 : 16),
+            child: _buildStepContent(),
+          )
+        else
+          _buildViewContent(),
+        if (_isEditMode)
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              isWeb ? 32 : 16,
+              0,
+              isWeb ? 32 : 16,
+              isWeb ? 32 : 16,
+            ),
+            child: _buildStepActions(),
+          ),
+      ],
+    );
+  }
+
+  /// ✅ WEB: the Scrollbar + ScrollView span the FULL screen width, so the
+  /// scrollbar sits at the far-right edge of the screen. The 1000px
+  /// centering is applied INSIDE the scroll view (content looks the same).
+  Widget _buildWebBody(bool isWeb) {
+    return Scrollbar(
+      controller: _scrollController,
+      thumbVisibility: true,
+      trackVisibility: true,
+      thickness: 8.0,
+      radius: const Radius.circular(10),
+      scrollbarOrientation: ScrollbarOrientation.right,
+      child: SingleChildScrollView(
+        controller: _scrollController,
+        physics: const AlwaysScrollableScrollPhysics(),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1000),
+            child: _buildScreenContent(isWeb),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Mobile layout (unchanged)
+  Widget _buildMobileBody(bool isWeb) {
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: double.infinity),
+        child: SingleChildScrollView(child: _buildScreenContent(isWeb)),
+      ),
+    );
+  }
+
+  // ============================================
   // BUILD
   // ============================================
 
@@ -5616,37 +5688,23 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
         top: _isEditMode,
         child: Container(
           color: isDark ? const Color(0xFF121212) : Colors.grey[50],
-          child: Center(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth: isWeb ? 1000 : double.infinity,
-              ),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (_isEditMode) _buildStepIndicatorRow(),
-                    if (_isEditMode)
-                      Padding(
-                        padding: EdgeInsets.all(isWeb ? 32 : 16),
-                        child: _buildStepContent(),
-                      )
-                    else
-                      _buildViewContent(),
-                    if (_isEditMode)
-                      Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          isWeb ? 32 : 16,
-                          0,
-                          isWeb ? 32 : 16,
-                          isWeb ? 32 : 16,
-                        ),
-                        child: _buildStepActions(),
-                      ),
-                  ],
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              isWeb ? _buildWebBody(isWeb) : _buildMobileBody(isWeb),
+              // ✅ WEB view mode: back button at the far-left edge of the
+              // SCREEN (edit mode already has it in the AppBar)
+              if (isWeb && !_isEditMode)
+                Positioned(
+                  top: MediaQuery.paddingOf(context).top + 12,
+                  left: 16,
+                  child: _buildViewCircleButton(
+                    icon: Icons.arrow_back,
+                    tooltip: 'Back',
+                    onTap: () => Navigator.pop(context),
+                  ),
                 ),
-              ),
-            ),
+            ],
           ),
         ),
       ),

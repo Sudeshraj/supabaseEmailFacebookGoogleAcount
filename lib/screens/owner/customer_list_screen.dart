@@ -1,10 +1,16 @@
-// Dashboard screen for owners and barbers to view customers
+// Customer list screen for owners and barbers (customer role: own profile)
+//  - search + stats + filters scroll together with the cards (one scroll view)
+//  - web: scrollbar always visible at the far-right edge of the screen
+//  - cards: 1 per row on phones, up to 3 per row on web, all equal size
+//  - pull-down refresh
+// Uses widgets/appointment_ui.dart (ApptList) for the card grid.
 
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter_application_1/extensions/context_extensions.dart';
 import 'package:flutter_application_1/theme/app_theme.dart';
+import 'package:flutter_application_1/widgets/appointment_ui.dart';
 
 class CustomerListScreen extends StatefulWidget {
   final String? salonId;
@@ -18,6 +24,9 @@ class CustomerListScreen extends StatefulWidget {
 
 class _CustomerListScreenState extends State<CustomerListScreen> {
   final supabase = Supabase.instance.client;
+
+  // max content width on web (header + cards are centered inside this)
+  static const double _kMaxContentWidth = 1300;
 
   List<Map<String, dynamic>> _customers = [];
   bool _isLoading = true;
@@ -35,14 +44,7 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
   // ✅ Search text controller — clear button actually clears the field
   final TextEditingController _searchController = TextEditingController();
 
-  // ✅ Responsive variables
-  late bool _isWeb;
-  late bool _isDark;
-
-  // ✅ Scroll Controller for web
-  final ScrollController _scrollController = ScrollController();
-
-  /// ✅ Owner ට followers තියෙනවා, barber ට නෑ
+  /// Owner has followers, barber does not
   bool get _showFollowers => widget.role == 'owner';
 
   @override
@@ -54,15 +56,7 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
   }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _isWeb = context.isWeb;
-    _isDark = context.isDarkMode;
-  }
-
-  @override
   void dispose() {
-    _scrollController.dispose();
     _searchController.dispose();
     super.dispose();
   }
@@ -199,9 +193,9 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
   }
 
   // ============================================================
-  // ✅ LOAD BARBER CUSTOMERS
-  //    - Barber ගේ completed appointments වල customers
-  //    - Followers load කරන්නේ නෑ (barber ට followers නෑ)
+  // LOAD BARBER CUSTOMERS
+  //  - customers of this barber's completed appointments
+  //  - no followers for a barber
   // ============================================================
   Future<void> _loadBarberCustomers(String barberId) async {
     try {
@@ -225,7 +219,7 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
           .eq('barber_id', barberId)
           .eq('status', 'completed');
 
-      // ✅ Salon filter — dashboard එකෙන් pass කරන salon එකට විතරයි
+      // ✅ Salon filter — only the salon passed from the dashboard
       if (salonId != null && salonId.isNotEmpty) {
         final salonIdInt = int.tryParse(salonId);
         if (salonIdInt != null) {
@@ -282,9 +276,6 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
       });
 
       debugPrint('✅ Loaded ${customers.length} customers for barber');
-      if (salonId != null && salonId.isNotEmpty) {
-        debugPrint('   - Filtered by salon: $salonId');
-      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -295,10 +286,7 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
   }
 
   // ============================================================
-  // ✅ LOAD SALON CUSTOMERS (for owner) — uses RPC
-  //    - All customers with appointments (excluding cancelled/no_show)
-  //    - All followers
-  //    - Efficient: single RPC call
+  // LOAD SALON CUSTOMERS (for owner) — uses RPC
   // ============================================================
   Future<void> _loadSalonCustomers(String salonId) async {
     try {
@@ -364,10 +352,6 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
       });
 
       debugPrint('✅ Loaded ${customers.length} customers for salon $salonId');
-      debugPrint(
-        '   - ${customers.where((c) => (c['booking_count'] as int) > 0).length} with bookings',
-      );
-      debugPrint('   - $followerCount followers');
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -405,7 +389,8 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
         );
         break;
       case 'Bookings':
-        filtered = filtered.where((c) => (c['booking_count'] as int) > 0).toList();
+        filtered =
+            filtered.where((c) => (c['booking_count'] as int) > 0).toList();
         filtered.sort(
           (a, b) =>
               (b['booking_count'] as int).compareTo(a['booking_count'] as int),
@@ -429,13 +414,14 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
   // VIEW CUSTOMER DETAILS
   // ============================================================
   void _viewCustomerDetails(Map<String, dynamic> customer) {
-    final isDark = _isDark;
+    final isDark = context.isDarkMode;
 
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
+      constraints: const BoxConstraints(maxWidth: 640),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
@@ -447,112 +433,19 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
   }
 
   // ============================================================
-  // BUILD STATS HEADER
+  // BUILD
   // ============================================================
-  Widget _buildStatsHeader() {
-    final isDark = _isDark;
-
-    if (_customers.isEmpty) return const SizedBox.shrink();
-
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E1E1E) : Colors.grey[50],
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: isDark ? Colors.grey[800]! : Colors.grey[200]!,
-        ),
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceAround,
-        children: [
-          _buildStatItem(
-            icon: Icons.people,
-            label: 'Total',
-            value: '$_totalCustomers',
-            color: Colors.blue,
-          ),
-          if (_showFollowers) ...[
-            Container(
-              width: 1,
-              height: 30,
-              color: isDark ? Colors.grey[800] : Colors.grey[300],
-            ),
-            _buildStatItem(
-              icon: Icons.star,
-              label: 'Followers',
-              value: '$_totalFollowers',
-              color: Colors.orange,
-            ),
-          ],
-          Container(
-            width: 1,
-            height: 30,
-            color: isDark ? Colors.grey[800] : Colors.grey[300],
-          ),
-          _buildStatItem(
-            icon: Icons.event_available,
-            label: 'Bookings',
-            value: '$_totalBookings',
-            color: Colors.green,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildStatItem({
-    required IconData icon,
-    required String label,
-    required String value,
-    required Color color,
-  }) {
-    final isDark = _isDark;
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 16, color: color),
-            const SizedBox(width: 4),
-            Text(
-              value,
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-                color: color,
-              ),
-            ),
-          ],
-        ),
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 10,
-            color: isDark ? Colors.white60 : Colors.grey[500],
-          ),
-        ),
-      ],
-    );
-  }
-
-  // ============================================================
-  // BUILD METHODS
-  // ============================================================
-
   @override
   Widget build(BuildContext context) {
-    final isDark = _isDark;
-    final isWeb = _isWeb;
+    final isDark = context.isDarkMode;
+    final isWeb = MediaQuery.sizeOf(context).width > 800;
 
     return Scaffold(
-      backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
+      backgroundColor: isDark ? const Color(0xFF121212) : Colors.grey[100],
       appBar: AppBar(
         title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment:
+              isWeb ? CrossAxisAlignment.center : CrossAxisAlignment.start,
           children: [
             Text(
               widget.role == 'customer' ? 'My Profile' : 'Customers',
@@ -585,6 +478,7 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
         actions: [
           if (widget.role != 'customer')
             IconButton(
+              tooltip: 'Filter',
               icon: Icon(
                 _showFilterOptions
                     ? Icons.filter_list
@@ -599,468 +493,319 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
             ),
         ],
       ),
-      body: _isLoading
-          ? Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  CircularProgressIndicator(color: AppTheme.primary),
-                  const SizedBox(height: 16),
-                  Text(
-                    'Loading customers...',
-                    style: TextStyle(
-                      color: isDark ? Colors.white60 : Colors.grey,
-                    ),
-                  ),
-                ],
-              ),
-            )
-          : _errorMessage != null
-              ? Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        Icons.error_outline,
-                        size: 64,
-                        color: isDark ? Colors.white30 : Colors.grey[400],
-                      ),
-                      const SizedBox(height: 16),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 24),
-                        child: Text(
-                          _errorMessage!,
-                          style: TextStyle(
-                            color: isDark ? Colors.white60 : Colors.grey[600],
-                          ),
-                          textAlign: TextAlign.center,
-                        ),
-                      ),
-                      const SizedBox(height: 24),
-                      ElevatedButton(
-                        onPressed: _loadData,
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppTheme.primary,
-                          foregroundColor: Colors.white,
-                        ),
-                        child: const Text('Retry'),
-                      ),
-                    ],
-                  ),
-                )
-              : isWeb
-                  ? _buildWebLayout()
-                  : _buildMobileLayout(),
-    );
-  }
-
-  // ============================================================
-  // ✅ WEB LAYOUT
-  // ============================================================
-  Widget _buildWebLayout() {
-    final filteredCustomers = _filteredCustomers;
-    final isDark = _isDark;
-
-    return RefreshIndicator(
-      onRefresh: _loadData,
-      color: AppTheme.primary,
-      child: Center(
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 1200),
-          child: Scrollbar(
-            controller: _scrollController,
-            thumbVisibility: true,
-            trackVisibility: true,
-            thickness: 8.0,
-            radius: const Radius.circular(10),
-            scrollbarOrientation: ScrollbarOrientation.right,
-            child: SingleChildScrollView(
-              controller: _scrollController,
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // ✅ Search Bar
-                  Container(
-                    margin: const EdgeInsets.only(bottom: 20),
-                    decoration: BoxDecoration(
-                      color: isDark ? const Color(0xFF2A2A2A) : Colors.white,
-                      borderRadius: BorderRadius.circular(30),
-                      border: Border.all(
-                        color: isDark ? Colors.grey[700]! : Colors.grey[300]!,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.05),
-                          blurRadius: 8,
-                          offset: const Offset(0, 2),
-                        ),
-                      ],
-                    ),
-                    child: TextField(
-                      controller: _searchController,
-                      onChanged: (value) {
-                        setState(() {
-                          _searchQuery = value;
-                        });
-                      },
+      body: SafeArea(
+        child: _isLoading
+            ? Center(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    CircularProgressIndicator(color: AppTheme.primary),
+                    const SizedBox(height: 16),
+                    Text(
+                      'Loading customers...',
                       style: TextStyle(
-                        color: isDark ? Colors.white : Colors.black87,
-                        fontSize: 16,
-                      ),
-                      decoration: InputDecoration(
-                        hintText:
-                            '🔍 Search customers by name, email, or phone...',
-                        hintStyle: TextStyle(
-                          color: isDark ? Colors.white60 : Colors.grey[500],
-                          fontSize: 15,
-                        ),
-                        prefixIcon: Icon(
-                          Icons.search,
-                          color: isDark ? Colors.white60 : Colors.grey[600],
-                          size: 24,
-                        ),
-                        suffixIcon: _searchQuery.isNotEmpty
-                            ? IconButton(
-                                icon: Icon(
-                                  Icons.clear,
-                                  size: 20,
-                                  color: isDark
-                                      ? Colors.white60
-                                      : Colors.grey[600],
-                                ),
-                                onPressed: () {
-                                  _searchController.clear();
-                                  setState(() {
-                                    _searchQuery = '';
-                                  });
-                                },
-                              )
-                            : null,
-                        border: InputBorder.none,
-                        contentPadding: const EdgeInsets.symmetric(
-                          vertical: 16,
-                          horizontal: 8,
-                        ),
+                        color: isDark ? Colors.white60 : Colors.grey,
                       ),
                     ),
-                  ),
-
-                  // ✅ Stats Header
-                  if (widget.role == 'owner' || widget.role == 'barber')
-                    _buildStatsHeader(),
-
-                  // ✅ Filter options
-                  if (_showFilterOptions && widget.role != 'customer')
-                    Container(
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      child: SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: [
-                            _buildFilterChip('All'),
-                            const SizedBox(width: 8),
-                            if (_showFollowers) ...[
-                              _buildFilterChip('Followers'),
-                              const SizedBox(width: 8),
-                            ],
-                            _buildFilterChip('Bookings'),
-                            const SizedBox(width: 8),
-                            _buildFilterChip('Newest'),
-                          ],
-                        ),
-                      ),
-                    ),
-
-                  // ✅ Customer count
-                  if (filteredCustomers.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 16, top: 8),
-                      child: Row(
-                        children: [
-                          Text(
-                            '${filteredCustomers.length} customer${filteredCustomers.length > 1 ? 's' : ''}',
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w500,
-                              color: isDark ? Colors.white60 : Colors.grey[600],
-                            ),
-                          ),
-                          const Spacer(),
-                          if (_searchQuery.isNotEmpty)
-                            Text(
-                              'Showing results for "$_searchQuery"',
-                              style: TextStyle(
-                                fontSize: 13,
-                                color:
-                                    isDark ? Colors.white70 : Colors.grey[500],
-                                fontStyle: FontStyle.italic,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-
-                  // ✅ Customer Grid
-                  filteredCustomers.isEmpty
-                      ? _buildEmptyState(isDark)
-                      : GridView.builder(
-                          shrinkWrap: true,
-                          physics: const NeverScrollableScrollPhysics(),
-                          gridDelegate:
-                              const SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: 2,
-                            crossAxisSpacing: 16,
-                            mainAxisSpacing: 16,
-                            childAspectRatio: 1.5,
-                          ),
-                          itemCount: filteredCustomers.length,
-                          itemBuilder: (context, index) {
-                            final customer = filteredCustomers[index];
-                            return _buildCustomerCard(customer);
-                          },
-                        ),
-
-                  const SizedBox(height: 40),
-                ],
-              ),
-            ),
-          ),
-        ),
+                  ],
+                ),
+              )
+            : _errorMessage != null
+                ? ApptMessageView(
+                    icon: Icons.error_outline,
+                    message: _errorMessage!,
+                    isDark: isDark,
+                    buttonText: 'Retry',
+                    onPressed: _loadData,
+                  )
+                : _content(isDark, isWeb),
       ),
     );
   }
 
-  // ============================================================
-  // ✅ MOBILE LAYOUT
-  // ============================================================
-  Widget _buildMobileLayout() {
-    final filteredCustomers = _filteredCustomers;
-    final isDark = _isDark;
+  Widget _content(bool dark, bool isWeb) {
+    final filtered = _filteredCustomers;
 
-    return RefreshIndicator(
+    // ONE scroll view: header + cards. The list builds the grid itself
+    // (equal width + height cards, up to 3 per row on web).
+    return ApptList(
+      header: _header(dark, isWeb ? 20.0 : 12.0, filtered.length),
+      maxContentWidth: _kMaxContentWidth,
+      items: filtered,
+      isDark: dark,
       onRefresh: _loadData,
-      color: AppTheme.primary,
+      emptyText: _searchQuery.isNotEmpty
+          ? 'No customers found matching "$_searchQuery"'
+          : 'No customers yet',
+      emptySub: _searchQuery.isNotEmpty
+          ? 'Clear the search to see everyone'
+          : 'Your customers will appear here',
+      cardBuilder: (c) => _buildCustomerCard(c),
+    );
+  }
+
+  // ============================================================
+  // HEADER: search + stats + filters + count (scrolls with the cards)
+  // ============================================================
+  Widget _header(bool dark, double side, int shownCount) {
+    return Padding(
+      padding: EdgeInsets.fromLTRB(side, 12, side, 0),
       child: Column(
         children: [
-          // ✅ Search Bar
-          Container(
-            padding: const EdgeInsets.all(12),
-            color: isDark ? const Color(0xFF121212) : Colors.white,
-            child: Container(
-              decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF2A2A2A) : Colors.white,
-                borderRadius: BorderRadius.circular(30),
-                border: Border.all(
-                  color: isDark ? Colors.grey[700]! : Colors.grey[300]!,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.05),
-                    blurRadius: 4,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
-              ),
-              child: TextField(
-                controller: _searchController,
-                onChanged: (value) {
-                  setState(() {
-                    _searchQuery = value;
-                  });
-                },
-                style: TextStyle(
-                  color: isDark ? Colors.white : Colors.black87,
-                  fontSize: 14,
-                ),
-                decoration: InputDecoration(
-                  hintText: '🔍 Search customers...',
-                  hintStyle: TextStyle(
-                    color: isDark ? Colors.white60 : Colors.grey[500],
-                    fontSize: 13,
-                  ),
-                  prefixIcon: Icon(
-                    Icons.search,
-                    color: isDark ? Colors.white60 : Colors.grey[600],
-                    size: 20,
-                  ),
-                  suffixIcon: _searchQuery.isNotEmpty
-                      ? IconButton(
-                          icon: Icon(
-                            Icons.clear,
-                            size: 18,
-                            color: isDark ? Colors.white60 : Colors.grey[600],
-                          ),
-                          onPressed: () {
-                            _searchController.clear();
-                            setState(() {
-                              _searchQuery = '';
-                            });
-                          },
-                        )
-                      : null,
-                  border: InputBorder.none,
-                  contentPadding: const EdgeInsets.symmetric(
-                    vertical: 12,
-                    horizontal: 8,
-                  ),
-                ),
-              ),
-            ),
-          ),
-
-          // ✅ Stats Header
-          if (widget.role == 'owner' || widget.role == 'barber')
-            _buildStatsHeader(),
-
-          // ✅ Filter options
-          if (_showFilterOptions && widget.role != 'customer')
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    _buildFilterChip('All'),
-                    const SizedBox(width: 8),
-                    if (_showFollowers) ...[
-                      _buildFilterChip('Followers'),
-                      const SizedBox(width: 8),
-                    ],
-                    _buildFilterChip('Bookings'),
-                    const SizedBox(width: 8),
-                    _buildFilterChip('Newest'),
-                  ],
-                ),
-              ),
-            ),
-
-          // ✅ Customer count
-          if (filteredCustomers.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Row(
-                children: [
-                  Text(
-                    '${filteredCustomers.length} customer${filteredCustomers.length > 1 ? 's' : ''}',
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: isDark ? Colors.white60 : Colors.grey[600],
-                    ),
-                  ),
-                  const Spacer(),
-                  if (_searchQuery.isNotEmpty)
-                    Flexible(
-                      child: Text(
-                        'Showing results for "$_searchQuery"',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: isDark ? Colors.white70 : Colors.grey[500],
-                          fontStyle: FontStyle.italic,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-
-          // ✅ Customer List
-          Expanded(
-            child: filteredCustomers.isEmpty
-                ? _buildEmptyState(isDark)
-                : ListView.builder(
-                    padding: const EdgeInsets.all(16),
-                    itemCount: filteredCustomers.length,
-                    itemBuilder: (context, index) {
-                      final customer = filteredCustomers[index];
-                      return _buildCustomerCard(customer);
-                    },
-                  ),
-          ),
+          _searchBox(dark),
+          if (widget.role == 'owner' || widget.role == 'barber') ...[
+            const SizedBox(height: 10),
+            _buildStatsHeader(dark),
+          ],
+          if (_showFilterOptions && widget.role != 'customer') ...[
+            const SizedBox(height: 10),
+            _filterPanel(dark),
+          ],
+          if (shownCount > 0) ...[
+            const SizedBox(height: 10),
+            _countRow(dark, shownCount),
+          ],
+          const SizedBox(height: 6),
         ],
       ),
     );
   }
 
-  // ============================================================
-  // ✅ EMPTY STATE
-  // ============================================================
-  Widget _buildEmptyState(bool isDark) {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
+  Widget _searchBox(bool dark) {
+    return Container(
+      decoration: BoxDecoration(
+        color: dark ? const Color(0xFF2A2A2A) : Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: dark ? Colors.grey[800]! : Colors.grey[300]!),
+      ),
+      child: Row(
         children: [
-          Icon(
-            Icons.people_outline,
-            size: 64,
-            color: isDark ? Colors.white30 : Colors.grey[400],
-          ),
-          const SizedBox(height: 16),
-          Text(
-            _searchQuery.isNotEmpty
-                ? 'No customers found matching "$_searchQuery"'
-                : 'No customers yet',
-            style: TextStyle(
-              fontSize: 16,
-              color: isDark ? Colors.white60 : Colors.grey[600],
+          const SizedBox(width: 12),
+          Icon(Icons.search,
+              size: 20, color: dark ? Colors.grey[400] : Colors.grey[500]),
+          const SizedBox(width: 8),
+          Expanded(
+            child: TextField(
+              controller: _searchController,
+              onChanged: (v) => setState(() => _searchQuery = v.trim()),
+              style: TextStyle(
+                  fontSize: 14, color: dark ? Colors.white : Colors.black87),
+              decoration: InputDecoration(
+                hintText: 'Search customers by name, email or phone...',
+                hintStyle: TextStyle(
+                    fontSize: 14,
+                    color: dark ? Colors.grey[500] : Colors.grey[400]),
+                border: InputBorder.none,
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(vertical: 14),
+              ),
             ),
           ),
           if (_searchQuery.isNotEmpty)
-            TextButton(
+            IconButton(
+              icon: Icon(Icons.close,
+                  size: 18, color: dark ? Colors.grey[400] : Colors.grey[500]),
               onPressed: () {
                 _searchController.clear();
-                setState(() {
-                  _searchQuery = '';
-                });
+                setState(() => _searchQuery = '');
               },
-              child: const Text('Clear Search'),
             ),
         ],
       ),
     );
   }
 
-  // ============================================================
-  // BUILD FILTER CHIP
-  // ============================================================
-  Widget _buildFilterChip(String label) {
-    final isDark = _isDark;
-    final isSelected = _selectedFilter == label;
+  Widget _buildStatsHeader(bool dark) {
+    if (_customers.isEmpty) return const SizedBox.shrink();
 
-    return FilterChip(
-      label: Text(
-        label,
-        style: TextStyle(
-          color: isSelected
-              ? AppTheme.primary
-              : (isDark ? Colors.white70 : Colors.grey[700]),
-        ),
+    Widget divider() => Container(
+          width: 1,
+          height: 30,
+          color: dark ? Colors.grey[800] : Colors.grey[300],
+        );
+
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+      decoration: BoxDecoration(
+        color: dark ? const Color(0xFF1E1E1E) : Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.05),
+            blurRadius: 4,
+            offset: const Offset(0, 2),
+          ),
+        ],
       ),
-      selected: isSelected,
-      onSelected: (selected) {
-        setState(() {
-          _selectedFilter = selected ? label : 'All';
-        });
-      },
-      backgroundColor: isDark ? const Color(0xFF2A2A2A) : Colors.grey[100],
-      selectedColor: AppTheme.primary.withValues(alpha: 0.2),
-      checkmarkColor: AppTheme.primary,
-      shape: StadiumBorder(
-        side: BorderSide(
-          color: isSelected ? AppTheme.primary : Colors.transparent,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceAround,
+        children: [
+          _buildStatItem(
+            icon: Icons.people,
+            label: 'Total',
+            value: '$_totalCustomers',
+            color: Colors.blue,
+            dark: dark,
+          ),
+          if (_showFollowers) ...[
+            divider(),
+            _buildStatItem(
+              icon: Icons.star,
+              label: 'Followers',
+              value: '$_totalFollowers',
+              color: Colors.orange,
+              dark: dark,
+            ),
+          ],
+          divider(),
+          _buildStatItem(
+            icon: Icons.event_available,
+            label: 'Bookings',
+            value: '$_totalBookings',
+            color: Colors.green,
+            dark: dark,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStatItem({
+    required IconData icon,
+    required String label,
+    required String value,
+    required Color color,
+    required bool dark,
+  }) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 16, color: color),
+            const SizedBox(width: 4),
+            Text(
+              value,
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+                color: color,
+              ),
+            ),
+          ],
+        ),
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 10,
+            color: dark ? Colors.white60 : Colors.grey[500],
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Filters as pill buttons (same look as Date / Month / Year of the
+  /// appointment screens).
+  Widget _filterPanel(bool dark) {
+    final opts = <(String, IconData)>[
+      ('All', Icons.list_alt),
+      if (_showFollowers) ('Followers', Icons.star_outline),
+      ('Bookings', Icons.event_available),
+      ('Newest', Icons.fiber_new_outlined),
+    ];
+
+    final children = <Widget>[];
+    for (var i = 0; i < opts.length; i++) {
+      if (i > 0) children.add(const SizedBox(width: 8));
+      final o = opts[i];
+      children.add(_pill(o.$2, o.$1, _selectedFilter == o.$1, dark, () {
+        setState(() => _selectedFilter = o.$1);
+      }));
+    }
+
+    return Row(children: children);
+  }
+
+  Widget _pill(
+      IconData icon, String text, bool sel, bool dark, VoidCallback onTap) {
+    return Expanded(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+          decoration: BoxDecoration(
+            color: sel
+                ? AppTheme.primary
+                : (dark ? const Color(0xFF2A2A2A) : Colors.white),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+                color: sel
+                    ? AppTheme.primary
+                    : (dark ? Colors.grey[800]! : Colors.grey[300]!)),
+          ),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon,
+                    size: 15,
+                    color: sel
+                        ? Colors.white
+                        : (dark ? Colors.white70 : Colors.grey[700])),
+                const SizedBox(width: 5),
+                Text(text,
+                    style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: sel ? FontWeight.w600 : FontWeight.w500,
+                        color: sel
+                            ? Colors.white
+                            : (dark ? Colors.white70 : Colors.grey[700]))),
+              ],
+            ),
+          ),
         ),
       ),
     );
   }
 
+  Widget _countRow(bool dark, int n) {
+    return Row(
+      children: [
+        Text(
+          '$n customer${n > 1 ? 's' : ''}',
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: dark ? Colors.white70 : Colors.grey[800],
+          ),
+        ),
+        const Spacer(),
+        if (_searchQuery.isNotEmpty)
+          Flexible(
+            child: Text(
+              'Results for "$_searchQuery"',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                fontStyle: FontStyle.italic,
+                color: dark ? Colors.white60 : Colors.grey[600],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
   // ============================================================
-  // BUILD CUSTOMER CARD
+  // CUSTOMER CARD (equal size inside a row, coloured top bar)
   // ============================================================
   Widget _buildCustomerCard(Map<String, dynamic> customer) {
-    final isDark = _isDark;
+    final isDark = context.isDarkMode;
     final name = customer['full_name']?.toString() ?? 'Unknown';
     final email = customer['email']?.toString() ?? '';
     final phone = customer['phone']?.toString() ?? '';
@@ -1070,243 +815,242 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
     final isFollower = customer['is_follower'] == true;
     final hasBookings = bookingCount > 0;
 
-    Color? borderColor;
-    if (isFollower && !hasBookings) {
-      borderColor = Colors.orange.shade300;
-    } else if (hasBookings && isFollower) {
-      borderColor = Colors.green.shade300;
-    } else if (hasBookings) {
-      borderColor = Colors.blue.shade300;
-    }
+    final Color accent = (hasBookings && isFollower)
+        ? Colors.green
+        : hasBookings
+            ? Colors.blue.shade400
+            : isFollower
+                ? Colors.orange
+                : (isDark ? Colors.grey.shade700 : Colors.grey.shade400);
+
+    Widget initial() => Center(
+          child: Text(
+            name.isNotEmpty ? name[0].toUpperCase() : '?',
+            style: TextStyle(
+              fontSize: 24,
+              fontWeight: FontWeight.bold,
+              color: AppTheme.primary,
+            ),
+          ),
+        );
 
     return Card(
-      margin: const EdgeInsets.only(bottom: 12),
+      margin: EdgeInsets.zero,
       elevation: 2,
       color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
+      clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
-        side: borderColor != null
-            ? BorderSide(color: borderColor, width: 1.5)
-            : BorderSide.none,
+        side: BorderSide(color: accent.withValues(alpha: 0.55), width: 1.4),
       ),
       child: InkWell(
         onTap: () => _viewCustomerDetails(customer),
-        borderRadius: BorderRadius.circular(16),
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Row(
-            children: [
-              // Avatar
-              Container(
-                width: 55,
-                height: 55,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: AppTheme.primary.withValues(alpha: 0.1),
-                ),
-                child: avatarUrl != null && avatarUrl.isNotEmpty
-                    ? ClipOval(
-                        child: CachedNetworkImage(
-                          imageUrl: avatarUrl,
-                          fit: BoxFit.cover,
-                          width: 55,
-                          height: 55,
-                          placeholder: (context, url) =>
-                              const CircularProgressIndicator(),
-                          errorWidget: (context, url, error) => Center(
-                            child: Text(
-                              name.isNotEmpty ? name[0].toUpperCase() : '?',
-                              style: TextStyle(
-                                fontSize: 24,
-                                fontWeight: FontWeight.bold,
-                                color: AppTheme.primary,
-                              ),
-                            ),
-                          ),
-                        ),
-                      )
-                    : Center(
-                        child: Text(
-                          name.isNotEmpty ? name[0].toUpperCase() : '?',
-                          style: TextStyle(
-                            fontSize: 24,
-                            fontWeight: FontWeight.bold,
-                            color: AppTheme.primary,
-                          ),
-                        ),
-                      ),
-              ),
-              const SizedBox(width: 16),
-
-              // Customer info
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(height: 5, color: accent),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Row(
                   children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            name,
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                              color: isDark ? Colors.white : Colors.black87,
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        if (isCurrentUser)
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.blue.withValues(alpha: 0.1),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: const Text(
-                              'You',
-                              style: TextStyle(
-                                fontSize: 10,
-                                color: Colors.blue,
-                                fontWeight: FontWeight.w600,
+                    // Avatar
+                    Container(
+                      width: 55,
+                      height: 55,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: AppTheme.primary.withValues(alpha: 0.1),
+                      ),
+                      child: avatarUrl != null && avatarUrl.isNotEmpty
+                          ? ClipOval(
+                              child: CachedNetworkImage(
+                                imageUrl: avatarUrl,
+                                fit: BoxFit.cover,
+                                width: 55,
+                                height: 55,
+                                placeholder: (context, url) => initial(),
+                                errorWidget: (context, url, error) =>
+                                    initial(),
                               ),
-                            ),
-                          ),
-                      ],
+                            )
+                          : initial(),
                     ),
-                    const SizedBox(height: 4),
-                    if (email.isNotEmpty)
-                      Row(
+                    const SizedBox(width: 14),
+
+                    // Customer info
+                    Expanded(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Icon(
-                            Icons.email,
-                            size: 14,
-                            color: isDark ? Colors.white70 : Colors.grey[500],
-                          ),
-                          const SizedBox(width: 4),
-                          Expanded(
-                            child: Text(
-                              email,
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: isDark
-                                    ? Colors.white70
-                                    : Colors.grey[600],
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ],
-                      ),
-                    if (phone.isNotEmpty)
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.phone,
-                            size: 14,
-                            color: isDark ? Colors.white70 : Colors.grey[500],
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            phone,
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: isDark ? Colors.white70 : Colors.grey[600],
-                            ),
-                          ),
-                        ],
-                      ),
-                    const SizedBox(height: 4),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: hasBookings
-                                ? Colors.blue.withValues(alpha: 0.1)
-                                : (isDark
-                                    ? Colors.grey[800]
-                                    : Colors.grey.withValues(alpha: 0.1)),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
+                          Row(
                             children: [
-                              Icon(
-                                Icons.event_available,
-                                size: 12,
-                                color: hasBookings
-                                    ? Colors.blue
-                                    : (isDark ? Colors.white70 : Colors.grey),
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                '$bookingCount booking${bookingCount > 1 ? 's' : ''}',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: hasBookings
-                                      ? Colors.blue
-                                      : (isDark ? Colors.white70 : Colors.grey),
-                                  fontWeight: hasBookings
-                                      ? FontWeight.w500
-                                      : FontWeight.normal,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        if (isFollower && _showFollowers)
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.orange.withValues(alpha: 0.1),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.star,
-                                  size: 12,
-                                  color: Colors.orange.shade700,
-                                ),
-                                const SizedBox(width: 4),
-                                Text(
-                                  hasBookings ? 'Follower' : 'New Follower',
+                              Expanded(
+                                child: Text(
+                                  name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    fontSize: 11,
-                                    color: Colors.orange.shade700,
-                                    fontWeight: FontWeight.w500,
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.bold,
+                                    color:
+                                        isDark ? Colors.white : Colors.black87,
                                   ),
                                 ),
-                              ],
-                            ),
+                              ),
+                              if (isCurrentUser)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.blue.withValues(alpha: 0.1),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: const Text(
+                                    'You',
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      color: Colors.blue,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
-                      ],
+                          const SizedBox(height: 4),
+                          if (email.isNotEmpty)
+                            _infoLine(Icons.email, email, isDark),
+                          if (phone.isNotEmpty)
+                            _infoLine(Icons.phone, phone, isDark),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: hasBookings
+                                      ? Colors.blue.withValues(alpha: 0.1)
+                                      : (isDark
+                                          ? Colors.grey[800]
+                                          : Colors.grey
+                                              .withValues(alpha: 0.1)),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.event_available,
+                                      size: 12,
+                                      color: hasBookings
+                                          ? Colors.blue
+                                          : (isDark
+                                              ? Colors.white70
+                                              : Colors.grey),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      '$bookingCount booking${bookingCount > 1 ? 's' : ''}',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: hasBookings
+                                            ? Colors.blue
+                                            : (isDark
+                                                ? Colors.white70
+                                                : Colors.grey),
+                                        fontWeight: hasBookings
+                                            ? FontWeight.w500
+                                            : FontWeight.normal,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (isFollower && _showFollowers)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color:
+                                        Colors.orange.withValues(alpha: 0.1),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.star,
+                                        size: 12,
+                                        color: Colors.orange.shade700,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        hasBookings
+                                            ? 'Follower'
+                                            : 'New Follower',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          color: Colors.orange.shade700,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+
+                    Icon(
+                      Icons.chevron_right,
+                      color: isDark ? Colors.white30 : Colors.grey[400],
+                      size: 24,
                     ),
                   ],
                 ),
               ),
-
-              Icon(
-                Icons.chevron_right,
-                color: isDark ? Colors.white30 : Colors.grey[400],
-                size: 24,
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
+      ),
+    );
+  }
+
+  Widget _infoLine(IconData icon, String text, bool isDark) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 1),
+      child: Row(
+        children: [
+          Icon(
+            icon,
+            size: 14,
+            color: isDark ? Colors.white70 : Colors.grey[500],
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: Text(
+              text,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13,
+                color: isDark ? Colors.white70 : Colors.grey[600],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

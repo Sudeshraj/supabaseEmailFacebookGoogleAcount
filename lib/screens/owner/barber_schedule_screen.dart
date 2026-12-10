@@ -628,7 +628,6 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
   bool _isWeb = false;
   bool _isDark = false;
   bool _isMobile = false;
-  bool _isNarrowMobile = false;
 
   final Map<int, String> _dayNames = _kDayNames;
 
@@ -637,6 +636,9 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
     {'id': 'tea', 'name': '☕ Tea Break', 'icon': Icons.coffee},
     {'id': 'custom', 'name': '📝 Custom Break', 'icon': Icons.free_breakfast},
   ];
+
+  // max content width on web (stats + cards are centered inside this)
+  static const double _kMaxContentWidth = 1300;
 
   final ScrollController _scrollController = ScrollController();
 
@@ -661,7 +663,6 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
     final size = MediaQuery.sizeOf(context);
     _isWeb = size.width > 800;
     _isMobile = size.width < 600;
-    _isNarrowMobile = size.width < 400;
     _isDark = context.isDarkMode;
   }
 
@@ -745,10 +746,6 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
       utcTime,
       _effectiveSalonTimezone,
     );
-  }
-
-  String _getSalonTimezoneDisplay() {
-    return TimezoneService.getFullTimezoneDisplayFor(_effectiveSalonTimezone);
   }
 
   String _getUserTimezoneDisplay() {
@@ -1600,13 +1597,6 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
           onPressed: () => Navigator.pop(context),
           tooltip: 'Back',
         ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh, color: Colors.white),
-            onPressed: _loadData,
-            tooltip: 'Refresh',
-          ),
-        ],
       ),
       body: _isLoading
           ? Center(
@@ -1632,7 +1622,7 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
                   ? _buildEmptyState(padding)
                   : SafeArea(
                       child: _isWeb
-                          ? _buildWebView(padding)
+                          ? _buildWebView()
                           : _buildMobileView(),
                     ),
     );
@@ -1732,10 +1722,13 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
   }
 
   // ============================================
-  // ✅ TIMEZONE INFO CARD
+  // ✅ USER TIMEZONE NOTE
+  // The SALON timezone is not shown on this screen any more (it stays in the
+  // add / edit dialogs). Only when the user is in ANOTHER timezone a note
+  // explains the "Your time" reference lines; nothing is shown otherwise.
   // ============================================
   Widget _buildTimezoneInfoCard() {
-    final bool isSame = _isSameTimezone;
+    if (_isSameTimezone) return const SizedBox.shrink();
 
     return Card(
       margin: const EdgeInsets.only(bottom: 16),
@@ -1746,110 +1739,83 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                const Icon(
-                  Icons.store,
-                  size: 16,
-                  color: AppTheme.primary,
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: Colors.orange.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: Colors.orange.withValues(alpha: 0.3),
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Salon times: ${_getSalonTimezoneDisplay()}',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: _isDark ? Colors.white : Colors.black87,
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.person,
+                    size: 14,
+                    color: Colors.orange[700],
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'You are in: ${_getUserTimezoneDisplay()}',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.orange[700],
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Times shown are for salon location',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontStyle: FontStyle.italic,
+                            color:
+                                _isDark ? Colors.white60 : Colors.grey[600],
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-
-            if (!isSame) ...[
+            if (_salonOpenTime != null && _salonCloseTime != null) ...[
               const SizedBox(height: 8),
               Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: Colors.orange.withValues(alpha: 0.08),
+                  color: Colors.blue.withValues(alpha: 0.05),
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(
-                    color: Colors.orange.withValues(alpha: 0.3),
+                    color: Colors.blue.withValues(alpha: 0.2),
                   ),
                 ),
                 child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Icon(
-                      Icons.person,
+                      Icons.swap_horiz,
                       size: 14,
-                      color: Colors.orange[700],
+                      color: _isDark ? Colors.blue[300] : Colors.blue[700],
                     ),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'You are in: ${_getUserTimezoneDisplay()}',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.orange[700],
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            'Times shown are for salon location',
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontStyle: FontStyle.italic,
-                              color: _isDark
-                                  ? Colors.white60
-                                  : Colors.grey[600],
-                            ),
-                          ),
-                        ],
+                      child: Text(
+                        'Salon hours: ${_formatTimeOfDay(_convertSalonTimeToUserTime(_salonOpenTime!))} - ${_formatTimeOfDay(_convertSalonTimeToUserTime(_salonCloseTime!))} (Your time)',
+                        style: TextStyle(
+                          fontSize: 10,
+                          color: _isDark ? Colors.blue[300] : Colors.blue[700],
+                        ),
                       ),
                     ),
                   ],
                 ),
               ),
-
-              if (_salonOpenTime != null && _salonCloseTime != null) ...[
-                const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: Colors.blue.withValues(alpha: 0.05),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: Colors.blue.withValues(alpha: 0.2),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.swap_horiz,
-                        size: 14,
-                        color: _isDark ? Colors.blue[300] : Colors.blue[700],
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Salon hours: ${_formatTimeOfDay(_convertSalonTimeToUserTime(_salonOpenTime!))} - ${_formatTimeOfDay(_convertSalonTimeToUserTime(_salonCloseTime!))} (Your time)',
-                          style: TextStyle(
-                            fontSize: 10,
-                            color:
-                                _isDark ? Colors.blue[300] : Colors.blue[700],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
             ],
           ],
         ),
@@ -1857,133 +1823,181 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
     );
   }
 
-  Widget _buildWebView(double padding) {
-    final screenWidth = MediaQuery.sizeOf(context).width;
-    final crossAxisCount =
-        screenWidth > 1200 ? 3 : (screenWidth > 700 ? 2 : 1);
+  Widget _buildWebView() {
+    // Same structure as the Barber List screen: the scrollbar belongs to the
+    // whole page (far-right edge of the screen); the content is centered.
+    return LayoutBuilder(
+      builder: (context, cons) {
+        final screenW = cons.maxWidth;
+        final contentW =
+            screenW < _kMaxContentWidth ? screenW : _kMaxContentWidth;
 
-    return SingleChildScrollView(
-      controller: _scrollController,
-      padding: EdgeInsets.all(padding),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _buildTimezoneInfoCard(),
-          Card(
-            color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
+        const side = 20.0;
+        const gap = 16.0;
+        const minTileWidth = 400.0;
+
+        final inner = contentW - side * 2;
+        final cols =
+            ((inner + gap) / (minTileWidth + gap)).floor().clamp(1, 3);
+
+        // rows of [cols] cards: same width (Expanded) and same height
+        // (IntrinsicHeight + stretch). The last row keeps the card width.
+        final rows = <Widget>[];
+        for (var i = 0; i < _barbers.length; i += cols) {
+          final slots = <Widget>[];
+          for (var c = 0; c < cols; c++) {
+            if (c > 0) slots.add(const SizedBox(width: gap));
+            final idx = i + c;
+            slots.add(
+              Expanded(
+                child: idx < _barbers.length
+                    ? _buildBarberCard(_barbers[idx])
+                    : const SizedBox.shrink(),
+              ),
+            );
+          }
+          rows.add(
+            Padding(
+              padding: const EdgeInsets.only(bottom: gap),
+              child: IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: slots,
+                ),
+              ),
             ),
-            child: Padding(
-              padding: EdgeInsets.all(padding),
-              child: Wrap(
-                spacing: 24,
-                runSpacing: 12,
-                children: [
-                  _buildStatItem(
-                    Icons.people,
-                    'Barbers',
-                    _barbers.length,
-                    AppTheme.primary,
-                  ),
-                  _buildStatItem(
-                    Icons.schedule,
-                    'Schedules',
-                    _schedules.length,
-                    Colors.green,
-                  ),
-                  _buildStatItem(
-                    Icons.free_breakfast,
-                    'Breaks',
-                    _groupedBreaks.values.expand((i) => i).length,
-                    Colors.orange,
-                  ),
-                  _buildStatItem(
-                    Icons.event,
-                    'Special Schedules',
-                    _specialSchedules.length,
-                    Colors.purple,
-                  ),
-                  _buildStatItem(
-                    Icons.event_busy,
-                    'Special Breaks',
-                    _specialBreaks.length,
-                    Colors.teal,
-                  ),
-                ],
+          );
+        }
+
+        final scroller = SingleChildScrollView(
+          controller: _scrollController,
+          physics: const AlwaysScrollableScrollPhysics(),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: _kMaxContentWidth),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(side, 12, side, 32),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildTimezoneInfoCard(),
+                    _buildStatsRow(),
+                    const SizedBox(height: 16),
+                    ...rows,
+                  ],
+                ),
               ),
             ),
           ),
-          const SizedBox(height: 24),
-          GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: crossAxisCount,
-              mainAxisExtent: 420,
-              crossAxisSpacing: 16,
-              mainAxisSpacing: 16,
+        );
+
+        // scrollbar always visible, at the far-right edge of the screen
+        return Scrollbar(
+          controller: _scrollController,
+          thumbVisibility: true,
+          trackVisibility: true,
+          thickness: 8.0,
+          radius: const Radius.circular(10),
+          scrollbarOrientation: ScrollbarOrientation.right,
+          child: scroller,
+        );
+      },
+    );
+  }
+
+  /// Stat tiles: one equal tile each, spread over the content width
+  /// (same look as the Barber List screen).
+  Widget _buildStatsRow() {
+    final breaksCount = _groupedBreaks.values.expand((i) => i).length;
+    final items = <List<dynamic>>[
+      [Icons.people, 'Barbers', _barbers.length, AppTheme.primary],
+      [Icons.schedule, 'Schedules', _schedules.length, Colors.green],
+      [Icons.free_breakfast, 'Breaks', breaksCount, Colors.orange],
+      [Icons.event, 'Special Schedules', _specialSchedules.length, Colors.purple],
+      [Icons.event_busy, 'Special Breaks', _specialBreaks.length, Colors.teal],
+    ];
+
+    return Row(
+      children: [
+        for (var i = 0; i < items.length; i++) ...[
+          if (i > 0) const SizedBox(width: 12),
+          Expanded(
+            child: _buildStatCard(
+              items[i][0] as IconData,
+              items[i][1] as String,
+              items[i][2] as int,
+              items[i][3] as Color,
             ),
-            itemCount: _barbers.length,
-            itemBuilder: (context, index) {
-              final barber = _barbers[index];
-              return _buildBarberCard(
-                barber,
-                _groupedSchedules[barber['id']] ?? [],
-                _groupedBreaks[barber['id']] ?? [],
-                _groupedSpecialSchedules[barber['id']] ?? [],
-                _groupedSpecialBreaks[barber['id']] ?? [],
-              );
-            },
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildStatCard(IconData icon, String label, int value, Color color) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: color.withValues(alpha: 0.2)),
+        boxShadow: [
+          BoxShadow(
+            color: color.withValues(alpha: 0.08),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.15),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(icon, color: color, size: 20),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '$value',
+                  style: TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold,
+                    color: color,
+                  ),
+                ),
+                Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: _isDark ? Colors.white60 : Colors.grey[600],
+                  ),
+                ),
+              ],
+            ),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildStatItem(IconData icon, String label, int value, Color color) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, color: color, size: 20),
-        const SizedBox(width: 8),
-        Text(
-          '$label: ',
-          style: TextStyle(
-            fontSize: 14,
-            color: _isDark ? Colors.white60 : Colors.grey,
-          ),
-        ),
-        Text(
-          '$value',
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.bold,
-            color: color,
-          ),
-        ),
-      ],
-    );
-  }
-
+  /// Mobile: one separate profile card per barber (like the Barber List).
   Widget _buildMobileView() {
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.all(12),
-          child: _buildTimezoneInfoCard(),
-        ),
-        Expanded(
-          child: ListView.builder(
-            padding: EdgeInsets.zero,
-            itemCount: _barbers.length,
-            itemBuilder: (context, index) {
-              final barber = _barbers[index];
-              return _buildMobileBarberCard(barber);
-            },
-          ),
-        ),
-      ],
+    return ListView.builder(
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
+      itemCount: _barbers.length + 1,
+      itemBuilder: (context, index) {
+        if (index == 0) return _buildTimezoneInfoCard();
+        return _buildMobileBarberCard(_barbers[index - 1]);
+      },
     );
   }
 
@@ -2011,177 +2025,242 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
     );
   }
 
-  Widget _buildBarberCard(
-    Map<String, dynamic> barber,
-    List<Map<String, dynamic>> schedules,
-    List<Map<String, dynamic>> breaks,
-    List<Map<String, dynamic>> specialSchedules,
-    List<Map<String, dynamic>> specialBreaks,
-  ) {
-    return Card(
-      margin: EdgeInsets.zero,
-      color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: _buildWebBarberCard(
-        barber,
-        schedules,
-        breaks,
-        specialSchedules,
-        specialBreaks,
+  /// Small coloured chip (same look as the chips of the Barber List tiles)
+  Widget _infoChip(Color color, IconData icon, String text) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: _isDark ? 0.15 : 0.1),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: color.withValues(alpha: 0.3)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, color: color, size: 12),
+          const SizedBox(width: 4),
+          Text(
+            text,
+            style: TextStyle(
+              color: color,
+              fontSize: 10,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _headerIconButton(
-    String tooltip,
-    IconData icon,
-    Color color,
-    VoidCallback onPressed,
-  ) {
-    return IconButton(
-      tooltip: tooltip,
-      icon: Icon(icon, color: color),
-      onPressed: onPressed,
-      padding: const EdgeInsets.all(6),
-      constraints: const BoxConstraints(),
+  /// Avatar + name + email + count chips (profile part of a barber card).
+  /// Used by the mobile tile and by the web card.
+  Widget _buildBarberInfo(
+    Map<String, dynamic> barber, {
+    required double avatarRadius,
+  }) {
+    final id = barber['id'];
+    final schedules = _groupedSchedules[id] ?? [];
+    final breaks = _groupedBreaks[id] ?? [];
+    final specialCount = (_groupedSpecialSchedules[id] ?? []).length +
+        (_groupedSpecialBreaks[id] ?? []).length;
+    final working = schedules.where((s) => s['is_working'] == true).length;
+    final email = (barber['email'] ?? '').toString();
+
+    return Row(
+      children: [
+        _buildAvatar(
+          barber,
+          radius: avatarRadius,
+          fontSize: avatarRadius * 0.8,
+        ),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                barber['name'].toString(),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 17,
+                  color: _isDark ? Colors.white : Colors.black87,
+                ),
+              ),
+              if (email.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(
+                  email,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: _isDark ? Colors.white60 : Colors.grey[600],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  _infoChip(
+                    Colors.green,
+                    Icons.check_circle,
+                    '$working Working / ${schedules.length} Regular',
+                  ),
+                  _infoChip(
+                    Colors.orange,
+                    Icons.free_breakfast,
+                    '${breaks.length} breaks',
+                  ),
+                  if (specialCount > 0)
+                    _infoChip(
+                      Colors.purple,
+                      Icons.event,
+                      '$specialCount special',
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
-  Widget _buildWebBarberCard(
-    Map<String, dynamic> barber,
+  /// The four lists of a barber (special schedules, special breaks, regular
+  /// schedules, regular breaks) - the same content as the mobile sheet.
+  List<Widget> _buildScheduleSections(
     List<Map<String, dynamic>> schedules,
     List<Map<String, dynamic>> breaks,
     List<Map<String, dynamic>> specialSchedules,
     List<Map<String, dynamic>> specialBreaks,
   ) {
+    return [
+      if (specialSchedules.isNotEmpty) ...[
+        _buildSectionHeader('🌟 Special Schedules', Colors.purple, Icons.event),
+        const SizedBox(height: 8),
+        ...specialSchedules.map(_buildSpecialScheduleItem),
+        const SizedBox(height: 16),
+      ],
+      if (specialBreaks.isNotEmpty) ...[
+        _buildSectionHeader('⏰ Special Breaks', Colors.teal, Icons.event_busy),
+        const SizedBox(height: 8),
+        ...specialBreaks.map(_buildSpecialBreakItem),
+        const SizedBox(height: 16),
+      ],
+      if (schedules.isNotEmpty) ...[
+        _buildSectionHeader(
+          '📅 Regular Schedules',
+          Colors.green,
+          Icons.schedule,
+        ),
+        const SizedBox(height: 8),
+        ...schedules.map(_buildScheduleItem),
+        const SizedBox(height: 16),
+      ],
+      if (breaks.isNotEmpty) ...[
+        _buildSectionHeader(
+          '☕ Regular Breaks',
+          Colors.orange,
+          Icons.free_breakfast,
+        ),
+        const SizedBox(height: 8),
+        ...breaks.map(_buildBreakItem),
+      ],
+    ];
+  }
+
+  /// Web: the COMPLETE barber card (profile, add buttons and all lists).
+  /// The card grows with its content - the page itself scrolls.
+  Widget _buildBarberCard(Map<String, dynamic> barber) {
+    final id = barber['id'];
+    final schedules = _groupedSchedules[id] ?? [];
+    final breaks = _groupedBreaks[id] ?? [];
+    final specialSchedules = _groupedSpecialSchedules[id] ?? [];
+    final specialBreaks = _groupedSpecialBreaks[id] ?? [];
     final bool isEmpty = schedules.isEmpty &&
         breaks.isEmpty &&
         specialSchedules.isEmpty &&
         specialBreaks.isEmpty;
 
-    return Padding(
-      padding: const EdgeInsets.all(12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              _buildAvatar(barber, radius: 24, fontSize: 16),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      barber['name'],
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 16,
-                        color: _isDark ? Colors.white : Colors.black87,
-                      ),
-                    ),
-                    Text(
-                      '${schedules.where((s) => s['is_working'] == true).length} Working / ${schedules.length} Regular',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: _isDark ? Colors.white60 : Colors.grey[600],
-                      ),
-                    ),
-                  ],
+    return Card(
+      margin: EdgeInsets.zero,
+      color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
+      elevation: 2,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: _isDark ? Colors.white12 : Colors.grey[300]!),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _buildBarberInfo(barber, avatarRadius: 28),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _buildActionChip(
+                  'Special Break',
+                  Icons.event_busy,
+                  Colors.teal,
+                  () => _addSpecialBreak(barber['id']),
+                  _isDark,
                 ),
-              ),
-              _headerIconButton(
-                'Add Special Break',
-                Icons.event_busy,
-                Colors.teal,
-                () => _addSpecialBreak(barber['id']),
-              ),
-              _headerIconButton(
-                'Add Special Schedule',
-                Icons.event,
-                Colors.purple,
-                () => _addSpecialSchedule(barber['id']),
-              ),
-              _headerIconButton(
-                'Add Break',
-                Icons.free_breakfast,
-                Colors.orange,
-                () => _addBreak(barber['id']),
-              ),
-              _headerIconButton(
-                'Add Schedule',
-                Icons.add_circle,
-                Colors.green,
-                () => _addSchedule(barber['id']),
-              ),
-            ],
-          ),
-          const Divider(height: 16),
-          Expanded(
-            child: isEmpty
-                ? Center(
-                    child: Text(
-                      'No schedules yet',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: _isDark ? Colors.white54 : Colors.grey,
-                      ),
-                    ),
-                  )
-                : SingleChildScrollView(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (specialSchedules.isNotEmpty) ...[
-                          _buildSectionHeader(
-                            '🌟 Special Schedules',
-                            Colors.purple,
-                            Icons.event,
-                          ),
-                          ...specialSchedules.map(
-                            (ss) => _buildSpecialScheduleItem(ss),
-                          ),
-                          const SizedBox(height: 8),
-                        ],
-                        if (specialBreaks.isNotEmpty) ...[
-                          _buildSectionHeader(
-                            '⏰ Special Breaks',
-                            Colors.teal,
-                            Icons.event_busy,
-                          ),
-                          ...specialBreaks.map(
-                            (sb) => _buildSpecialBreakItem(sb),
-                          ),
-                          const SizedBox(height: 8),
-                        ],
-                        if (schedules.isNotEmpty) ...[
-                          _buildSectionHeader(
-                            '📅 Regular Schedules',
-                            Colors.green,
-                            Icons.schedule,
-                          ),
-                          ...schedules.map(
-                            (schedule) => _buildScheduleItem(schedule),
-                          ),
-                          const SizedBox(height: 8),
-                        ],
-                        if (breaks.isNotEmpty) ...[
-                          _buildSectionHeader(
-                            '☕ Regular Breaks',
-                            Colors.orange,
-                            Icons.free_breakfast,
-                          ),
-                          ...breaks.map(
-                            (breakItem) => _buildBreakItem(breakItem),
-                          ),
-                        ],
-                      ],
+                _buildActionChip(
+                  'Special Schedule',
+                  Icons.event,
+                  Colors.purple,
+                  () => _addSpecialSchedule(barber['id']),
+                  _isDark,
+                ),
+                _buildActionChip(
+                  'Break',
+                  Icons.free_breakfast,
+                  Colors.orange,
+                  () => _addBreak(barber['id']),
+                  _isDark,
+                ),
+                _buildActionChip(
+                  'Schedule',
+                  Icons.add,
+                  Colors.green,
+                  () => _addSchedule(barber['id']),
+                  _isDark,
+                ),
+              ],
+            ),
+            Divider(
+              height: 28,
+              color: _isDark ? Colors.white12 : Colors.grey[200],
+            ),
+            if (isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                child: Center(
+                  child: Text(
+                    'No schedules yet',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: _isDark ? Colors.white54 : Colors.grey,
                     ),
                   ),
-          ),
-        ],
+                ),
+              )
+            else
+              ..._buildScheduleSections(
+                schedules,
+                breaks,
+                specialSchedules,
+                specialBreaks,
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -2683,59 +2762,45 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
   }
 
   Widget _buildMobileBarberCard(Map<String, dynamic> barber) {
-    final fontSize = _isNarrowMobile ? 16.0 : 18.0;
-    final avatarRadius = _isNarrowMobile ? 40.0 : 50.0;
-    final verticalPadding = _isNarrowMobile ? 30.0 : 40.0;
-
     return Card(
-      margin: EdgeInsets.zero,
+      margin: const EdgeInsets.only(bottom: 12),
       color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
+      elevation: 2,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: _isDark ? Colors.white12 : Colors.grey[300]!),
+      ),
       child: InkWell(
         onTap: () => _showBarberScheduleDialog(barber),
-        child: Container(
-          width: double.infinity,
-          padding: EdgeInsets.symmetric(vertical: verticalPadding),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              _buildAvatar(
-                barber,
-                radius: avatarRadius,
-                fontSize: fontSize + 8,
-              ),
-              const SizedBox(height: 20),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Text(
-                  barber['name'],
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: fontSize,
-                    color: _isDark ? Colors.white : Colors.black87,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: _buildBarberInfo(barber, avatarRadius: 28),
+            ),
+            Divider(
+              height: 1,
+              color: _isDark ? Colors.white12 : Colors.grey[200],
+            ),
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  _buildActionChip(
+                    'View Schedule',
+                    Icons.schedule,
+                    AppTheme.primary,
+                    () => _showBarberScheduleDialog(barber),
+                    _isDark,
                   ),
-                  textAlign: TextAlign.center,
-                ),
+                ],
               ),
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 8,
-                ),
-                decoration: BoxDecoration(
-                  color: AppTheme.primary.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: const Icon(
-                  Icons.arrow_forward,
-                  color: AppTheme.primary,
-                  size: 20,
-                ),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

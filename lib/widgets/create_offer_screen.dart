@@ -3026,12 +3026,17 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
       body: SafeArea(
         child: Container(
           color: isDark ? const Color(0xFF121212) : Colors.grey[50],
-          child: Center(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth: isWeb ? 1000 : double.infinity,
-              ),
-              child: SingleChildScrollView(
+          // ✅ FIX: the scroll view spans the FULL screen width, so on web the
+          // scrollbar sits at the far-right edge of the screen (same as the
+          // Create Salon screen). The max-width centering (1000px on web) is
+          // applied INSIDE the scroll view, so the content layout looks
+          // exactly the same as before. On mobile nothing changes.
+          child: SingleChildScrollView(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: isWeb ? 1000 : double.infinity,
+                ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
