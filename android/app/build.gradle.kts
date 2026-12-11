@@ -17,9 +17,7 @@ plugins {
 
 android {
     namespace = "com.beautibooker.app"
-    //compileSdk = flutter.compileSdkVersion
     compileSdk = 36
-    //ndkVersion = flutter.ndkVersion
     ndkVersion = "28.2.13676358"
 
     compileOptions {
@@ -29,13 +27,8 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.beautibooker.app"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
-        // minSdk = flutter.minSdkVersion
         minSdk = flutter.minSdkVersion
-        //targetSdk = flutter.targetSdkVersion
         targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName
@@ -55,7 +48,7 @@ android {
             signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true
             proguardFiles(
-                getDefaultProguardFile("proguard-android.txt"),
+                getDefaultProguardFile("proguard-android-optimize.txt"),
                 file("proguard-rules.pro")
             )
         }
@@ -75,19 +68,16 @@ dependencies {
 
   coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 
+  // UCrop (image_cropper) uses Theme.AppCompat.Light.NoActionBar
+  implementation("androidx.appcompat:appcompat:1.7.0")
+
   // Import the Firebase BoM
   implementation(platform("com.google.firebase:firebase-bom:34.3.0"))
 
-  // Notification Firebase (Version number එක අයින් කරලා තියෙන්නේ)
+  // Notification Firebase (no version because of the BoM)
   implementation("com.google.firebase:firebase-messaging")
 
-  // TODO: Add the dependencies for Firebase products you want to use
-  // When using the BoM, don't specify versions in Firebase dependencies
   implementation("com.google.firebase:firebase-analytics")
-
-
-  // Add the dependencies for any other desired Firebase products
-  // https://firebase.google.com/docs/android/setup#available-libraries
 }
 
 flutter {

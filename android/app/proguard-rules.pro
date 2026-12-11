@@ -1,4 +1,4 @@
-# Flutter specific
+# ---------- Flutter ----------
 -keep class io.flutter.app.** { *; }
 -keep class io.flutter.plugin.**  { *; }
 -keep class io.flutter.util.**  { *; }
@@ -6,35 +6,27 @@
 -keep class io.flutter.**  { *; }
 -keep class io.flutter.plugins.**  { *; }
 
-# Firebase
+# ---------- Firebase ----------
 -keep class com.google.firebase.** { *; }
 -keep class com.google.android.gms.** { *; }
+-keep class com.google.firebase.messaging.** { *; }
+-keep class com.google.firebase.iid.** { *; }
 
-# WorkManager
+# ---------- WorkManager ----------
 -keep class androidx.work.** { *; }
 -keep class * extends androidx.work.Worker
 
-# Keep our background handlers
--keep class * { @com.google.firebase.messaging.FirebaseMessagingService *; }
-
-# Keep entry points
+# ---------- Entry points ----------
 -keepclasseswithmembers class * {
     @androidx.annotation.Keep <methods>;
 }
 
-# Firebase Messaging
--keep class com.google.firebase.messaging.** { *; }
--keep class com.google.firebase.iid.** { *; }
-
-# Firebase Crashlytics
--keep class com.google.firebase.crashlytics.** { *; }
-
-# Supabase
+# ---------- Supabase ----------
 -keep class com.supabase.** { *; }
 -keep class com.postgrest.** { *; }
 -keep class com.auth0.** { *; }
 
-# GSON
+# ---------- GSON ----------
 -keep class com.google.gson.** { *; }
 -keepattributes Signature
 -keepattributes *Annotation*
@@ -43,22 +35,19 @@
     @com.google.gson.annotations.SerializedName <fields>;
 }
 
-# UCrop
+# ---------- UCrop ----------
 -keep class com.yalantis.ucrop.** { *; }
 -keep class com.yalantis.ucrop.UCropFileProvider { *; }
 -dontwarn com.yalantis.ucrop.**
 -keep class com.bumptech.glide.** { *; }
 -dontwarn com.bumptech.glide.**
 
-# Models
--keep class com.example.flutter_application_1.models.** { *; }
-
-# Parcelable
+# ---------- Parcelable ----------
 -keepclassmembers class * implements android.os.Parcelable {
     public static final android.os.Parcelable$Creator *;
 }
 
-# Serializable
+# ---------- Serializable ----------
 -keepclassmembers class * implements java.io.Serializable {
     static final long serialVersionUID;
     private static final java.io.ObjectStreamField[] serialPersistentFields;
@@ -68,15 +57,13 @@
     java.lang.Object readResolve();
 }
 
-# Local Notifications
+# ---------- Local Notifications ----------
 -keep class com.dexterous.** { *; }
--keep class com.flutter.** { *; }
 
-# Image Picker / Camera
--keep class android.support.v7.app.** { *; }
+# ---------- Image Picker / AppCompat ----------
 -keep class androidx.appcompat.app.** { *; }
 
-# Third Party
+# ---------- Third party warnings ----------
 -dontwarn javax.annotation.**
 -dontwarn org.codehaus.mojo.**
 -dontwarn org.apache.**
@@ -85,49 +72,48 @@
 -dontwarn okio.**
 -dontwarn org.slf4j.**
 
-# AndroidX
+# ---------- AndroidX ----------
 -keep class androidx.** { *; }
 -keep public class * extends androidx.**
 
-# Kotlin
+# ---------- Kotlin ----------
 -keep class kotlin.Metadata { *; }
 
-# Enum
+# ---------- Enum ----------
 -keepclassmembers enum * {
     public static **[] values();
     public static ** valueOf(java.lang.String);
 }
 
-# Native
+# ---------- Native ----------
 -keepclasseswithmembernames class * {
     native <methods>;
 }
 
-# Android Components
+# ---------- Android components ----------
 -keep public class * extends android.app.Activity
 -keep public class * extends android.app.Service
 -keep public class * extends android.content.BroadcastReceiver
 -keep public class * extends android.content.ContentProvider
 
-# R classes
+# ---------- R classes ----------
 -keep class **.R$* { *; }
 -keep class **.R { *; }
 
-# Optimization
+# ---------- Optimization ----------
 -optimizationpasses 5
 -dontpreverify
 -dontoptimize
 -dontobfuscate
 
-# Debug
+# ---------- Debug ----------
 -keepattributes SourceFile,LineNumberTable
 -keepattributes *Annotation*, Signature, Exception
 
-# Missing Play Core classes - app doesn't use Play Store deferred components
+# ---------- Play Core (deferred components not used) ----------
 -dontwarn com.google.android.play.core.**
 -keep class com.google.android.play.core.** { *; }
 
-# PayHere SDK - DO NOT REMOVE
+# ---------- PayHere SDK - DO NOT REMOVE ----------
 -keep class lk.payhere.** { *; }
--keep class com.google.gson.** { *; }
 -dontwarn lk.payhere.**
