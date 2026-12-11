@@ -7,6 +7,7 @@ import 'package:flutter_application_1/screens/subscription/services/customer_pro
 import 'package:flutter_application_1/screens/subscription/services/payment_service.dart';
 import 'package:flutter_application_1/screens/subscription/services/play_billing_service.dart';
 import 'package:flutter_application_1/screens/subscription/widgets/payment_issue_banner.dart';
+import 'package:flutter_application_1/theme/app_theme.dart';
 import 'package:in_app_purchase_android/billing_client_wrappers.dart';
 import 'package:in_app_purchase_android/in_app_purchase_android.dart';
 import 'package:provider/provider.dart';
@@ -18,10 +19,16 @@ import 'customer_pro_history_screen.dart';
 // CUSTOMER PRO SCREEN  (route: /customer/pro)
 // ------------------------------------------------------------
 //   • Monthly AND yearly plans (the list comes from the database)
+//   • Every plan is its OWN card with its OWN button, so there is nothing
+//     to "select" first: Get Monthly / Get Yearly, Switch, Renew.
 //   • WEB      -> PayHere (price from the server). One-time payment: it
 //                 EXTENDS the membership by one month / one year.
 //   • ANDROID  -> Google Play Billing (required by Google Play policy).
 //                 Monthly <-> yearly switching uses Google's replacement flow.
+//   • RESPONSIVE: content is centred with a max width on wide web windows;
+//     cards are side by side, or one under the other on narrow screens.
+//   • The plan that has a discount (yearly) pulses and glows, like the
+//     target card of the owner subscription screen.
 // The membership belongs to the CUSTOMER role only. It never changes the
 // owner subscription of the same account, and vice versa.
 // ============================================================
@@ -35,22 +42,35 @@ class CustomerProScreen extends StatefulWidget {
   State<CustomerProScreen> createState() => _CustomerProScreenState();
 }
 
-class _CustomerProScreenState extends State<CustomerProScreen> {
+class _CustomerProScreenState extends State<CustomerProScreen>
+    with SingleTickerProviderStateMixin {
   final PaymentService _payment = PaymentService(); // web only
 
   bool _processing = false;
   bool _awaitingPlay = false;
 
-  String? _selectedPlanName;
   Map<String, GooglePlayProductDetails> _products = {};
   StreamSubscription<PlayPurchaseEvent>? _playSub;
   Timer? _playTimeout;
+
+  // pulse of the discounted plan card (like the owner subscription screen)
+  late final AnimationController _pulseCtrl;
+  late final Animation<double> _pulseAnim;
 
   bool get _isAndroid => PlayBillingService.isSupported;
 
   @override
   void initState() {
     super.initState();
+
+    _pulseCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
+    );
+    _pulseAnim = Tween<double>(
+      begin: 1.0,
+      end: 1.03,
+    ).animate(CurvedAnimation(parent: _pulseCtrl, curve: Curves.easeInOut));
 
     if (_isAndroid) {
       _playSub = PlayBillingService.instance.events.listen(_onPlayEvent);
@@ -75,6 +95,7 @@ class _CustomerProScreenState extends State<CustomerProScreen> {
   void dispose() {
     _playSub?.cancel();
     _playTimeout?.cancel();
+    _pulseCtrl.dispose();
     super.dispose();
   }
 
@@ -95,16 +116,6 @@ class _CustomerProScreenState extends State<CustomerProScreen> {
   // PLAN HELPERS
   // ============================================================
 
-  /// The plan chosen in the selector (default: yearly = best value)
-  CustomerProPlanOption? _selected(CustomerProStatus status) {
-    final chosen = status.planByName(_selectedPlanName);
-    if (chosen != null) return chosen;
-    for (final p in status.plans) {
-      if (!p.isMonthly) return p;
-    }
-    return status.plans.isNotEmpty ? status.plans.first : null;
-  }
-
   GooglePlayProductDetails? _productOf(CustomerProPlanOption plan) {
     final id = plan.playProductId;
     return id == null ? null : _products[id];
@@ -117,6 +128,11 @@ class _CustomerProScreenState extends State<CustomerProScreen> {
       if (product != null) return product.price;
     }
     return plan.priceText;
+  }
+
+  /// Is this the plan the customer is on right now?
+  bool _isCurrent(CustomerProStatus status, CustomerProPlanOption plan) {
+    return status.isPro && status.currentPlan?.name == plan.name;
   }
 
   // ============================================================
@@ -432,9 +448,24 @@ class _CustomerProScreenState extends State<CustomerProScreen> {
   Widget build(BuildContext context) {
     final provider = context.watch<CustomerProProvider>();
     final status = provider.status;
+    final isWeb = MediaQuery.sizeOf(context).width > 800;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Pro Membership')),
+      appBar: AppBar(
+        title: const Text(
+          'Pro Membership',
+          style: TextStyle(
+            fontSize: 18,
+            fontWeight: FontWeight.bold,
+            color: Colors.white,
+          ),
+        ),
+        backgroundColor: AppTheme.primary,
+        foregroundColor: Colors.white,
+        iconTheme: const IconThemeData(color: Colors.white),
+        elevation: 0,
+        centerTitle: isWeb,
+      ),
       body: Stack(
         children: [
           Positioned.fill(child: _buildBody(provider, status)),
@@ -454,6 +485,7 @@ class _CustomerProScreenState extends State<CustomerProScreen> {
 
   Widget _buildBody(CustomerProProvider provider, CustomerProStatus? status) {
     if (status == null) {
+      if (_pulseCtrl.isAnimating) _pulseCtrl.stop();
       if (provider.loading) {
         return const Center(child: CircularProgressIndicator());
       }
@@ -478,33 +510,64 @@ class _CustomerProScreenState extends State<CustomerProScreen> {
       );
     }
 
-    return ListView(
+    // pulse only while a discounted plan card is visible (and not the
+    // plan the customer already has)
+    final shouldPulse =
+        _showsPlanCards(status) &&
+        status.plans.any(
+          (p) => status.savingPercent(p) != null && !_isCurrent(status, p),
+        );
+    if (shouldPulse) {
+      if (!_pulseCtrl.isAnimating) _pulseCtrl.repeat(reverse: true);
+    } else if (_pulseCtrl.isAnimating) {
+      _pulseCtrl.stop();
+    }
+
+    return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
-      children: [
-        if (status.paymentIssue != null) ...[
-          PaymentIssueBanner(issue: status.paymentIssue!),
-          const SizedBox(height: 12),
-        ],
-        _buildHeader(status),
-        const SizedBox(height: 16),
-        if (_showsPlanSelector(status)) ...[
-          _buildPlanSelector(status),
-          const SizedBox(height: 16),
-        ],
-        _buildBenefits(),
-        const SizedBox(height: 20),
-        _buildAction(status),
-        const SizedBox(height: 12),
-        _buildHistoryButton(),
-      ],
+      // wide browser windows: keep the content centred and readable
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 900),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (status.paymentIssue != null) ...[
+                PaymentIssueBanner(issue: status.paymentIssue!),
+                const SizedBox(height: 12),
+              ],
+              _buildHeader(status),
+              const SizedBox(height: 16),
+              _buildBenefits(),
+              const SizedBox(height: 20),
+              if (_showsPlanCards(status)) ...[
+                _buildPlanCards(status),
+                const SizedBox(height: 16),
+              ],
+              Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 520),
+                  child: _buildFooter(status),
+                ),
+              ),
+              const SizedBox(height: 12),
+              _buildHistoryButton(),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
-  /// Plan cards are shown when the customer can BUY something now:
-  /// not Pro yet, or a PayHere Pro in its last 30 days (renew / extend).
-  bool _showsPlanSelector(CustomerProStatus status) {
+  /// Plan cards (each with its own button) are shown when the customer can
+  /// DO something with them:
+  ///   • not Pro yet                      -> Get Monthly / Get Yearly
+  ///   • Google Play Pro on Android       -> current plan + Switch
+  ///   • PayHere Pro in its last 30 days  -> Renew (web)
+  bool _showsPlanCards(CustomerProStatus status) {
     if (status.plans.isEmpty) return false;
     if (!status.isPro) return true;
+    if (status.isGooglePlay) return _isAndroid;
     return status.isPayHere && kIsWeb && (status.daysRemaining ?? 999) <= 30;
   }
 
@@ -577,112 +640,6 @@ class _CustomerProScreenState extends State<CustomerProScreen> {
     );
   }
 
-  Widget _buildPlanSelector(CustomerProStatus status) {
-    final selected = _selected(status);
-
-    // IntrinsicHeight: ListView ඇතුළේ Row + stretch = infinite height error.
-    // මේකෙන් cards දෙකම උසම card එකේ උසට සමාන වෙනවා.
-    return IntrinsicHeight(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (var i = 0; i < status.plans.length; i++) ...[
-            if (i > 0) const SizedBox(width: 12),
-            Expanded(
-              child: _buildPlanCard(
-                status,
-                status.plans[i],
-                selected?.name == status.plans[i].name,
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPlanCard(
-    CustomerProStatus status,
-    CustomerProPlanOption plan,
-    bool selected,
-  ) {
-    final saving = status.savingPercent(plan);
-    final borderRadius = BorderRadius.circular(14);
-
-    return Material(
-      color: Colors.transparent,
-      child: Ink(
-        decoration: BoxDecoration(
-          color: selected ? Colors.amber.withValues(alpha: 0.12) : null,
-          borderRadius: borderRadius,
-          border: Border.all(
-            color: selected ? Colors.amber[700]! : Colors.grey.shade400,
-            width: selected ? 2 : 1,
-          ),
-        ),
-        child: InkWell(
-          onTap: _processing
-              ? null
-              : () => setState(() => _selectedPlanName = plan.name),
-          borderRadius: borderRadius,
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SizedBox(
-                  height: 20,
-                  child: saving == null
-                      ? null
-                      : Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          decoration: BoxDecoration(
-                            color: Colors.green,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Center(
-                            child: Text(
-                              'Save $saving%',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 11,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                        ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  plan.isMonthly ? 'Monthly' : 'Yearly',
-                  style: const TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 16,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    _priceOf(plan),
-                    style: const TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-                Text(
-                  '/ ${plan.periodWord}',
-                  style: TextStyle(color: Colors.grey[600], fontSize: 12),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _buildBenefits() {
     Widget row(IconData icon, String title, String subtitle) => ListTile(
       leading: Icon(icon, color: Colors.amber[800]),
@@ -716,7 +673,294 @@ class _CustomerProScreenState extends State<CustomerProScreen> {
     );
   }
 
-  Widget _buildAction(CustomerProStatus status) {
+  // ============================================================
+  // PLAN CARDS (responsive, one button per card)
+  // ============================================================
+
+  Widget _pulse(Widget card) {
+    return ScaleTransition(
+      scale: _pulseAnim,
+      child: RepaintBoundary(child: card),
+    );
+  }
+
+  bool _pulses(CustomerProStatus status, CustomerProPlanOption plan) =>
+      status.savingPercent(plan) != null && !_isCurrent(status, plan);
+
+  /// Narrow screens: one card under the other.
+  /// Otherwise side by side (max 3 per row, so the cards stay readable).
+  Widget _buildPlanCards(CustomerProStatus status) {
+    final plans = status.plans;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final columns = width < 520 ? 1 : (plans.length <= 3 ? plans.length : 2);
+
+        // ---- one under the other ----
+        if (columns == 1) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final plan in plans)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 14),
+                  child: _pulses(status, plan)
+                      // narrower by the pulse scale, so it never gets clipped
+                      ? FractionallySizedBox(
+                          widthFactor: 1 / 1.03,
+                          child: _pulse(_buildPlanCard(status, plan)),
+                        )
+                      : _buildPlanCard(status, plan),
+                ),
+            ],
+          );
+        }
+
+        // ---- side by side ----
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var start = 0; start < plans.length; start += columns)
+              Padding(
+                padding: EdgeInsets.only(
+                  bottom: start + columns < plans.length ? 14 : 0,
+                ),
+                // IntrinsicHeight: Row + stretch inside a scroll view would
+                // give an infinite height. This makes all cards in the row
+                // as tall as the tallest one.
+                child: IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (var i = 0; i < columns; i++) ...[
+                        if (i > 0) const SizedBox(width: 14),
+                        Expanded(
+                          child: start + i >= plans.length
+                              ? const SizedBox.shrink()
+                              : (_pulses(status, plans[start + i])
+                                    ? _pulse(
+                                        _buildPlanCard(
+                                          status,
+                                          plans[start + i],
+                                        ),
+                                      )
+                                    : _buildPlanCard(status, plans[start + i])),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildPlanCard(CustomerProStatus status, CustomerProPlanOption plan) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor = isDark ? Colors.white60 : Colors.grey[600];
+    final surface = isDark ? const Color(0xFF1E1E1E) : Colors.white;
+
+    final saving = status.savingPercent(plan);
+    final hasDiscount = saving != null;
+    final isCurrent = _isCurrent(status, plan);
+
+    // yearly (discount) = amber, monthly = the app's pink
+    final Color accent = hasDiscount ? Colors.amber.shade700 : AppTheme.primary;
+
+    // top chip (same height with or without it, so cards line up)
+    final Widget? chip = isCurrent
+        ? _chip('CURRENT PLAN', Colors.green, Icons.check_circle)
+        : hasDiscount
+        ? _chip('BEST VALUE · SAVE $saving%', Colors.green, Icons.local_offer)
+        : null;
+
+    return Container(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Color.alphaBlend(
+              accent.withValues(alpha: isDark || hasDiscount ? 0.16 : 0.08),
+              surface,
+            ),
+            surface,
+          ],
+        ),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: isCurrent
+              ? Colors.green.shade400
+              : (hasDiscount ? accent : accent.withValues(alpha: 0.35)),
+          width: hasDiscount || isCurrent ? 2 : 1,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: hasDiscount && !isCurrent
+                ? accent.withValues(alpha: 0.35)
+                : Colors.black.withValues(alpha: 0.05),
+            blurRadius: hasDiscount && !isCurrent ? 16 : 8,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(height: 26, child: Center(child: chip)),
+            const SizedBox(height: 8),
+            Container(
+              width: 46,
+              height: 46,
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: 0.15),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Icon(Icons.workspace_premium, color: accent, size: 26),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              plan.isMonthly ? 'Monthly' : 'Yearly',
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+            ),
+            const SizedBox(height: 6),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                _priceOf(plan),
+                style: const TextStyle(
+                  fontSize: 28,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+            Text(
+              '/ ${plan.periodWord}',
+              style: TextStyle(color: secondaryColor, fontSize: 13),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Billed ${plan.periodAdjective}',
+              style: TextStyle(color: secondaryColor, fontSize: 12),
+              textAlign: TextAlign.center,
+            ),
+            const Spacer(),
+            const SizedBox(height: 14),
+            SizedBox(
+              width: double.infinity,
+              child: _buildPlanButton(status, plan, accent),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _chip(String label, Color color, IconData icon) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, color: Colors.white, size: 13),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// The button of ONE plan card.
+  Widget _buildPlanButton(
+    CustomerProStatus status,
+    CustomerProPlanOption plan,
+    Color accent,
+  ) {
+    final label = plan.isMonthly ? 'Monthly' : 'Yearly';
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(10),
+    );
+    final padding = const EdgeInsets.symmetric(vertical: 14);
+
+    ElevatedButton filled(String text, VoidCallback? onPressed) {
+      return ElevatedButton(
+        onPressed: onPressed,
+        style: ElevatedButton.styleFrom(
+          backgroundColor: accent,
+          foregroundColor: Colors.white,
+          elevation: 0,
+          padding: padding,
+          shape: shape,
+        ),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            text,
+            style: const TextStyle(fontWeight: FontWeight.bold),
+          ),
+        ),
+      );
+    }
+
+    // ---------- Pro is active ----------
+    if (status.isPro) {
+      // Google Play (Android): current plan, or switch to the other one
+      if (status.isGooglePlay) {
+        if (_isCurrent(status, plan)) {
+          return OutlinedButton(
+            onPressed: null,
+            style: OutlinedButton.styleFrom(padding: padding, shape: shape),
+            child: const Text('Current plan'),
+          );
+        }
+        final unavailable = _productOf(plan) == null;
+        return filled(
+          unavailable ? 'Not available yet' : 'Switch to $label',
+          (_processing || unavailable)
+              ? null
+              : () => _switchOnAndroid(status, plan),
+        );
+      }
+
+      // PayHere (web): renew = add one more month / year
+      return filled(
+        'Renew +1 ${plan.periodWord}',
+        _processing ? null : () => _onBuyPressed(plan),
+      );
+    }
+
+    // ---------- not Pro yet ----------
+    final unavailable = _isAndroid && _productOf(plan) == null;
+    return filled(
+      unavailable ? 'Not available yet' : 'Get $label',
+      (_processing || unavailable) ? null : () => _onBuyPressed(plan),
+    );
+  }
+
+  // ============================================================
+  // FOOTER (info under the cards)
+  // ============================================================
+
+  Widget _buildFooter(CustomerProStatus status) {
     // ---------- Pro is active ----------
     if (status.isPro) {
       // bought with Google Play
@@ -727,52 +971,24 @@ class _CustomerProScreenState extends State<CustomerProScreen> {
             'cancel it in the Android app (Google Play > Subscriptions).',
           );
         }
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            OutlinedButton.icon(
-              onPressed: _openPlaySubscriptions,
-              icon: const Icon(Icons.manage_accounts),
-              label: const Text('Manage in Google Play'),
-              style: OutlinedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 14),
-              ),
-            ),
-            for (final other in status.otherPlans) ...[
-              const SizedBox(height: 10),
-              ElevatedButton.icon(
-                onPressed: (_processing || _productOf(other) == null)
-                    ? null
-                    : () => _switchOnAndroid(status, other),
-                icon: const Icon(Icons.swap_horiz),
-                label: Text(
-                  'Switch to ${other.isMonthly ? 'Monthly' : 'Yearly'} '
-                  '(${_priceOf(other)} / ${other.periodWord})',
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.amber[700],
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                ),
-              ),
-            ],
-          ],
+        return OutlinedButton.icon(
+          onPressed: _openPlaySubscriptions,
+          icon: const Icon(Icons.manage_accounts),
+          label: const Text('Manage in Google Play'),
+          style: OutlinedButton.styleFrom(
+            padding: const EdgeInsets.symmetric(vertical: 14),
+          ),
         );
       }
 
       // bought with PayHere (web): one-time payment, extend by hand
       if (kIsWeb) {
-        final plan = _selected(status);
-        if (!_showsPlanSelector(status) || plan == null) {
+        if (!_showsPlanCards(status)) {
           return _info('You can renew in the last 30 days of your membership.');
         }
-        return ElevatedButton.icon(
-          onPressed: _processing ? null : () => _onBuyPressed(plan),
-          icon: const Icon(Icons.autorenew),
-          label: Text('Renew: add 1 ${plan.periodWord} (${_priceOf(plan)})'),
-          style: ElevatedButton.styleFrom(
-            padding: const EdgeInsets.symmetric(vertical: 14),
-          ),
+        return _info(
+          'Renewing adds time to your membership. The new period starts '
+          'after your current one ends.',
         );
       }
 
@@ -780,44 +996,18 @@ class _CustomerProScreenState extends State<CustomerProScreen> {
     }
 
     // ---------- not Pro yet ----------
-    final plan = _selected(status);
-    if (plan == null) return _info('Pro is not available right now.');
+    if (status.plans.isEmpty) return _info('Pro is not available right now.');
 
-    final unavailable = _isAndroid && _productOf(plan) == null;
+    if (_isAndroid) {
+      return Text(
+        'Billed through Google Play. Auto-renews until cancelled. '
+        'Cancel any time in Google Play > Subscriptions.',
+        style: TextStyle(fontSize: 11, color: Colors.grey[600]),
+        textAlign: TextAlign.center,
+      );
+    }
 
-    return Column(
-      children: [
-        SizedBox(
-          width: double.infinity,
-          child: ElevatedButton.icon(
-            onPressed: (_processing || unavailable)
-                ? null
-                : () => _onBuyPressed(plan),
-            icon: const Icon(Icons.workspace_premium),
-            label: Text(
-              unavailable
-                  ? 'Not available yet'
-                  : 'Get Pro for ${_priceOf(plan)} / ${plan.periodWord}',
-            ),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.amber[700],
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(vertical: 14),
-            ),
-          ),
-        ),
-        if (_isAndroid)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Text(
-              'Billed ${plan.periodAdjective} through Google Play. Auto-renews '
-              'until cancelled. Cancel any time in Google Play > Subscriptions.',
-              style: TextStyle(fontSize: 11, color: Colors.grey[600]),
-              textAlign: TextAlign.center,
-            ),
-          ),
-      ],
-    );
+    return const SizedBox.shrink();
   }
 
   Widget _buildHistoryButton() {
