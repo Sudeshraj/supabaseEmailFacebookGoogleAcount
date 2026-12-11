@@ -407,13 +407,6 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
           icon: const Icon(Icons.arrow_back_ios, color: Colors.white),
           onPressed: () => Navigator.pop(context),
         ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh, color: Colors.white),
-            onPressed: _loadFollowedSalons,
-            tooltip: 'Refresh',
-          ),
-        ],
       ),
       body: SafeArea(
         child: _isLoading
@@ -481,58 +474,94 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
   Widget _buildWebLayout(List<Map<String, dynamic>> filteredSalons) {
     final isDark = context.isDarkMode;
 
-    return Center(
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 1200),
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-          borderRadius: BorderRadius.circular(16),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: isDark ? 0.3 : 0.05),
-              blurRadius: 20,
-              offset: const Offset(0, 4),
-            ),
-          ],
-          border: Border.all(
-            color: isDark ? Colors.grey[700]! : Colors.grey[200]!,
-            width: 0.5,
-          ),
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(16),
-          child: Column(
-            children: [
-              _buildSearchBar(),
-              const SizedBox(height: 12),
-              if (_followedSalons.isNotEmpty) _buildFilterBar(),
-              if (filteredSalons.isNotEmpty) _buildSalonCount(filteredSalons),
-              Expanded(
-                child: filteredSalons.isEmpty
-                    ? _buildEmptyState()
-                    : Scrollbar(
-                        controller: _scrollController,
-                        thumbVisibility: true,
-                        trackVisibility: true,
-                        thickness: 8.0,
-                        radius: const Radius.circular(10),
-                        scrollbarOrientation: ScrollbarOrientation.right,
-                        child: ListView.builder(
-                          controller: _scrollController,
-                          padding: const EdgeInsets.all(16),
-                          itemCount: filteredSalons.length,
-                          itemBuilder: (context, index) {
-                            final salon = filteredSalons[index];
-                            return _buildSalonCard(salon);
-                          },
-                        ),
-                      ),
+    // The white "card" (1200px max width) is drawn as a background layer.
+    // The content on top spans the FULL screen width, so the scrollbar sits at
+    // the far-right edge of the screen. The 1200px centering is applied with
+    // horizontal padding, so everything looks the same as before.
+    return Stack(
+      children: [
+        // Background card
+        Positioned.fill(
+          child: Center(
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 1200),
+              decoration: BoxDecoration(
+                color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
+                borderRadius: BorderRadius.circular(16),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: isDark ? 0.3 : 0.05),
+                    blurRadius: 20,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+                border: Border.all(
+                  color: isDark ? Colors.grey[700]! : Colors.grey[200]!,
+                  width: 0.5,
+                ),
               ),
-            ],
+            ),
           ),
         ),
-      ),
+
+        // Content (full width)
+        Positioned.fill(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final double side = ((constraints.maxWidth - 1200) / 2)
+                  .clamp(0.0, double.infinity);
+
+              return Padding(
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                child: Column(
+                  children: [
+                    Padding(
+                      padding: EdgeInsets.symmetric(horizontal: side + 16),
+                      child: Column(
+                        children: [
+                          _buildSearchBar(),
+                          const SizedBox(height: 12),
+                          if (_followedSalons.isNotEmpty) _buildFilterBar(),
+                          if (filteredSalons.isNotEmpty)
+                            _buildSalonCount(filteredSalons),
+                        ],
+                      ),
+                    ),
+                    Expanded(
+                      child: filteredSalons.isEmpty
+                          ? Padding(
+                              padding:
+                                  EdgeInsets.symmetric(horizontal: side + 16),
+                              child: _buildEmptyState(),
+                            )
+                          : Scrollbar(
+                              controller: _scrollController,
+                              thumbVisibility: true,
+                              trackVisibility: true,
+                              thickness: 8.0,
+                              radius: const Radius.circular(10),
+                              scrollbarOrientation: ScrollbarOrientation.right,
+                              child: ListView.builder(
+                                controller: _scrollController,
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: side + 32,
+                                  vertical: 16,
+                                ),
+                                itemCount: filteredSalons.length,
+                                itemBuilder: (context, index) {
+                                  final salon = filteredSalons[index];
+                                  return _buildSalonCard(salon);
+                                },
+                              ),
+                            ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 

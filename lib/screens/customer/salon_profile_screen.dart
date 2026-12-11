@@ -21,6 +21,9 @@ class SalonProfileScreen extends StatefulWidget {
 class _SalonProfileScreenState extends State<SalonProfileScreen> {
   final supabase = Supabase.instance.client;
 
+  // ✅ Web scroll controller (scrollbar at the far-right screen edge)
+  final ScrollController _scrollController = ScrollController();
+
   double _averageRating = 0.0;
   int _totalReviews = 0;
   bool _isLoadingRating = true;
@@ -105,6 +108,12 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
     super.initState();
     _menuTreeFuture = _loadCategoryTree();
     _initialize();
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
   }
 
   // ==================== INITIALIZATION ====================
@@ -1217,31 +1226,54 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
       body: LayoutBuilder(
         builder: (context, constraints) {
           if (isWeb) {
-            return Container(
-              color: context.backgroundColor,
-              child: Center(
-                child: Container(
-                  width: contentWidth,
-                  constraints: BoxConstraints(maxHeight: constraints.maxHeight),
-                  decoration: BoxDecoration(
+            // ✅ WEB: the Scrollbar + ScrollView span the FULL screen width
+            // (scrollbar at the far-right edge of the screen). The 1000px
+            // centered column is INSIDE the scroll view, so the content looks
+            // exactly the same as before. The back button is drawn at the
+            // far-left edge of the screen.
+            return Stack(
+              children: [
+                Positioned.fill(
+                  child: Container(
                     color: context.backgroundColor,
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.05),
-                        blurRadius: 20,
-                        offset: const Offset(0, 0),
+                    child: Scrollbar(
+                      controller: _scrollController,
+                      thumbVisibility: true,
+                      trackVisibility: true,
+                      thickness: 8.0,
+                      radius: const Radius.circular(10),
+                      scrollbarOrientation: ScrollbarOrientation.right,
+                      child: SingleChildScrollView(
+                        controller: _scrollController,
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        child: Center(
+                          child: Container(
+                            width: contentWidth,
+                            decoration: BoxDecoration(
+                              color: context.backgroundColor,
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.05),
+                                  blurRadius: 20,
+                                  offset: const Offset(0, 0),
+                                ),
+                              ],
+                            ),
+                            child: _buildContentColumn(
+                              isWeb,
+                              isTablet,
+                              openTime,
+                              closeTime,
+                              isOpen,
+                            ),
+                          ),
+                        ),
                       ),
-                    ],
-                  ),
-                  child: _buildContent(
-                    isWeb,
-                    isTablet,
-                    openTime,
-                    closeTime,
-                    isOpen,
+                    ),
                   ),
                 ),
-              ),
+                Positioned(top: 40, left: 16, child: _buildBackButton()),
+              ],
             );
           }
           return _buildContent(isWeb, isTablet, openTime, closeTime, isOpen);
@@ -1250,6 +1282,23 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
     );
   }
 
+  /// Back button (same look as before). On WEB it is placed at the far-left
+  /// edge of the screen (see build()); on mobile it sits inside the cover.
+  Widget _buildBackButton() {
+    return IconButton(
+      icon: Container(
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.3),
+          shape: BoxShape.circle,
+        ),
+        child: const Icon(Icons.arrow_back, color: Colors.white, size: 22),
+      ),
+      onPressed: () => Navigator.pop(context),
+    );
+  }
+
+  /// Mobile layout (unchanged): scrollable content
   Widget _buildContent(
     bool isWeb,
     bool isTablet,
@@ -1258,46 +1307,56 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
     bool isOpen,
   ) {
     return SingleChildScrollView(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _buildCoverSection(isWeb),
-          _buildLogoAndActionsSection(isWeb),
-          Container(
-            margin: const EdgeInsets.only(top: 20),
-            child: Center(
-              child: Container(
-                constraints: BoxConstraints(
-                  maxWidth: isWeb ? 1000.0 : double.infinity,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _buildSalonInfoSection(
-                      isWeb,
-                      isTablet,
-                      openTime,
-                      closeTime,
-                      isOpen,
-                    ),
-                    const SizedBox(height: 20),
-                    _buildMenuTreeSection(isWeb),
-                    const SizedBox(height: 32),
-                    Divider(color: context.dividerColor, height: 1),
-                    const SizedBox(height: 24),
-                    _buildOffersSection(),
-                    const SizedBox(height: 24),
-                    _buildAboutSection(),
-                    const SizedBox(height: 24),
-                    _buildContactSection(),
-                    const SizedBox(height: 40),
-                  ],
-                ),
+      child: _buildContentColumn(isWeb, isTablet, openTime, closeTime, isOpen),
+    );
+  }
+
+  Widget _buildContentColumn(
+    bool isWeb,
+    bool isTablet,
+    String openTime,
+    String closeTime,
+    bool isOpen,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildCoverSection(isWeb),
+        _buildLogoAndActionsSection(isWeb),
+        Container(
+          margin: const EdgeInsets.only(top: 20),
+          child: Center(
+            child: Container(
+              constraints: BoxConstraints(
+                maxWidth: isWeb ? 1000.0 : double.infinity,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _buildSalonInfoSection(
+                    isWeb,
+                    isTablet,
+                    openTime,
+                    closeTime,
+                    isOpen,
+                  ),
+                  const SizedBox(height: 20),
+                  _buildMenuTreeSection(isWeb),
+                  const SizedBox(height: 32),
+                  Divider(color: context.dividerColor, height: 1),
+                  const SizedBox(height: 24),
+                  _buildOffersSection(),
+                  const SizedBox(height: 24),
+                  _buildAboutSection(),
+                  const SizedBox(height: 24),
+                  _buildContactSection(),
+                  const SizedBox(height: 40),
+                ],
               ),
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
@@ -1332,25 +1391,9 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
             ),
           ),
         ),
-        Positioned(
-          top: 40,
-          left: 16,
-          child: IconButton(
-            icon: Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.3),
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(
-                Icons.arrow_back,
-                color: Colors.white,
-                size: 22,
-              ),
-            ),
-            onPressed: () => Navigator.pop(context),
-          ),
-        ),
+        // ✅ Mobile: back button inside the cover. On WEB it is drawn at the
+        // far-left edge of the screen (see build()).
+        if (!isWeb) Positioned(top: 40, left: 16, child: _buildBackButton()),
         Positioned(
           top: 40,
           right: 16,

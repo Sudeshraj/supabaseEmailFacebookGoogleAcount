@@ -1649,38 +1649,60 @@ class _OffersScreenState extends State<OffersScreen> {
     final isDark = context.isDarkMode;
     final filteredOffers = _filteredAndSortedOffers;
 
+    // Filter bar stays centered at max 1200px. The scrollable grid spans the
+    // FULL screen width so the scrollbar sits at the far-right edge; the
+    // 1200px centering is applied via horizontal padding inside the grid.
     return Container(
       color: isDark ? const Color(0xFF121212) : Colors.grey[50],
-      child: Center(
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 1200),
-          child: Column(
-            children: [
-              _buildFilterSortBar(),
-              const SizedBox(height: 16),
-              Expanded(
-                child: filteredOffers.isEmpty
-                    ? _buildEmptyFilterWidget()
-                    : GridView.builder(
-                        controller: _scrollController,
-                        padding: const EdgeInsets.all(16),
-                        gridDelegate:
-                            const SliverGridDelegateWithMaxCrossAxisExtent(
-                          maxCrossAxisExtent: 400,
-                          crossAxisSpacing: 16,
-                          mainAxisSpacing: 16,
-                          childAspectRatio: 0.62,
-                        ),
-                        itemCount: filteredOffers.length,
-                        itemBuilder: (context, index) => _buildOfferCard(
-                          filteredOffers[index],
-                          isMobile: false,
-                        ),
-                      ),
-              ),
-            ],
+      child: Column(
+        children: [
+          Center(
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 1200),
+              child: _buildFilterSortBar(),
+            ),
           ),
-        ),
+          const SizedBox(height: 16),
+          Expanded(
+            child: filteredOffers.isEmpty
+                ? _buildEmptyFilterWidget()
+                : LayoutBuilder(
+                    builder: (context, constraints) {
+                      final double side =
+                          ((constraints.maxWidth - 1200) / 2)
+                              .clamp(0.0, double.infinity);
+
+                      return Scrollbar(
+                        controller: _scrollController,
+                        thumbVisibility: true,
+                        trackVisibility: true,
+                        thickness: 8.0,
+                        radius: const Radius.circular(10),
+                        scrollbarOrientation: ScrollbarOrientation.right,
+                        child: GridView.builder(
+                          controller: _scrollController,
+                          padding: EdgeInsets.symmetric(
+                            horizontal: side + 16,
+                            vertical: 16,
+                          ),
+                          gridDelegate:
+                              const SliverGridDelegateWithMaxCrossAxisExtent(
+                            maxCrossAxisExtent: 400,
+                            crossAxisSpacing: 16,
+                            mainAxisSpacing: 16,
+                            childAspectRatio: 0.62,
+                          ),
+                          itemCount: filteredOffers.length,
+                          itemBuilder: (context, index) => _buildOfferCard(
+                            filteredOffers[index],
+                            isMobile: false,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
       ),
     );
   }
@@ -1925,13 +1947,6 @@ class _OffersScreenState extends State<OffersScreen> {
           onPressed: () => Navigator.pop(context),
           tooltip: 'Back',
         ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh, color: Colors.white),
-            onPressed: _loadOffers,
-            tooltip: 'Refresh',
-          ),
-        ],
       ),
       body: SafeArea(
         child: _isLoading

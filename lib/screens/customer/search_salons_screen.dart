@@ -43,6 +43,9 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
 
   // Web Scroll Controller
   final ScrollController _scrollController = ScrollController();
+  // Separate controller for the suggestions list (web) so the two scrollables
+  // never share one controller.
+  final ScrollController _suggestionsScrollController = ScrollController();
 
   // Debounce timer
   Timer? _debounceTimer;
@@ -67,6 +70,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
     _searchController.dispose();
     _searchFocusNode.dispose();
     _scrollController.dispose();
+    _suggestionsScrollController.dispose();
     _debounceTimer?.cancel();
     super.dispose();
   }
@@ -436,36 +440,66 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
   Widget _buildWebLayout() {
     final isDark = context.isDarkMode;
 
-    return Center(
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 1200),
-        padding: const EdgeInsets.all(16),
-        child: Column(
+    // The white "card" (1200px max width) is drawn as a background layer.
+    // The scrollable content on top spans the FULL screen width, so the
+    // scrollbar sits at the far-right edge of the screen. The 1200px
+    // centering is applied with horizontal padding (`side`), so everything
+    // looks the same as before.
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final double side =
+            ((constraints.maxWidth - 1200) / 2).clamp(0.0, double.infinity);
+
+        return Column(
           children: [
-            _buildSearchBar(),
+            Center(
+              child: Container(
+                constraints: const BoxConstraints(maxWidth: 1200),
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                child: _buildSearchBar(),
+              ),
+            ),
             const SizedBox(height: 16),
             Expanded(
-              child: Container(
-                decoration: BoxDecoration(
-                  color: isDark ? const Color(0xFF121212) : Colors.white,
-                  borderRadius: BorderRadius.circular(16),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black
-                          .withValues(alpha: isDark ? 0.3 : 0.05),
-                      blurRadius: 20,
-                      offset: const Offset(0, 4),
+              child: Stack(
+                children: [
+                  // Background card
+                  Positioned.fill(
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(side + 16, 0, side + 16, 16),
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color:
+                              isDark ? const Color(0xFF121212) : Colors.white,
+                          borderRadius: BorderRadius.circular(16),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black
+                                  .withValues(alpha: isDark ? 0.3 : 0.05),
+                              blurRadius: 20,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
-                  ],
-                ),
-                child: _isSearching
-                    ? _buildSearchResults()
-                    : _buildSuggestions(),
+                  ),
+
+                  // Content (full width)
+                  Positioned.fill(
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 16),
+                      child: _isSearching
+                          ? _buildSearchResults(side: side)
+                          : _buildSuggestions(side: side),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
-        ),
-      ),
+        );
+      },
     );
   }
 
@@ -566,7 +600,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
   }
 
   // ✅ SUGGESTIONS
-  Widget _buildSuggestions() {
+  Widget _buildSuggestions({double side = 0}) {
     final isDark = context.isDarkMode;
     final isWeb = MediaQuery.sizeOf(context).width > 800;
 
@@ -593,13 +627,28 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
       );
     }
 
-    return ListView(
-      padding: EdgeInsets.all(isWeb ? 16 : 12),
+    final list = ListView(
+      controller: isWeb ? _suggestionsScrollController : null,
+      padding: isWeb
+          ? EdgeInsets.symmetric(horizontal: side + 32, vertical: 16)
+          : const EdgeInsets.all(12),
       children: [
         if (_recentSearches.isNotEmpty && _searchQuery.isEmpty)
           _buildRecentSearches(),
         if (_suggestions.isNotEmpty) _buildSuggestionsList(),
       ],
+    );
+
+    if (!isWeb) return list;
+
+    return Scrollbar(
+      controller: _suggestionsScrollController,
+      thumbVisibility: true,
+      trackVisibility: true,
+      thickness: 8.0,
+      radius: const Radius.circular(10),
+      scrollbarOrientation: ScrollbarOrientation.right,
+      child: list,
     );
   }
 
@@ -809,7 +858,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
   }
 
   // ✅ SEARCH RESULTS
-  Widget _buildSearchResults() {
+  Widget _buildSearchResults({double side = 0}) {
     final isDark = context.isDarkMode;
     final isWeb = MediaQuery.sizeOf(context).width > 800;
 
@@ -862,21 +911,32 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
     }
 
     return isWeb
-        ? GridView.builder(
+        ? Scrollbar(
             controller: _scrollController,
-            padding: const EdgeInsets.all(8),
-            gridDelegate:
-                const SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: 350,
-              crossAxisSpacing: 16,
-              mainAxisSpacing: 16,
-              childAspectRatio: 0.85,
+            thumbVisibility: true,
+            trackVisibility: true,
+            thickness: 8.0,
+            radius: const Radius.circular(10),
+            scrollbarOrientation: ScrollbarOrientation.right,
+            child: GridView.builder(
+              controller: _scrollController,
+              padding: EdgeInsets.symmetric(
+                horizontal: side + 24,
+                vertical: 8,
+              ),
+              gridDelegate:
+                  const SliverGridDelegateWithMaxCrossAxisExtent(
+                maxCrossAxisExtent: 350,
+                crossAxisSpacing: 16,
+                mainAxisSpacing: 16,
+                childAspectRatio: 0.85,
+              ),
+              itemCount: _searchResults.length,
+              itemBuilder: (context, index) {
+                final salon = _searchResults[index];
+                return _buildSalonResultCard(salon);
+              },
             ),
-            itemCount: _searchResults.length,
-            itemBuilder: (context, index) {
-              final salon = _searchResults[index];
-              return _buildSalonResultCard(salon);
-            },
           )
         : ListView.builder(
             padding: const EdgeInsets.all(12),
