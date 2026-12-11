@@ -923,21 +923,30 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
   }
 
   Widget _buildWebLayout() {
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 1100),
-        child: RefreshIndicator(
+    // Scrollbar + ScrollView span the FULL screen width (scrollbar sits at the
+    // far-right edge). The 1100px max-width centering is applied INSIDE the
+    // scroll view via horizontal padding, so the content looks the same.
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final double side =
+            ((constraints.maxWidth - 1100) / 2).clamp(0.0, double.infinity);
+
+        return RefreshIndicator(
           onRefresh: _loadOffers,
           color: AppTheme.primary,
           child: Scrollbar(
             controller: _scrollController,
             thumbVisibility: true,
+            trackVisibility: true,
+            thickness: 8.0,
+            radius: const Radius.circular(10),
+            scrollbarOrientation: ScrollbarOrientation.right,
             child: CustomScrollView(
               controller: _scrollController,
               physics: const AlwaysScrollableScrollPhysics(),
               slivers: [
                 SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
+                  padding: EdgeInsets.fromLTRB(20 + side, 20, 20 + side, 12),
                   sliver: SliverList(
                     delegate: SliverChildListDelegate([
                       _buildStatCards(isWeb: true),
@@ -967,7 +976,7 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
                   )
                 else
                   SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+                    padding: EdgeInsets.fromLTRB(20 + side, 4, 20 + side, 24),
                     sliver: SliverGrid(
                       gridDelegate:
                           const SliverGridDelegateWithMaxCrossAxisExtent(
@@ -986,8 +995,8 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
               ],
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 

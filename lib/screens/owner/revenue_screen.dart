@@ -682,10 +682,15 @@ class _RevenueScreenState extends State<RevenueScreen> {
   // ✅ WEB LAYOUT
   // ============================================================
   Widget _buildWebLayout() {
-    return Center(
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 1200),
-        child: Scrollbar(
+    // Scrollbar + ScrollView span the FULL screen width (scrollbar sits at the
+    // far-right edge). The 1200px max-width centering is applied INSIDE the
+    // scroll view via horizontal padding, so the content looks the same.
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final double side =
+            ((constraints.maxWidth - 1200) / 2).clamp(0.0, double.infinity);
+
+        return Scrollbar(
           controller: _scrollController,
           thumbVisibility: true,
           trackVisibility: true,
@@ -695,11 +700,11 @@ class _RevenueScreenState extends State<RevenueScreen> {
           child: SingleChildScrollView(
             controller: _scrollController,
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.all(24),
+            padding: EdgeInsets.symmetric(horizontal: side + 24, vertical: 24),
             child: _buildContent(),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
