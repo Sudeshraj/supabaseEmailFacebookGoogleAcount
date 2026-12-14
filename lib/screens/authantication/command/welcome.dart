@@ -398,7 +398,7 @@ class _WelcomeScreenState extends State<WelcomeScreen>
                         children: [
                           Expanded(
                             child: _roleCard(
-                              image: 'assets/images/saloncus.png',
+                              image: 'assets/images/saloncus.webp',
                               title: 'Customer',
                               accentColor: _customerGreen,
                               onTap: () => widget.onNext('customer'),
@@ -407,7 +407,7 @@ class _WelcomeScreenState extends State<WelcomeScreen>
                           const SizedBox(width: 12),
                           Expanded(
                             child: _roleCard(
-                              image: 'assets/images/salon.png',
+                              image: 'assets/images/salon.webp',
                               title: 'Owner',
                               accentColor: _businessBlue,
                               onTap: () => widget.onNext('owner'),
@@ -416,7 +416,7 @@ class _WelcomeScreenState extends State<WelcomeScreen>
                           const SizedBox(width: 12),
                           Expanded(
                             child: _roleCard(
-                              image: 'assets/images/barber.png',
+                              image: 'assets/images/barber.webp',
                               title: 'Barber',
                               accentColor: _employeeOrange,
                               onTap: () => widget.onNext('barber'),
