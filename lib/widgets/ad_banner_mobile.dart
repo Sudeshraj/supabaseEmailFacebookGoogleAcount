@@ -6,9 +6,12 @@ import '../services/ad_service.dart';
 /// Small banner for free users. Takes no space when there is no ad.
 /// Use:  bottomNavigationBar: const AdBanner(audience: AdAudience.customer),
 class AdBanner extends StatefulWidget {
-  const AdBanner({super.key, required this.audience});
+  const AdBanner({super.key, required this.audience, this.covered = false});
 
   final AdAudience audience;
+
+  /// Used by the web version only.
+  final bool covered;
 
   @override
   State<AdBanner> createState() => _AdBannerState();

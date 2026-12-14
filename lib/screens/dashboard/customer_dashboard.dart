@@ -35,6 +35,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
         AutomaticKeepAliveClientMixin,
         SingleTickerProviderStateMixin,
         RouteAware {
+  bool _drawerOpen = false; // web ad is hidden under the drawer
   @override
   bool get wantKeepAlive => true;
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
@@ -3510,6 +3511,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
           _buildProfilePhoto(),
         ]),
       ),
+      onDrawerChanged: (open) => setState(() => _drawerOpen = open),
       drawer: SideMenu(
         userRole: 'customer',
         userName: _customerName,
@@ -3518,7 +3520,10 @@ class _CustomerDashboardState extends State<CustomerDashboard>
         onMenuItemSelected: () {},
       ),
       body: SafeArea(child: isWeb ? _buildWebLayout() : _buildMobileLayout()),
-      bottomNavigationBar: const AdBanner(audience: AdAudience.customer),
+      bottomNavigationBar: AdBanner(
+        audience: AdAudience.customer,
+        covered: _drawerOpen,
+      ),
     );
   }
 

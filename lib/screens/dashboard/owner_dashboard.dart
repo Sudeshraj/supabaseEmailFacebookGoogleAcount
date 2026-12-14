@@ -41,6 +41,7 @@ class OwnerDashboard extends StatefulWidget {
 
 class _OwnerDashboardState extends State<OwnerDashboard>
     with WidgetsBindingObserver, SingleTickerProviderStateMixin, RouteAware {
+  bool _drawerOpen = false; // web ad is hidden under the drawer
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
   final NotificationService _notificationService = NotificationService();
@@ -2475,6 +2476,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
           const SizedBox(width: 8),
         ]),
       ),
+      onDrawerChanged: (open) => setState(() => _drawerOpen = open),
       drawer: SideMenu(
         userRole: 'owner',
         userName: _userName,
@@ -2486,7 +2488,10 @@ class _OwnerDashboardState extends State<OwnerDashboard>
           _switchSalon(salonId);
         },
       ),
-      bottomNavigationBar: const AdBanner(audience: AdAudience.owner),
+      bottomNavigationBar: AdBanner(
+        audience: AdAudience.owner,
+        covered: _drawerOpen,
+      ),
       body: SafeArea(
         child: isDark
             ? Container(
