@@ -9,6 +9,8 @@ import 'package:flutter_application_1/services/permission_service.dart';
 import 'package:flutter_application_1/services/currency_service.dart';
 import 'package:flutter_application_1/services/currency_settings_service.dart'; // ✅ NEW
 import 'package:flutter_application_1/theme/app_theme.dart';
+import 'package:flutter_application_1/services/ad_service.dart';
+import 'package:flutter_application_1/widgets/ad_banner.dart';
 import 'package:flutter_application_1/widgets/offer_rules_ui.dart';
 import 'package:flutter_application_1/widgets/review_safety.dart';
 import 'package:flutter_application_1/widgets/permission_card.dart';
@@ -196,6 +198,8 @@ class _CustomerDashboardState extends State<CustomerDashboard>
     if (mounted) {
       _loadDashboardData();
       _loadUnreadCount();
+      // bought Pro on the child screen -> the banner goes away
+      AdService.instance.refresh();
     }
   }
 
@@ -370,7 +374,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
       // Not allowed: returning to the app -> allow the banner again
       _permissionManager.onAppResumed();
       final shouldShow = await _permissionManager.shouldShowPermissionCard(
-        screen: 'owner_dashboard', // <-- change per dashboard
+        screen: 'customer_dashboard',
         action: null,
       );
       if (!mounted) return;
@@ -1159,7 +1163,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
       // (Saving the id to Supabase is done by NotificationService - this
       // listener only logs.)
       FirebaseMessaging.instance.onRegistered.listen((String installationId) {
-        debugPrint('🔄 FCM registration refreshed (FID): $installationId');
+        debugPrint('🔄 FCM registration refreshed');
       });
     } catch (e) {
       debugPrint('❌ Error setting up notification listeners: $e');
@@ -3514,6 +3518,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
         onMenuItemSelected: () {},
       ),
       body: SafeArea(child: isWeb ? _buildWebLayout() : _buildMobileLayout()),
+      bottomNavigationBar: const AdBanner(audience: AdAudience.customer),
     );
   }
 

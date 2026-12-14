@@ -2,7 +2,7 @@ name: flutter_application_1
 description: "Beautibooker - Salon Booking App"
 publish_to: 'none'
 
-version: 1.0.0+13
+version: 1.0.0+17
 
 environment:
   sdk: ^3.12.2
@@ -118,6 +118,7 @@ dependencies:
   # Deep linking configuration for Android and iOS can be added here if needed.
   app_links: ^7.2.1
   geolocator: ^14.0.1
+  google_mobile_ads: ^9.3.0
    
    
 

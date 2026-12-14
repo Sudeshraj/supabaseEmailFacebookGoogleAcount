@@ -15,6 +15,8 @@ import 'package:flutter_application_1/widgets/staff_tools.dart';
 import 'package:flutter_application_1/widgets/dashboard_stat_card.dart';
 import 'package:flutter_application_1/extensions/context_extensions.dart';
 import 'package:flutter_application_1/theme/app_theme.dart';
+import 'package:flutter_application_1/services/ad_service.dart';
+import 'package:flutter_application_1/widgets/ad_banner.dart';
 import 'package:flutter_application_1/screens/owner/owner_reviews_screen.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
@@ -236,6 +238,8 @@ class _OwnerDashboardState extends State<OwnerDashboard>
     setState(() => _serviceMenuVersion++);
     _refreshAllData();
     _refreshSubscription();
+    // plan bought on the child screen -> the banner goes away
+    AdService.instance.refresh();
   }
 
   @override
@@ -2482,6 +2486,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
           _switchSalon(salonId);
         },
       ),
+      bottomNavigationBar: const AdBanner(audience: AdAudience.owner),
       body: SafeArea(
         child: isDark
             ? Container(

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_application_1/services/ad_service.dart';
 import 'package:in_app_purchase/in_app_purchase.dart';
 import 'package:in_app_purchase_android/billing_client_wrappers.dart';
 import 'package:in_app_purchase_android/in_app_purchase_android.dart';
@@ -202,6 +203,9 @@ class PlayBillingService {
   Future<void> _verifyAndComplete(PurchaseDetails p) async {
     final token = p.verificationData.serverVerificationData;
     final result = await verifyToken(token);
+
+    // purchase / switch / restore checked by the server -> show or hide ads
+    if (result.success) AdService.instance.refresh();
 
     if (result.success && result.entitled) {
       if (p.pendingCompletePurchase) {

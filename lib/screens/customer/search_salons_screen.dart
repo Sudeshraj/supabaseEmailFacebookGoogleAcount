@@ -8,6 +8,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_application_1/theme/app_theme.dart';
+import 'package:flutter_application_1/services/ad_service.dart';
+import 'package:flutter_application_1/widgets/ad_banner.dart';
 import 'package:flutter_application_1/extensions/context_extensions.dart';
 import 'package:flutter_application_1/widgets/review_safety.dart';
 import 'package:flutter_application_1/screens/authantication/command/blocked_list_screen.dart';
@@ -477,6 +479,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
         ],
       ),
       body: SafeArea(child: isWeb ? _buildWebLayout() : _buildMobileLayout()),
+      bottomNavigationBar: const AdBanner(audience: AdAudience.customer),
     );
   }
 
