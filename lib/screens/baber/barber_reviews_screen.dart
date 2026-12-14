@@ -5,6 +5,8 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter_application_1/theme/app_theme.dart';
 import 'package:flutter_application_1/extensions/context_extensions.dart';
 import 'package:flutter_application_1/services/timezone_service.dart';
+import 'package:flutter_application_1/widgets/review_safety.dart';
+import 'package:flutter_application_1/screens/authantication/command/blocked_list_screen.dart';
 
 class BarberReviewsScreen extends StatefulWidget {
   final String? salonId;
@@ -76,10 +78,7 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
     await TimezoneService.initialize();
 
     // ✅ Load timezone + barber name in parallel (no dependencies)
-    await Future.wait([
-      _loadBarberName(),
-      _loadSalonTimezone(),
-    ]);
+    await Future.wait([_loadBarberName(), _loadSalonTimezone()]);
 
     // ✅ Load reviews AFTER timezone (uses TZ for appointment times)
     await _loadReviews();
@@ -281,7 +280,7 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
       if (customerIds.isNotEmpty) {
         final profilesResponse = await supabase
             .from('profiles')
-            .select('id, full_name, email, avatar_url')
+            .select('id, full_name, avatar_url')
             .inFilter('id', customerIds.toList());
 
         // ✅ mounted check after await
@@ -290,7 +289,6 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
         for (var profile in profilesResponse) {
           customerProfiles[profile['id']] = {
             'full_name': profile['full_name'] ?? 'Anonymous',
-            'email': profile['email'] ?? '',
             'avatar_url': profile['avatar_url'],
           };
         }
@@ -318,8 +316,13 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
         }
       }
 
+      final blockedIds = await loadBlockedUserIds();
+      if (!mounted) return;
+
       for (var item in response) {
         final customerId = item['customer_id'] as String?;
+        // blocked customer: the stars still count, name/text/photos are hidden
+        final isBlocked = blockedIds.contains(customerId);
         final customer = customerId != null
             ? customerProfiles[customerId]
             : null;
@@ -374,22 +377,22 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
           'appointment_id': item['appointment_id'],
           'customer_id': item['customer_id'],
           'barber_id': item['barber_id'],
-          'customer_name': customer?['full_name'] ?? 'Anonymous',
-          'customer_email': customer?['email'] ?? '',
-          'customer_avatar': customer?['avatar_url'],
+          'is_blocked': isBlocked,
+          'customer_name': isBlocked
+              ? 'Blocked user'
+              : customer?['full_name'] ?? 'Anonymous',
+          'customer_avatar': isBlocked ? null : customer?['avatar_url'],
           'salon_id': item['salon_id'],
           'salon_name': salonName,
           'overall_rating': rating,
-          'service_quality':
-              (item['service_quality'] as num?)?.toDouble() ?? 0,
+          'service_quality': (item['service_quality'] as num?)?.toDouble() ?? 0,
           'punctuality': (item['punctuality'] as num?)?.toDouble() ?? 0,
-          'professionalism':
-              (item['professionalism'] as num?)?.toDouble() ?? 0,
+          'professionalism': (item['professionalism'] as num?)?.toDouble() ?? 0,
           'cleanliness': (item['cleanliness'] as num?)?.toDouble() ?? 0,
-          'comment': item['comment'],
-          'pros': item['pros'] as List? ?? [],
-          'cons': item['cons'] as List? ?? [],
-          'photos': item['photos'] as List? ?? [],
+          'comment': isBlocked ? null : item['comment'],
+          'pros': isBlocked ? [] : item['pros'] as List? ?? [],
+          'cons': isBlocked ? [] : item['cons'] as List? ?? [],
+          'photos': isBlocked ? [] : item['photos'] as List? ?? [],
           'barber_response': item['barber_response'],
           'owner_response': item['owner_response'],
           'helpful_count': item['helpful_count'] ?? 0,
@@ -512,8 +515,7 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
         orElse: () => <String, dynamic>{},
       );
 
-      if (review.isEmpty ||
-          review['barber_id']?.toString() != currentUser.id) {
+      if (review.isEmpty || review['barber_id']?.toString() != currentUser.id) {
         _showSnack('You can only reply to your own reviews', Colors.red);
         return;
       }
@@ -541,16 +543,21 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
     } catch (e) {
       debugPrint('❌ Error submitting reply: $e');
       if (mounted) {
-        _showSnack('Error submitting reply: ${e.toString()}', Colors.red);
+        _showSnack(
+          e.toString().contains('BLOCKED_WORD')
+              ? 'Your reply has a word that is not allowed.'
+              : 'Error submitting reply: ${e.toString()}',
+          Colors.red,
+        );
       }
     }
   }
 
   void _showSnack(String message, Color color) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), backgroundColor: color),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message), backgroundColor: color));
   }
 
   // ============================================================
@@ -596,6 +603,19 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
           onPressed: () => Navigator.pop(context),
           tooltip: 'Back',
         ),
+        actions: [
+          IconButton(
+            tooltip: 'Blocked list',
+            icon: const Icon(Icons.block, color: Colors.white),
+            onPressed: () async {
+              await Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const BlockedListScreen()),
+              );
+              await _loadReviews();
+            },
+          ),
+        ],
       ),
       body: SafeArea(
         child: _isLoading
@@ -615,42 +635,41 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
                 ),
               )
             : _errorMessage != null
-                ? Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          Icons.error_outline,
-                          size: 64,
-                          color: isDark ? Colors.white70 : Colors.grey[400],
-                        ),
-                        const SizedBox(height: 16),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 24),
-                          child: Text(
-                            _errorMessage!,
-                            style: TextStyle(
-                              color:
-                                  isDark ? Colors.white60 : Colors.grey[600],
-                            ),
-                            textAlign: TextAlign.center,
-                          ),
-                        ),
-                        const SizedBox(height: 24),
-                        ElevatedButton(
-                          onPressed: _loadReviews,
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppTheme.primary,
-                            foregroundColor: Colors.white,
-                          ),
-                          child: const Text('Retry'),
-                        ),
-                      ],
+            ? Center(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.error_outline,
+                      size: 64,
+                      color: isDark ? Colors.white70 : Colors.grey[400],
                     ),
-                  )
-                : _isWeb
-                    ? _buildWebLayout(isDark)
-                    : _buildMobileLayout(isDark),
+                    const SizedBox(height: 16),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 24),
+                      child: Text(
+                        _errorMessage!,
+                        style: TextStyle(
+                          color: isDark ? Colors.white60 : Colors.grey[600],
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                    const SizedBox(height: 24),
+                    ElevatedButton(
+                      onPressed: _loadReviews,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppTheme.primary,
+                        foregroundColor: Colors.white,
+                      ),
+                      child: const Text('Retry'),
+                    ),
+                  ],
+                ),
+              )
+            : _isWeb
+            ? _buildWebLayout(isDark)
+            : _buildMobileLayout(isDark),
       ),
     );
   }
@@ -740,32 +759,32 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
                             child: _filteredReviewsCache.isEmpty
                                 ? _buildEmptyState()
                                 : _isTablet
-                                    ? GridView.builder(
-                                        shrinkWrap: true,
-                                        physics:
-                                            const NeverScrollableScrollPhysics(),
-                                        gridDelegate:
-                                            const SliverGridDelegateWithFixedCrossAxisCount(
+                                ? GridView.builder(
+                                    shrinkWrap: true,
+                                    physics:
+                                        const NeverScrollableScrollPhysics(),
+                                    gridDelegate:
+                                        const SliverGridDelegateWithFixedCrossAxisCount(
                                           crossAxisCount: 2,
                                           crossAxisSpacing: 16,
                                           mainAxisSpacing: 16,
                                           childAspectRatio: 1.2,
                                         ),
-                                        itemCount: _filteredReviewsCache.length,
-                                        itemBuilder: (context, index) =>
-                                            _buildReviewCard(
+                                    itemCount: _filteredReviewsCache.length,
+                                    itemBuilder: (context, index) =>
+                                        _buildReviewCard(
                                           _filteredReviewsCache[index],
                                           isDark,
                                         ),
-                                      )
-                                    : Column(
-                                        children: _filteredReviewsCache
-                                            .map((review) => _buildReviewCard(
-                                                  review,
-                                                  isDark,
-                                                ))
-                                            .toList(),
-                                      ),
+                                  )
+                                : Column(
+                                    children: _filteredReviewsCache
+                                        .map(
+                                          (review) =>
+                                              _buildReviewCard(review, isDark),
+                                        )
+                                        .toList(),
+                                  ),
                           ),
                         ),
                       ),
@@ -959,15 +978,14 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
                               color: isSelected
                                   ? Colors.white
                                   : (isDark
-                                      ? Colors.white60
-                                      : Colors.grey[700]),
+                                        ? Colors.white60
+                                        : Colors.grey[700]),
                             ),
                           ),
                           selected: isSelected,
                           onSelected: (selected) {
                             setState(() {
-                              _selectedRatingFilter =
-                                  selected ? rating : 'All';
+                              _selectedRatingFilter = selected ? rating : 'All';
                               _applyFilters();
                             });
                           },
@@ -1017,8 +1035,8 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
                               color: isSelected
                                   ? Colors.white
                                   : (isDark
-                                      ? Colors.white60
-                                      : Colors.grey[700]),
+                                        ? Colors.white60
+                                        : Colors.grey[700]),
                             ),
                           ),
                           selected: isSelected,
@@ -1104,8 +1122,8 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
                   backgroundColor: AppTheme.primary.withValues(alpha: 0.1),
                   backgroundImage:
                       customerAvatar != null && customerAvatar.isNotEmpty
-                          ? CachedNetworkImageProvider(customerAvatar)
-                          : null,
+                      ? CachedNetworkImageProvider(customerAvatar)
+                      : null,
                   child: customerAvatar == null || customerAvatar.isEmpty
                       ? Text(
                           customerName.isNotEmpty
@@ -1150,9 +1168,7 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
                           Text(
                             '•',
                             style: TextStyle(
-                              color: isDark
-                                  ? Colors.white30
-                                  : Colors.grey[400],
+                              color: isDark ? Colors.white30 : Colors.grey[400],
                             ),
                           ),
                           const SizedBox(width: 8),
@@ -1160,9 +1176,7 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
                             _formatDate(createdAt),
                             style: TextStyle(
                               fontSize: 11,
-                              color: isDark
-                                  ? Colors.white70
-                                  : Colors.grey[500],
+                              color: isDark ? Colors.white70 : Colors.grey[500],
                             ),
                           ),
                         ],
@@ -1183,6 +1197,13 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
                           : (isDark ? Colors.white30 : Colors.grey[300]),
                     );
                   }),
+                ),
+                ReviewMenu(
+                  reviewId: reviewId,
+                  userId: review['customer_id']?.toString() ?? '',
+                  userName: customerName,
+                  isBlocked: review['is_blocked'] == true,
+                  onBlocked: _loadReviews,
                 ),
               ],
             ),
@@ -1294,14 +1315,12 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
                           placeholder: (_, _) => Container(
                             width: 80,
                             height: 80,
-                            color:
-                                isDark ? Colors.grey[800] : Colors.grey[200],
+                            color: isDark ? Colors.grey[800] : Colors.grey[200],
                           ),
                           errorWidget: (_, _, _) => Container(
                             width: 80,
                             height: 80,
-                            color:
-                                isDark ? Colors.grey[800] : Colors.grey[200],
+                            color: isDark ? Colors.grey[800] : Colors.grey[200],
                             child: const Icon(Icons.broken_image, size: 20),
                           ),
                         ),
@@ -1393,9 +1412,7 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
                 decoration: BoxDecoration(
                   color: Colors.blue.withValues(alpha: 0.05),
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: Colors.blue.withValues(alpha: 0.2),
-                  ),
+                  border: Border.all(color: Colors.blue.withValues(alpha: 0.2)),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1443,11 +1460,7 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
                   children: [
                     Row(
                       children: [
-                        const Icon(
-                          Icons.store,
-                          size: 14,
-                          color: Colors.purple,
-                        ),
+                        const Icon(Icons.store, size: 14, color: Colors.purple),
                         const SizedBox(width: 8),
                         Text(
                           'Salon Owner Reply',
@@ -1529,8 +1542,7 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
                           child: Text(
                             'Cancel',
                             style: TextStyle(
-                              color:
-                                  isDark ? Colors.white60 : Colors.grey[600],
+                              color: isDark ? Colors.white60 : Colors.grey[600],
                             ),
                           ),
                         ),
@@ -1558,10 +1570,9 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
                     IconButton(
                       onPressed: () {
                         setState(() {
-                          _replyingToReviewId =
-                              _replyingToReviewId == reviewId
-                                  ? null
-                                  : reviewId;
+                          _replyingToReviewId = _replyingToReviewId == reviewId
+                              ? null
+                              : reviewId;
                         });
                         if (_replyingToReviewId != reviewId) {
                           _getReplyController(reviewId).clear();
@@ -1582,16 +1593,14 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
                         Icon(
                           Icons.thumb_up,
                           size: 14,
-                          color:
-                              isDark ? Colors.white70 : Colors.grey[500],
+                          color: isDark ? Colors.white70 : Colors.grey[500],
                         ),
                         const SizedBox(width: 4),
                         Text(
                           '$helpfulCount',
                           style: TextStyle(
                             fontSize: 12,
-                            color:
-                                isDark ? Colors.white70 : Colors.grey[500],
+                            color: isDark ? Colors.white70 : Colors.grey[500],
                           ),
                         ),
                       ],

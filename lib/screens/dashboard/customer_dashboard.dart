@@ -10,6 +10,7 @@ import 'package:flutter_application_1/services/currency_service.dart';
 import 'package:flutter_application_1/services/currency_settings_service.dart'; // ✅ NEW
 import 'package:flutter_application_1/theme/app_theme.dart';
 import 'package:flutter_application_1/widgets/offer_rules_ui.dart';
+import 'package:flutter_application_1/widgets/review_safety.dart';
 import 'package:flutter_application_1/widgets/permission_card.dart';
 import 'package:flutter_application_1/widgets/side_menu.dart';
 import 'package:go_router/go_router.dart';
@@ -205,9 +206,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
     final isTablet = size.shortestSide >= 600;
     final isWeb = size.width > 800;
 
-    if (_isLargeScreen != isLarge ||
-        _isTablet != isTablet ||
-        _isWeb != isWeb) {
+    if (_isLargeScreen != isLarge || _isTablet != isTablet || _isWeb != isWeb) {
       setState(() {
         _isLargeScreen = isLarge;
         _isTablet = isTablet;
@@ -235,8 +234,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
       _userCurrencyCode = await _currencySettings.getUserCurrency();
     } catch (e) {
       debugPrint('⚠️ Failed to load user currency: $e');
-      _userCurrencyCode =
-          TimezoneService.getCurrencyForTimezone(_userTimezone);
+      _userCurrencyCode = TimezoneService.getCurrencyForTimezone(_userTimezone);
     }
 
     if (!mounted) return;
@@ -957,8 +955,8 @@ class _CustomerDashboardState extends State<CustomerDashboard>
 
           // ✅ FIX #5 & #6: correct conversion + skip on null
           final aptCurrency = apt['currency_code'] as String?;
-          final exchangeRate =
-              (apt['exchange_rate_at_booking'] as num?)?.toDouble();
+          final exchangeRate = (apt['exchange_rate_at_booking'] as num?)
+              ?.toDouble();
 
           if (aptCurrency == null || aptCurrency == _userCurrencyCode) {
             // Same currency — direct
@@ -1103,6 +1101,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
           .from('reviews')
           .select('barber_id, overall_rating')
           .inFilter('barber_id', barberIds)
+          .eq('status', 'published')
           .limit(500);
 
       final Map<String, List<double>> ratingsByBarber = {};
@@ -1116,7 +1115,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
       for (var barber in topBarbers) {
         final ratings = ratingsByBarber[barber['id']] ?? [];
         if (ratings.isEmpty) {
-          barber['rating'] = 4.5;
+          barber['rating'] = null; // no reviews yet
         } else {
           final avg = ratings.reduce((a, b) => a + b) / ratings.length;
           barber['rating'] = avg;
@@ -1856,12 +1855,17 @@ class _CustomerDashboardState extends State<CustomerDashboard>
           ''')
           .ilike('name', '%$query%')
           .eq('is_active', true)
+          .eq('review_status', 'approved')
           .limit(10);
+
+      final blockedSalonIds = await loadBlockedSalonIds();
 
       if (!mounted) return;
 
       setState(() {
-        _searchResults = List<Map<String, dynamic>>.from(results);
+        _searchResults = List<Map<String, dynamic>>.from(
+          results,
+        ).where((s) => !blockedSalonIds.contains(s['id'])).toList();
         _isSearching = false;
       });
 
@@ -3231,7 +3235,9 @@ class _CustomerDashboardState extends State<CustomerDashboard>
                       Text(
                         isExpired
                             ? 'Expired'
-                            : (daysLeft == 0 ? 'Last day' : '$daysLeft days left'),
+                            : (daysLeft == 0
+                                  ? 'Last day'
+                                  : '$daysLeft days left'),
                         style: TextStyle(
                           fontSize: 12,
                           color: daysLeft <= 3 ? Colors.red : secondaryColor,
@@ -3971,7 +3977,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
                           const Icon(Icons.star, color: Colors.amber, size: 14),
                           const SizedBox(width: 2),
                           Text(
-                            barber['rating'].toStringAsFixed(1),
+                            barber['rating']?.toStringAsFixed(1) ?? 'New',
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w600,

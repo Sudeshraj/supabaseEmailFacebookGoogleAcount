@@ -6,6 +6,7 @@ import 'package:flutter_application_1/alertBox/show_custom_alert.dart';
 import 'package:flutter_application_1/alertBox/time_picker_dialog.dart';
 import 'package:flutter_application_1/extensions/context_extensions.dart';
 import 'package:flutter_application_1/theme/app_theme.dart';
+import 'package:flutter_application_1/widgets/spa_compliance.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -168,6 +169,14 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
   /// (then the owner is not blocked from creating the salon).
   bool get _isBusinessTypeValid =>
       _businessTypes.isEmpty || _selectedBusinessTypeId != null;
+
+  // ==================== SPA REVIEW ====================
+  bool _nonSexualConfirmed = false;
+  XFile? _licenceFile;
+
+  bool get _isSpaSelected => _businessTypes.any(
+    (t) => t['id'] == _selectedBusinessTypeId && t['code'] == kSpaTypeCode,
+  );
 
   String? get _selectedBusinessTypeName {
     if (_selectedBusinessTypeId == null) return null;
@@ -1043,6 +1052,7 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
       case 0:
         // Basic + Contact
         return _isBusinessTypeValid &&
+            (!_isSpaSelected || _nonSexualConfirmed) &&
             _nameController.text.trim().isNotEmpty &&
             _isPhoneValid &&
             _isEmailValid;
@@ -1060,6 +1070,9 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
   String _stepRequirementMessage(int step) {
     switch (step) {
       case 0:
+        if (_isSpaSelected && !_nonSexualConfirmed) {
+          return 'Please tick the confirmation for spa businesses';
+        }
         return 'Please select a business type and enter a business name (and a valid phone/email if provided)';
       case 1:
         return 'Please enter the city (and a valid map link if provided)';
@@ -3980,13 +3993,16 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
         'currency_symbol': _salonCurrencySymbol,
         'extra_data': extraData,
         'is_active': true,
+        if (_isSpaSelected && _nonSexualConfirmed)
+          // the database replaces this with its own time
+          'non_sexual_confirmed_at': DateTime.now().toUtc().toIso8601String(),
       };
 
       try {
         final response = await supabase
             .from('salons')
             .insert(salonData)
-            .select('id, name')
+            .select('id, name, review_status')
             .single();
         final salonId = response['id'] as int;
         debugPrint('✅ Salon created with ID: $salonId');
@@ -4014,10 +4030,21 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
           }
         }
 
-        if (logoUrl != null || coverUrl != null) {
+        String? licencePath;
+        if (_isSpaSelected && _licenceFile != null) {
+          try {
+            licencePath = await uploadSpaLicence(salonId, _licenceFile!);
+          } catch (e) {
+            debugPrint('❌ Licence upload failed: $e');
+            imageUploadFailed = true;
+          }
+        }
+
+        if (logoUrl != null || coverUrl != null || licencePath != null) {
           final imageUpdate = <String, dynamic>{};
           if (logoUrl != null) imageUpdate['logo_url'] = logoUrl;
           if (coverUrl != null) imageUpdate['cover_url'] = coverUrl;
+          if (licencePath != null) imageUpdate['licence_path'] = licencePath;
           await supabase.from('salons').update(imageUpdate).eq('id', salonId);
         }
 
@@ -4029,6 +4056,18 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
             'Business created, but some images failed to upload. Edit to retry.',
             Colors.orange,
           );
+        }
+
+        if (response['review_status'] == 'pending') {
+          await showCustomAlert(
+            context: context,
+            title: 'Sent for review',
+            message:
+                'Your business was created. Customers can see and book it '
+                'after we approve it.',
+            isError: false,
+          );
+          if (!mounted) return;
         }
 
         Navigator.pop(context, true);
@@ -4055,7 +4094,7 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
       }
     } catch (e) {
       debugPrint('❌ Error creating salon: $e');
-      if (mounted) _showSnackBar('Error: $e', Colors.red);
+      if (mounted) _showSnackBar(listingErrorMessage(e), Colors.red);
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -4130,6 +4169,16 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
                 const SizedBox(height: 12),
                 // ✅ Business type (loaded from DB)
                 _buildBusinessTypeSelector(),
+                if (_isSpaSelected) ...[
+                  const SizedBox(height: 12),
+                  SpaComplianceSection(
+                    confirmed: _nonSexualConfirmed,
+                    onConfirmedChanged: (v) =>
+                        setState(() => _nonSexualConfirmed = v),
+                    licenceFile: _licenceFile,
+                    onLicencePicked: (f) => setState(() => _licenceFile = f),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 _buildTextField(
                   controller: _descriptionController,

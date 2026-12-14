@@ -8,6 +8,9 @@ import '../../services/currency_service.dart';
 import '../../services/currency_settings_service.dart';
 import '../../extensions/context_extensions.dart';
 import '../../widgets/offer_rules_ui.dart';
+import '../../widgets/report_business_button.dart';
+import '../../widgets/review_safety.dart';
+import 'salon_reviews_screen.dart';
 
 class SalonProfileScreen extends StatefulWidget {
   final Map<String, dynamic> salon;
@@ -50,6 +53,9 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
       CurrencySettingsService.instance;
 
   bool _isTimezoneLoaded = false;
+
+  /// true while the business is waiting for review / not approved
+  bool _isUnavailable = false;
 
   String _openTimeLocal = '';
   String _closeTimeLocal = '';
@@ -170,11 +176,16 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
 
       final response = await supabase
           .from('salons')
-          .select('timezone, currency_code')
+          .select('timezone, currency_code, review_status')
           .eq('id', salonId is int ? salonId : int.parse(salonId.toString()))
           .maybeSingle();
 
       if (!mounted) return;
+
+      // a signed-in user gets no row when the business is hidden
+      _isUnavailable = response == null
+          ? supabase.auth.currentUser != null
+          : response['review_status'] != 'approved';
 
       if (response != null) {
         final tz = response['timezone'] as String?;
@@ -760,7 +771,29 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
     }
   }
 
+  Future<void> _openReviews() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SalonReviewsScreen(
+          salonId: int.parse(widget.salon['id'].toString()),
+          salonName: widget.salon['name']?.toString() ?? 'Salon',
+        ),
+      ),
+    );
+  }
+
+  bool _blockIfUnavailable() {
+    if (!_isUnavailable) return false;
+    _showSnackBar(
+      'This business is not available for booking right now.',
+      Colors.orange,
+    );
+    return true;
+  }
+
   void _startBookingFlow() async {
+    if (_blockIfUnavailable()) return;
     try {
       final user = supabase.auth.currentUser;
       if (user == null) {
@@ -788,6 +821,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
   }
 
   void _navigateToVipBooking() async {
+    if (_blockIfUnavailable()) return;
     try {
       final user = supabase.auth.currentUser;
       if (user == null) {
@@ -1350,6 +1384,24 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                   _buildAboutSection(),
                   const SizedBox(height: 24),
                   _buildContactSection(),
+                  const SizedBox(height: 16),
+                  if (widget.salon['id'] != null)
+                    Center(
+                      child: Wrap(
+                        spacing: 8,
+                        children: [
+                          ReportBusinessButton(
+                            salonId: int.parse(widget.salon['id'].toString()),
+                          ),
+                          BlockBusinessButton(
+                            salonId: int.parse(widget.salon['id'].toString()),
+                            onBlocked: () {
+                              if (mounted) Navigator.pop(context);
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
                   const SizedBox(height: 40),
                 ],
               ),
@@ -1534,6 +1586,25 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
               widget.salon['name'] ?? 'Salon',
               style: context.headlineMedium.copyWith(color: context.textColor),
             ),
+            if (_isUnavailable) ...[
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  const Icon(
+                    Icons.info_outline,
+                    size: 16,
+                    color: Colors.orange,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'This business is not available for booking right now.',
+                      style: context.bodySmall.copyWith(color: Colors.orange),
+                    ),
+                  ),
+                ],
+              ),
+            ],
             const SizedBox(height: 6),
             if (!_isLoadingRating)
               Wrap(
@@ -1589,6 +1660,13 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                     ],
                   ),
                 ],
+              ),
+            if (widget.salon['id'] != null)
+              TextButton.icon(
+                style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                onPressed: _openReviews,
+                icon: const Icon(Icons.reviews_outlined, size: 18),
+                label: const Text('See reviews'),
               ),
             const SizedBox(height: 12),
             if (widget.salon['address'] != null)
@@ -3052,6 +3130,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
   // REGULAR BOOKING
   // ============================================================
   void _bookSelectedServices() async {
+    if (_blockIfUnavailable()) return;
     try {
       final user = supabase.auth.currentUser;
       if (user == null) {
@@ -3087,6 +3166,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
   }
 
   void _bookSelectedServicesVIP() async {
+    if (_blockIfUnavailable()) return;
     try {
       final user = supabase.auth.currentUser;
       if (user == null) {
@@ -3146,7 +3226,9 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
     try {
       final categoriesResponse = await supabase
           .from('salon_categories')
-          .select('id, display_name, description, icon_name, color, display_order')
+          .select(
+            'id, display_name, description, icon_name, color, display_order',
+          )
           .eq('salon_id', widget.salon['id'])
           .eq('is_active', true)
           .order('display_order');

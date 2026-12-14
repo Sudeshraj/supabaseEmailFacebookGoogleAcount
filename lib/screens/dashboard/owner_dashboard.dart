@@ -15,6 +15,7 @@ import 'package:flutter_application_1/widgets/staff_tools.dart';
 import 'package:flutter_application_1/widgets/dashboard_stat_card.dart';
 import 'package:flutter_application_1/extensions/context_extensions.dart';
 import 'package:flutter_application_1/theme/app_theme.dart';
+import 'package:flutter_application_1/screens/owner/owner_reviews_screen.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
@@ -37,10 +38,7 @@ class OwnerDashboard extends StatefulWidget {
 }
 
 class _OwnerDashboardState extends State<OwnerDashboard>
-    with
-        WidgetsBindingObserver,
-        SingleTickerProviderStateMixin,
-        RouteAware {
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin, RouteAware {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
   final NotificationService _notificationService = NotificationService();
@@ -131,8 +129,9 @@ class _OwnerDashboardState extends State<OwnerDashboard>
   // ============================================================
 
   DateTime get _salonNow {
-    final tz =
-        _salonTimezone.isNotEmpty ? _salonTimezone : _kDefaultSalonTimezone;
+    final tz = _salonTimezone.isNotEmpty
+        ? _salonTimezone
+        : _kDefaultSalonTimezone;
     try {
       return TimezoneService.getNowInTimezone(tz);
     } catch (e) {
@@ -221,9 +220,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
     final isTablet = size.shortestSide >= 600;
     final isWeb = size.width > 800;
 
-    if (_isLargeScreen != isLarge ||
-        _isTablet != isTablet ||
-        _isWeb != isWeb) {
+    if (_isLargeScreen != isLarge || _isTablet != isTablet || _isWeb != isWeb) {
       setState(() {
         _isLargeScreen = isLarge;
         _isTablet = isTablet;
@@ -288,7 +285,9 @@ class _OwnerDashboardState extends State<OwnerDashboard>
       }
 
       final ownerRoleId = _ownerRoleId ?? 3;
-      debugPrint('🔍 Ensuring owner role for user: $userId (role: $ownerRoleId)');
+      debugPrint(
+        '🔍 Ensuring owner role for user: $userId (role: $ownerRoleId)',
+      );
 
       final ownerCheck = await supabase
           .from('user_roles')
@@ -529,10 +528,10 @@ class _OwnerDashboardState extends State<OwnerDashboard>
         final Color badgeColor = rank == 4
             ? Colors.amber
             : rank == 3
-                ? Colors.orange
-                : rank == 2
-                    ? Colors.blueGrey
-                    : Colors.brown;
+            ? Colors.orange
+            : rank == 2
+            ? Colors.blueGrey
+            : Colors.brown;
 
         return IconButton(
           icon: Icon(Icons.workspace_premium, color: badgeColor),
@@ -815,10 +814,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
           child: GestureDetector(
             onTap: _showSalonSelectorDialog,
             child: Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 14,
-                vertical: 8,
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               decoration: BoxDecoration(
                 color: isDark
                     ? AppTheme.primary.withValues(alpha: 0.15)
@@ -831,11 +827,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(
-                    Icons.store,
-                    size: 16,
-                    color: AppTheme.primary,
-                  ),
+                  Icon(Icons.store, size: 16, color: AppTheme.primary),
                   const SizedBox(width: 6),
                   Flexible(
                     child: Text(
@@ -1315,10 +1307,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
 
     context.pushNamed(
       'subscription_plans',
-      queryParameters: {
-        'reason': ?reason,
-        'required': ?requiredPlan,
-      },
+      queryParameters: {'reason': ?reason, 'required': ?requiredPlan},
       extra: {'salonId': salonId, 'ownerId': userId},
     );
   }
@@ -1453,6 +1442,26 @@ class _OwnerDashboardState extends State<OwnerDashboard>
     }
 
     context.push('/owner/customers?salonId=$_selectedSalonId');
+  }
+
+  /// Reviews of the barbers in the selected salon (every plan).
+  void _viewBarberReviews() {
+    if (!mounted) return;
+    if (_ownerSalons.isEmpty) {
+      _showCreateSalonFirstDialog();
+      return;
+    }
+    if (_selectedSalonId == null) {
+      _showNoSalonSelectedDialog();
+      return;
+    }
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) =>
+            OwnerReviewsScreen(salonId: int.tryParse(_selectedSalonId!)),
+      ),
+    );
   }
 
   void _viewRevenue() {
@@ -1744,7 +1753,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
                 firstCreatedSalon['currency_code'] as String? ?? 'LKR';
             _salonTimezone =
                 firstCreatedSalon['timezone'] as String? ??
-                    _kDefaultSalonTimezone;
+                _kDefaultSalonTimezone;
             _cachedTimezoneForToday = null; // invalidate cache
 
             debugPrint(
@@ -1765,8 +1774,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
             }
 
             _selectedSalonName = selected['name']?.toString() ?? 'Salon';
-            _salonCurrencyCode =
-                selected['currency_code'] as String? ?? 'LKR';
+            _salonCurrencyCode = selected['currency_code'] as String? ?? 'LKR';
             _salonTimezone =
                 selected['timezone'] as String? ?? _kDefaultSalonTimezone;
             _cachedTimezoneForToday = null;
@@ -1875,8 +1883,9 @@ class _OwnerDashboardState extends State<OwnerDashboard>
 
       int activeBarberCount = 0;
       if (activeBarbers.isNotEmpty && _barberRoleId != null) {
-        final barberIds =
-            activeBarbers.map((b) => b['barber_id'] as String).toList();
+        final barberIds = activeBarbers
+            .map((b) => b['barber_id'] as String)
+            .toList();
 
         final validBarbers = await supabase
             .from('user_roles')
@@ -1896,8 +1905,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
           .where((a) => a['status'] == 'completed')
           .fold<double>(
             0.0,
-            (sum, item) =>
-                sum + ((item['price'] as num?)?.toDouble() ?? 0.0),
+            (sum, item) => sum + ((item['price'] as num?)?.toDouble() ?? 0.0),
           );
 
       final completedToday = todayAppointments
@@ -2043,8 +2051,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
       _selectedSalonName = selected['name']?.toString();
 
       if (selected.isNotEmpty) {
-        _salonCurrencyCode =
-            selected['currency_code'] as String? ?? 'LKR';
+        _salonCurrencyCode = selected['currency_code'] as String? ?? 'LKR';
         _salonTimezone =
             selected['timezone'] as String? ?? _kDefaultSalonTimezone;
         _cachedTimezoneForToday = null; // invalidate
@@ -2227,8 +2234,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
               value: '$_todayAppointments',
               icon: Icons.calendar_today,
               color: Colors.blue,
-              subtitle:
-                  '$_completedToday completed, $_pendingBookings pending',
+              subtitle: '$_completedToday completed, $_pendingBookings pending',
               onTap: _viewBookings,
             ),
             DashboardStatCard(
@@ -2569,10 +2575,8 @@ class _OwnerDashboardState extends State<OwnerDashboard>
               showBook: true,
               showVip: true,
               vipLocked: false,
-              onVipLocked: () => _openPlans(
-                reason: 'vip_booking',
-                requiredPlan: 'Silver',
-              ),
+              onVipLocked: () =>
+                  _openPlans(reason: 'vip_booking', requiredPlan: 'Silver'),
               onBooked: _refreshAllData,
             ),
           ),
@@ -2658,16 +2662,14 @@ class _OwnerDashboardState extends State<OwnerDashboard>
     }
 
     const accent = Colors.green;
-    final paper =
-        isDark ? const Color(0xFF17201A) : const Color(0xFFF6FBF6);
+    final paper = isDark ? const Color(0xFF17201A) : const Color(0xFFF6FBF6);
 
     final horizontalMargin = _isWeb ? 16.0 : 0.0;
     final horizontalPadding = _isWeb ? 20.0 : 10.0;
     final cornerRadius = _isWeb ? 20.0 : 0.0;
 
     return Container(
-      margin:
-          EdgeInsets.symmetric(horizontal: horizontalMargin, vertical: 10),
+      margin: EdgeInsets.symmetric(horizontal: horizontalMargin, vertical: 10),
       decoration: BoxDecoration(
         color: paper,
         borderRadius: BorderRadius.circular(cornerRadius),
@@ -2876,6 +2878,13 @@ class _OwnerDashboardState extends State<OwnerDashboard>
             onTap: _navigateToBarberList,
             enabled: _ownerSalons.isNotEmpty,
           ),
+          _ManagementAction(
+            icon: Icons.reviews,
+            label: 'Reviews',
+            color: Colors.amber,
+            onTap: _viewBarberReviews,
+            enabled: _ownerSalons.isNotEmpty,
+          ),
         ],
       ),
       _ManagementCategory(
@@ -2955,8 +2964,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
                 width: 38,
                 height: 38,
                 decoration: BoxDecoration(
-                  color:
-                      AppTheme.primary.withValues(alpha: isDark ? 0.2 : 0.1),
+                  color: AppTheme.primary.withValues(alpha: isDark ? 0.2 : 0.1),
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: const Icon(
@@ -3023,8 +3031,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
                 width: 28,
                 height: 28,
                 decoration: BoxDecoration(
-                  color:
-                      category.color.withValues(alpha: isDark ? 0.24 : 0.14),
+                  color: category.color.withValues(alpha: isDark ? 0.24 : 0.14),
                   borderRadius: BorderRadius.circular(9),
                 ),
                 child: Icon(category.icon, size: 15, color: category.color),
@@ -3053,8 +3060,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
               if (columns < 1) columns = 1;
               if (columns > 6) columns = 6;
               const spacing = 10.0;
-              final tileWidth =
-                  (maxWidth - spacing * (columns - 1)) / columns;
+              final tileWidth = (maxWidth - spacing * (columns - 1)) / columns;
 
               return Wrap(
                 spacing: spacing,
@@ -3245,8 +3251,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.w700,
-                        color:
-                            isDark ? Colors.white : const Color(0xFF1A1A1A),
+                        color: isDark ? Colors.white : const Color(0xFF1A1A1A),
                       ),
                     ),
                     Text(
@@ -3462,18 +3467,18 @@ class _OwnerDashboardState extends State<OwnerDashboard>
     final Color circleBg = isCompleted
         ? green
         : isActive
-            ? primary
-            : const Color(0xFFE5E7EB);
+        ? primary
+        : const Color(0xFFE5E7EB);
     final Color labelColor = isCompleted
         ? const Color(0xFF15803D)
         : isActive
-            ? const Color(0xFF1A1A1A)
-            : const Color(0xFFB0B5BF);
+        ? const Color(0xFF1A1A1A)
+        : const Color(0xFFB0B5BF);
     final Color subtitleColor = isCompleted
         ? green.withValues(alpha: 0.8)
         : isActive
-            ? const Color(0xFF6B7280)
-            : const Color(0xFFD1D5DB);
+        ? const Color(0xFF6B7280)
+        : const Color(0xFFD1D5DB);
 
     Widget card = AnimatedContainer(
       duration: const Duration(milliseconds: 250),
@@ -3483,24 +3488,24 @@ class _OwnerDashboardState extends State<OwnerDashboard>
         color: isCompleted
             ? green.withValues(alpha: 0.06)
             : isNext
-                ? primary.withValues(alpha: 0.07)
-                : isActive
-                    ? primary.withValues(alpha: 0.04)
-                    : const Color(0xFFFAFAFA),
+            ? primary.withValues(alpha: 0.07)
+            : isActive
+            ? primary.withValues(alpha: 0.04)
+            : const Color(0xFFFAFAFA),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: isCompleted
               ? green.withValues(alpha: 0.4)
               : isNext
-                  ? primary.withValues(alpha: 0.65)
-                  : isActive
-                      ? primary.withValues(alpha: 0.3)
-                      : const Color(0xFFEEEEEE),
+              ? primary.withValues(alpha: 0.65)
+              : isActive
+              ? primary.withValues(alpha: 0.3)
+              : const Color(0xFFEEEEEE),
           width: isNext
               ? 1.8
               : isActive
-                  ? 1.5
-                  : 1.0,
+              ? 1.5
+              : 1.0,
         ),
       ),
       child: Column(
@@ -3518,12 +3523,12 @@ class _OwnerDashboardState extends State<OwnerDashboard>
                       size: 22,
                     )
                   : isLocked
-                      ? const Icon(
-                          Icons.lock_outline_rounded,
-                          color: Color(0xFFADB5BD),
-                          size: 18,
-                        )
-                      : Icon(icon, color: Colors.white, size: 20),
+                  ? const Icon(
+                      Icons.lock_outline_rounded,
+                      color: Color(0xFFADB5BD),
+                      size: 18,
+                    )
+                  : Icon(icon, color: Colors.white, size: 20),
             ),
           ),
           const SizedBox(height: 9),
@@ -3582,20 +3587,20 @@ class _OwnerDashboardState extends State<OwnerDashboard>
   }
 
   Widget _chip(String text, Color textColor, Color bgColor) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        decoration: BoxDecoration(
-          color: bgColor,
-          borderRadius: BorderRadius.circular(99),
-        ),
-        child: Text(
-          text,
-          style: TextStyle(
-            fontSize: 9,
-            fontWeight: FontWeight.w600,
-            color: textColor,
-          ),
-        ),
-      );
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+    decoration: BoxDecoration(
+      color: bgColor,
+      borderRadius: BorderRadius.circular(99),
+    ),
+    child: Text(
+      text,
+      style: TextStyle(
+        fontSize: 9,
+        fontWeight: FontWeight.w600,
+        color: textColor,
+      ),
+    ),
+  );
 }
 
 // ============================================================

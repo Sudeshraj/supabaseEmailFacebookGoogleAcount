@@ -7,6 +7,7 @@ import 'package:flutter_application_1/alertBox/time_picker_dialog.dart';
 import 'package:flutter_application_1/extensions/context_extensions.dart';
 import 'package:flutter_application_1/widgets/service_menu_editor.dart';
 import 'package:flutter_application_1/theme/app_theme.dart';
+import 'package:flutter_application_1/widgets/spa_compliance.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -204,6 +205,18 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
   /// (then the owner is not blocked from creating the salon).
   bool get _isBusinessTypeValid =>
       _businessTypes.isEmpty || _selectedBusinessTypeId != null;
+
+  // ==================== SPA REVIEW ====================
+  bool _nonSexualConfirmed = false;
+  XFile? _licenceFile;
+  String _reviewStatus = 'approved';
+  String? _reviewNote;
+  String? _licencePath;
+  String? _confirmedAt;
+
+  bool get _isSpaSelected => _businessTypes.any(
+    (t) => t['id'] == _selectedBusinessTypeId && t['code'] == kSpaTypeCode,
+  );
 
   String? get _selectedBusinessTypeName {
     if (_selectedBusinessTypeId == null) return null;
@@ -491,6 +504,14 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
     // ✅ BUSINESS TYPE (selected id from DB)
     _selectedBusinessTypeId = response['business_type_id'] as int?;
 
+    // ✅ SPA REVIEW
+    _reviewStatus = response['review_status'] as String? ?? 'approved';
+    _reviewNote = response['review_note'] as String?;
+    _licencePath = response['licence_path'] as String?;
+    _confirmedAt = response['non_sexual_confirmed_at'] as String?;
+    _nonSexualConfirmed = _confirmedAt != null;
+    _licenceFile = null;
+
     // ✅ LOCATION: country (fallback: from the business timezone)
     final dbCountry = response['country_code']?.toString() ?? '';
     if (dbCountry.isNotEmpty &&
@@ -650,6 +671,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
     switch (step) {
       case 0:
         return _isBusinessTypeValid &&
+            (!_isSpaSelected || _nonSexualConfirmed) &&
             _mapUrlError == null &&
             _nameController.text.trim().isNotEmpty &&
             _cityController.text.trim().isNotEmpty &&
@@ -666,6 +688,9 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
   String _stepRequirementMessage(int step) {
     switch (step) {
       case 0:
+        if (_isSpaSelected && !_nonSexualConfirmed) {
+          return 'Please tick the confirmation for spa businesses';
+        }
         return 'Please select a business type, enter a business name and city (and a valid phone/email if provided)';
       case 1:
         return 'Close time must be after open time';
@@ -1429,6 +1454,19 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
         _salonTimezone,
       );
 
+      String? newLicencePath;
+      if (_isSpaSelected && _licenceFile != null) {
+        try {
+          newLicencePath = await uploadSpaLicence(
+            widget.salonId,
+            _licenceFile!,
+          );
+        } catch (e) {
+          debugPrint('❌ Licence upload failed: $e');
+          imageUploadFailed = true;
+        }
+      }
+
       final updateData = {
         'name': _nameController.text.trim(),
         'business_type_id': _selectedBusinessTypeId,
@@ -1462,11 +1500,23 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
         'currency_code': _salonCurrencyCode,
         'currency_symbol': _salonCurrencySymbol,
         // (updated_at is set by the database trigger)
+        'licence_path': ?newLicencePath,
+        if (_isSpaSelected && _nonSexualConfirmed && _confirmedAt == null)
+          'non_sexual_confirmed_at': DateTime.now().toUtc().toIso8601String(),
       };
 
-      await supabase.from('salons').update(updateData).eq('id', widget.salonId);
+      final saved = await supabase
+          .from('salons')
+          .update(updateData)
+          .eq('id', widget.salonId)
+          .select('review_status')
+          .single();
 
       if (!mounted) return;
+
+      final reviewLine = saved['review_status'] == 'pending'
+          ? '\n\n⏳ Sent for review. Customers can see it after approval.'
+          : '';
 
       // ✅ Show success dialog (with image warning if uploads failed)
       final imageWarning = imageUploadFailed
@@ -1483,7 +1533,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
         message:
             "${_nameController.text.trim()} has been updated successfully.\n\n"
             "🕐 Business time: ${_openTimeLocal!.format(context)} - ${_closeTimeLocal!.format(context)} ($_salonTimezone)"
-            "$userTimeLine$imageWarning",
+            "$userTimeLine$imageWarning$reviewLine",
         isError: false,
       );
 
@@ -1501,7 +1551,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
       debugPrint('❌ Error updating business: $e');
       if (!mounted) return;
 
-      String msg = 'Error: $e';
+      String msg = listingErrorMessage(e);
       if (e is PostgrestException) {
         if (e.message.contains('Currency can not be changed')) {
           // put the screen back to what the database has
@@ -1884,7 +1934,23 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
   }
 
   /// services are changed inside ServiceMenuEditor itself
-  Future<void> _onServicesSaved() async {}
+  Future<void> _onServicesSaved() async {
+    // adding / renaming a spa service sends the listing back to review
+    try {
+      final row = await supabase
+          .from('salons')
+          .select('review_status, review_note')
+          .eq('id', widget.salonId)
+          .single();
+      if (!mounted) return;
+      setState(() {
+        _reviewStatus = row['review_status'] as String? ?? 'approved';
+        _reviewNote = row['review_note'] as String?;
+      });
+    } catch (e) {
+      debugPrint('⚠️ Could not refresh review status: $e');
+    }
+  }
 
   Widget _buildViewContent() {
     final isWeb = _isWeb;
@@ -2227,6 +2293,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
                   : _nameController.text.trim(),
               style: context.headlineMedium.copyWith(color: context.textColor),
             ),
+            ListingStatusBanner(status: _reviewStatus, note: _reviewNote),
             if (_selectedBusinessTypeName != null) ...[
               const SizedBox(height: 6),
               Container(
@@ -5157,6 +5224,17 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
                 const SizedBox(height: 12),
                 // ✅ Business type (loaded from DB)
                 _buildBusinessTypeSelector(),
+                if (_isSpaSelected) ...[
+                  const SizedBox(height: 12),
+                  SpaComplianceSection(
+                    confirmed: _nonSexualConfirmed,
+                    onConfirmedChanged: (v) =>
+                        setState(() => _nonSexualConfirmed = v),
+                    licenceFile: _licenceFile,
+                    onLicencePicked: (f) => setState(() => _licenceFile = f),
+                    hasSavedLicence: _licencePath != null,
+                  ),
+                ],
                 const SizedBox(height: 12),
                 _buildTextField(
                   controller: _descriptionController,

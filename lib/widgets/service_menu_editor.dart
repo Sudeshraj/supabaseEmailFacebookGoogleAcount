@@ -5,6 +5,7 @@ import 'package:flutter_application_1/alertBox/show_custom_alert.dart';
 import 'package:flutter_application_1/extensions/context_extensions.dart';
 import 'package:flutter_application_1/theme/app_theme.dart';
 import 'package:flutter_application_1/services/currency_service.dart';
+import 'package:flutter_application_1/widgets/spa_compliance.dart';
 
 /// The service menu editor (categories → services → variants) as a reusable
 /// widget. Use it inside any screen: the dashboard, or the standalone
@@ -68,6 +69,11 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
 
   // ==================== CURRENCY ====================
   String _salonCurrencyCode = 'LKR';
+
+  // ==================== SPA REVIEW ====================
+  bool _isSpa = false;
+  String _reviewStatus = 'approved';
+  String? _reviewNote;
 
   // ==================== THEME ====================
   bool _isDark = false;
@@ -163,14 +169,14 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
 
   // ==================== SUGGESTION GETTERS ====================
   List<String> get _categorySuggestions => {
-        ..._globalCategories.map((c) => (c['display_name'] ?? '').toString()),
-        ..._categories.map((c) => (c['display_name'] ?? '').toString()),
-      }.where((n) => n.isNotEmpty).toList();
+    ..._globalCategories.map((c) => (c['display_name'] ?? '').toString()),
+    ..._categories.map((c) => (c['display_name'] ?? '').toString()),
+  }.where((n) => n.isNotEmpty).toList();
 
   List<String> get _serviceSuggestions => {
-        for (final c in _categories)
-          for (final s in (c['services'] as List)) (s['name'] ?? '').toString(),
-      }.where((n) => n.isNotEmpty).toList();
+    for (final c in _categories)
+      for (final s in (c['services'] as List)) (s['name'] ?? '').toString(),
+  }.where((n) => n.isNotEmpty).toList();
 
   /// Description / icon / colour stored for a suggested category name.
   /// Global master list first, then the salon's own categories.
@@ -224,13 +230,18 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
     try {
       final response = await supabase
           .from('salons')
-          .select('currency_code')
+          .select(
+            'currency_code, review_status, review_note, business_types(code)',
+          )
           .eq('id', widget.salonId)
           .single();
 
       if (!mounted) return;
       setState(() {
         _salonCurrencyCode = response['currency_code'] as String? ?? 'LKR';
+        _isSpa = (response['business_types'] as Map?)?['code'] == kSpaTypeCode;
+        _reviewStatus = response['review_status'] as String? ?? 'approved';
+        _reviewNote = response['review_note'] as String?;
       });
     } catch (e) {
       debugPrint('Error loading salon currency: $e');
@@ -249,7 +260,8 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
       final categoriesResponse = await supabase
           .from('salon_categories')
           .select(
-              'id, display_name, description, icon_name, color, display_order')
+            'id, display_name, description, icon_name, color, display_order',
+          )
           .eq('salon_id', widget.salonId)
           .eq('is_active', true)
           .order('display_order');
@@ -302,12 +314,14 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
       // Load variants for these services
       List<dynamic> variantsResponse = [];
       if (servicesResponse.isNotEmpty) {
-        final serviceIds =
-            servicesResponse.map<int>((s) => s['id'] as int).toList();
+        final serviceIds = servicesResponse
+            .map<int>((s) => s['id'] as int)
+            .toList();
         variantsResponse = await supabase
             .from('service_variants')
             .select(
-                'id, service_id, name, price, duration, salon_gender_id, salon_age_category_id')
+              'id, service_id, name, price, duration, salon_gender_id, salon_age_category_id',
+            )
             .inFilter('service_id', serviceIds)
             .eq('is_active', true);
       }
@@ -320,8 +334,8 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
             .select('id, display_name')
             .eq('salon_id', widget.salonId);
         for (var g in salonGenderRows) {
-          salonGenderIdToName[g['id'] as int] =
-              (g['display_name'] ?? 'Any').toString();
+          salonGenderIdToName[g['id'] as int] = (g['display_name'] ?? 'Any')
+              .toString();
         }
       } catch (e) {
         debugPrint('Could not load salon genders: $e');
@@ -345,8 +359,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
             ? (salonGenderIdToName[rawGenderId] ?? 'Any')
             : 'Any';
         final genderId = _genderIdFromName(storedGenderName);
-        final ageName =
-            ageId != null ? (ageIdToName[ageId] ?? 'Any') : 'Any';
+        final ageName = ageId != null ? (ageIdToName[ageId] ?? 'Any') : 'Any';
 
         final priceNum = (v['price'] as num?)?.toDouble();
 
@@ -464,17 +477,19 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
   // Invisible / control characters: C0 controls, DEL, zero-width chars,
   // bidi overrides (used to spoof text) and the BOM.
   static final RegExp _badCharsSingleLine = RegExp(
-      r'[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]');
+    r'[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]',
+  );
   // Same, but a description may keep line breaks (\n = \u000A).
   static final RegExp _badCharsMultiLine = RegExp(
-      r'[\u0000-\u0009\u000B-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]');
+    r'[\u0000-\u0009\u000B-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]',
+  );
 
   /// Blocks bad characters and over-long text while typing / pasting.
-  List<TextInputFormatter> _textFormatters(int max,
-      {bool multiLine = false}) {
+  List<TextInputFormatter> _textFormatters(int max, {bool multiLine = false}) {
     return [
       FilteringTextInputFormatter.deny(
-          multiLine ? _badCharsMultiLine : _badCharsSingleLine),
+        multiLine ? _badCharsMultiLine : _badCharsSingleLine,
+      ),
       LengthLimitingTextInputFormatter(max),
     ];
   }
@@ -483,7 +498,9 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
   /// collapses repeated spaces, trims and cuts to [max].
   String _cleanText(String input, int max, {bool multiLine = false}) {
     var t = input.replaceAll(
-        multiLine ? _badCharsMultiLine : _badCharsSingleLine, '');
+      multiLine ? _badCharsMultiLine : _badCharsSingleLine,
+      '',
+    );
     if (multiLine) {
       t = t
           .split('\n')
@@ -611,28 +628,34 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
             counterText: '',
             errorText: errorText,
             errorMaxLines: 2,
-            prefixIcon: Icon(icon,
-                size: 18, color: isDark ? Colors.white70 : Colors.grey),
+            prefixIcon: Icon(
+              icon,
+              size: 18,
+              color: isDark ? Colors.white70 : Colors.grey,
+            ),
             suffixIcon: suggestions.isNotEmpty
-                ? Icon(Icons.arrow_drop_down,
-                    color: isDark ? Colors.white70 : Colors.grey)
+                ? Icon(
+                    Icons.arrow_drop_down,
+                    color: isDark ? Colors.white70 : Colors.grey,
+                  )
                 : null,
-            border:
-                OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
             enabledBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(10),
               borderSide: BorderSide(
-                  color: isDark ? Colors.grey[700]! : Colors.grey[300]!),
+                color: isDark ? Colors.grey[700]! : Colors.grey[300]!,
+              ),
             ),
             focusedBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(10),
-              borderSide:
-                  const BorderSide(color: AppTheme.primary, width: 2),
+              borderSide: const BorderSide(color: AppTheme.primary, width: 2),
             ),
             filled: true,
             fillColor: isDark ? const Color(0xFF2A2A2A) : Colors.grey[50],
-            contentPadding:
-                const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 10,
+            ),
           ),
         );
       },
@@ -644,6 +667,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
   // ============================================
   String _friendlyError(Object e) {
     if (e is PostgrestException) {
+      if (e.message.startsWith('BLOCKED_WORD:')) return listingErrorMessage(e);
       switch (e.code) {
         case '23505':
           return 'Two items are exactly the same (for example a service with the same name, gender, age category and duration). Please remove or change the duplicate.';
@@ -728,11 +752,14 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
           builder: (dialogContext, setDialogState) {
             return AlertDialog(
               scrollable: true,
-              insetPadding:
-                  const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+              insetPadding: const EdgeInsets.symmetric(
+                horizontal: 24,
+                vertical: 12,
+              ),
               backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
               shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16)),
+                borderRadius: BorderRadius.circular(16),
+              ),
               contentPadding: const EdgeInsets.all(20),
               title: Row(
                 children: [
@@ -742,8 +769,11 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                       color: Colors.orange.withValues(alpha: 0.15),
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    child: const Icon(Icons.category,
-                        color: Colors.orange, size: 20),
+                    child: const Icon(
+                      Icons.category,
+                      color: Colors.orange,
+                      size: 20,
+                    ),
                   ),
                   const SizedBox(width: 12),
                   Text(
@@ -776,8 +806,8 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                           final d = _categoryDefaults(picked);
                           if (d == null) return;
                           setDialogState(() {
-                            descController.text =
-                                (d['description'] ?? '').toString();
+                            descController.text = (d['description'] ?? '')
+                                .toString();
                             final icon = d['icon_name']?.toString();
                             if (_isKnownIcon(icon)) selectedIcon = icon!;
                             final color = d['color']?.toString();
@@ -790,38 +820,47 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                         controller: descController,
                         maxLines: 2,
                         maxLength: _maxDescription,
-                        inputFormatters:
-                            _textFormatters(_maxDescription, multiLine: true),
+                        inputFormatters: _textFormatters(
+                          _maxDescription,
+                          multiLine: true,
+                        ),
                         style: TextStyle(
-                            color:
-                                isDark ? Colors.white : Colors.black87),
+                          color: isDark ? Colors.white : Colors.black87,
+                        ),
                         decoration: InputDecoration(
                           labelText: 'Description (optional)',
                           hintText: 'e.g., Hair cutting and styling',
-                          prefixIcon: Icon(Icons.description,
-                              size: 18,
-                              color:
-                                  isDark ? Colors.white70 : Colors.grey),
+                          prefixIcon: Icon(
+                            Icons.description,
+                            size: 18,
+                            color: isDark ? Colors.white70 : Colors.grey,
+                          ),
                           border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(10)),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
                           enabledBorder: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(10),
                             borderSide: BorderSide(
-                                color: isDark
-                                    ? Colors.grey[700]!
-                                    : Colors.grey[300]!),
+                              color: isDark
+                                  ? Colors.grey[700]!
+                                  : Colors.grey[300]!,
+                            ),
                           ),
                           focusedBorder: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(10),
                             borderSide: const BorderSide(
-                                color: AppTheme.primary, width: 2),
+                              color: AppTheme.primary,
+                              width: 2,
+                            ),
                           ),
                           filled: true,
                           fillColor: isDark
                               ? const Color(0xFF2A2A2A)
                               : Colors.grey[50],
                           contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 10),
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
                         ),
                       ),
                       const SizedBox(height: 16),
@@ -841,8 +880,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                           itemCount: _iconSuggestions.length,
                           itemBuilder: (context, index) {
                             final item = _iconSuggestions[index];
-                            final isSelected =
-                                selectedIcon == item['name'];
+                            final isSelected = selectedIcon == item['name'];
                             final color = Color(item['color']);
                             return GestureDetector(
                               onTap: () => setDialogState(() {
@@ -855,21 +893,20 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                                   color: isSelected
                                       ? color.withValues(alpha: 0.15)
                                       : (isDark
-                                          ? const Color(0xFF2A2A2A)
-                                          : Colors.grey[100]),
+                                            ? const Color(0xFF2A2A2A)
+                                            : Colors.grey[100]),
                                   borderRadius: BorderRadius.circular(8),
                                   border: Border.all(
                                     color: isSelected
                                         ? color
                                         : (isDark
-                                            ? Colors.grey[700]!
-                                            : Colors.grey[300]!),
+                                              ? Colors.grey[700]!
+                                              : Colors.grey[300]!),
                                     width: isSelected ? 1.5 : 1,
                                   ),
                                 ),
                                 child: Column(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.center,
+                                  mainAxisAlignment: MainAxisAlignment.center,
                                   children: [
                                     Icon(
                                       item['icon'],
@@ -877,8 +914,8 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                                       color: isSelected
                                           ? color
                                           : (isDark
-                                              ? Colors.white60
-                                              : Colors.grey[600]),
+                                                ? Colors.white60
+                                                : Colors.grey[600]),
                                     ),
                                     const SizedBox(height: 2),
                                     Text(
@@ -888,8 +925,8 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                                         color: isSelected
                                             ? color
                                             : (isDark
-                                                ? Colors.white60
-                                                : Colors.grey[600]),
+                                                  ? Colors.white60
+                                                  : Colors.grey[600]),
                                       ),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
@@ -915,8 +952,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                         spacing: 6,
                         runSpacing: 6,
                         children: _categoryColorOptions.map((opt) {
-                          final isSelected =
-                              selectedColorHex == opt['hex'];
+                          final isSelected = selectedColorHex == opt['hex'];
                           return GestureDetector(
                             onTap: () => setDialogState(() {
                               selectedColorHex = opt['hex'];
@@ -928,8 +964,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                                 color: opt['color'],
                                 shape: BoxShape.circle,
                                 border: isSelected
-                                    ? Border.all(
-                                        color: Colors.white, width: 2)
+                                    ? Border.all(color: Colors.white, width: 2)
                                     : null,
                                 boxShadow: isSelected
                                     ? [
@@ -942,8 +977,11 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                                     : null,
                               ),
                               child: isSelected
-                                  ? const Icon(Icons.check,
-                                      color: Colors.white, size: 14)
+                                  ? const Icon(
+                                      Icons.check,
+                                      color: Colors.white,
+                                      size: 14,
+                                    )
                                   : null,
                             ),
                           );
@@ -959,20 +997,25 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                   child: Text(
                     'Cancel',
                     style: TextStyle(
-                        color: isDark ? Colors.white60 : Colors.grey),
+                      color: isDark ? Colors.white60 : Colors.grey,
+                    ),
                   ),
                 ),
                 ElevatedButton(
                   onPressed: () {
-                    final name =
-                        _cleanText(nameController.text, _maxCategoryName);
+                    final name = _cleanText(
+                      nameController.text,
+                      _maxCategoryName,
+                    );
                     if (name.isEmpty) return;
 
                     Navigator.pop(dialogContext, {
                       'display_name': name,
                       'description': _cleanText(
-                          descController.text, _maxDescription,
-                          multiLine: true),
+                        descController.text,
+                        _maxDescription,
+                        multiLine: true,
+                      ),
                       'icon_name': selectedIcon,
                       'color': selectedColorHex,
                     });
@@ -981,9 +1024,12 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                     backgroundColor: Colors.orange,
                     foregroundColor: Colors.white,
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 20, vertical: 10),
+                      horizontal: 20,
+                      vertical: 10,
+                    ),
                     shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10)),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
                   ),
                   child: Text(editIndex != null ? 'Update' : 'Add'),
                 ),
@@ -999,10 +1045,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
 
     setState(() {
       if (editIndex != null) {
-        _categories[editIndex] = {
-          ..._categories[editIndex],
-          ...result,
-        };
+        _categories[editIndex] = {..._categories[editIndex], ...result};
       } else {
         _categories.add({
           'id': null,
@@ -1012,7 +1055,6 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
         });
       }
     });
-
   }
 
   // ============================================
@@ -1027,9 +1069,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
         ? (category['services'] as List)[editServiceIndex]
         : null;
 
-    final nameController = TextEditingController(
-      text: existing?['name'] ?? '',
-    );
+    final nameController = TextEditingController(text: existing?['name'] ?? '');
     final descController = TextEditingController(
       text: existing?['description'] ?? '',
     );
@@ -1045,11 +1085,14 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
           builder: (dialogContext, setDialogState) {
             return AlertDialog(
               scrollable: true,
-              insetPadding:
-                  const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+              insetPadding: const EdgeInsets.symmetric(
+                horizontal: 24,
+                vertical: 12,
+              ),
               backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
               shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16)),
+                borderRadius: BorderRadius.circular(16),
+              ),
               contentPadding: const EdgeInsets.all(20),
               title: Row(
                 children: [
@@ -1059,8 +1102,11 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                       color: Colors.blue.withValues(alpha: 0.15),
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    child: const Icon(Icons.build,
-                        color: Colors.blue, size: 20),
+                    child: const Icon(
+                      Icons.build,
+                      color: Colors.blue,
+                      size: 20,
+                    ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -1081,8 +1127,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                           'Under "${category['display_name']}"',
                           style: TextStyle(
                             fontSize: 11,
-                            color:
-                                isDark ? Colors.white60 : Colors.grey[600],
+                            color: isDark ? Colors.white60 : Colors.grey[600],
                           ),
                         ),
                       ],
@@ -1110,8 +1155,8 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                           final d = _serviceDefaults(picked);
                           if (d == null) return;
                           setDialogState(() {
-                            descController.text =
-                                (d['description'] ?? '').toString();
+                            descController.text = (d['description'] ?? '')
+                                .toString();
                             final icon = d['icon_name']?.toString();
                             if (_isKnownIcon(icon)) selectedIcon = icon!;
                           });
@@ -1122,38 +1167,47 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                         controller: descController,
                         maxLines: 2,
                         maxLength: _maxDescription,
-                        inputFormatters:
-                            _textFormatters(_maxDescription, multiLine: true),
+                        inputFormatters: _textFormatters(
+                          _maxDescription,
+                          multiLine: true,
+                        ),
                         style: TextStyle(
-                            color:
-                                isDark ? Colors.white : Colors.black87),
+                          color: isDark ? Colors.white : Colors.black87,
+                        ),
                         decoration: InputDecoration(
                           labelText: 'Description (optional)',
                           hintText: 'Describe this service...',
-                          prefixIcon: Icon(Icons.description,
-                              size: 18,
-                              color:
-                                  isDark ? Colors.white70 : Colors.grey),
+                          prefixIcon: Icon(
+                            Icons.description,
+                            size: 18,
+                            color: isDark ? Colors.white70 : Colors.grey,
+                          ),
                           border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(10)),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
                           enabledBorder: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(10),
                             borderSide: BorderSide(
-                                color: isDark
-                                    ? Colors.grey[700]!
-                                    : Colors.grey[300]!),
+                              color: isDark
+                                  ? Colors.grey[700]!
+                                  : Colors.grey[300]!,
+                            ),
                           ),
                           focusedBorder: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(10),
                             borderSide: const BorderSide(
-                                color: AppTheme.primary, width: 2),
+                              color: AppTheme.primary,
+                              width: 2,
+                            ),
                           ),
                           filled: true,
                           fillColor: isDark
                               ? const Color(0xFF2A2A2A)
                               : Colors.grey[50],
                           contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 10),
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
                         ),
                       ),
                       const SizedBox(height: 16),
@@ -1173,8 +1227,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                           itemCount: _iconSuggestions.length,
                           itemBuilder: (context, index) {
                             final item = _iconSuggestions[index];
-                            final isSelected =
-                                selectedIcon == item['name'];
+                            final isSelected = selectedIcon == item['name'];
                             final color = Color(item['color']);
                             return GestureDetector(
                               onTap: () => setDialogState(() {
@@ -1187,21 +1240,20 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                                   color: isSelected
                                       ? color.withValues(alpha: 0.15)
                                       : (isDark
-                                          ? const Color(0xFF2A2A2A)
-                                          : Colors.grey[100]),
+                                            ? const Color(0xFF2A2A2A)
+                                            : Colors.grey[100]),
                                   borderRadius: BorderRadius.circular(8),
                                   border: Border.all(
                                     color: isSelected
                                         ? color
                                         : (isDark
-                                            ? Colors.grey[700]!
-                                            : Colors.grey[300]!),
+                                              ? Colors.grey[700]!
+                                              : Colors.grey[300]!),
                                     width: isSelected ? 1.5 : 1,
                                   ),
                                 ),
                                 child: Column(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.center,
+                                  mainAxisAlignment: MainAxisAlignment.center,
                                   children: [
                                     Icon(
                                       item['icon'],
@@ -1209,8 +1261,8 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                                       color: isSelected
                                           ? color
                                           : (isDark
-                                              ? Colors.white60
-                                              : Colors.grey[600]),
+                                                ? Colors.white60
+                                                : Colors.grey[600]),
                                     ),
                                     const SizedBox(height: 2),
                                     Text(
@@ -1220,8 +1272,8 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                                         color: isSelected
                                             ? color
                                             : (isDark
-                                                ? Colors.white60
-                                                : Colors.grey[600]),
+                                                  ? Colors.white60
+                                                  : Colors.grey[600]),
                                       ),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
@@ -1243,20 +1295,25 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                   child: Text(
                     'Cancel',
                     style: TextStyle(
-                        color: isDark ? Colors.white60 : Colors.grey),
+                      color: isDark ? Colors.white60 : Colors.grey,
+                    ),
                   ),
                 ),
                 ElevatedButton(
                   onPressed: () {
-                    final name =
-                        _cleanText(nameController.text, _maxServiceName);
+                    final name = _cleanText(
+                      nameController.text,
+                      _maxServiceName,
+                    );
                     if (name.isEmpty) return;
 
                     Navigator.pop(dialogContext, {
                       'name': name,
                       'description': _cleanText(
-                          descController.text, _maxDescription,
-                          multiLine: true),
+                        descController.text,
+                        _maxDescription,
+                        multiLine: true,
+                      ),
                       'icon_name': selectedIcon,
                     });
                   },
@@ -1264,9 +1321,12 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                     backgroundColor: Colors.blue,
                     foregroundColor: Colors.white,
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 20, vertical: 10),
+                      horizontal: 20,
+                      vertical: 10,
+                    ),
                     shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10)),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
                   ),
                   child: Text(editServiceIndex != null ? 'Update' : 'Add'),
                 ),
@@ -1296,7 +1356,6 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
         });
       }
     });
-
   }
 
   // ============================================
@@ -1318,8 +1377,8 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
     final priceController = TextEditingController(
       text: existing != null && existing['price_set'] == true
           ? (_currencyUsesDecimals
-              ? (existing['price'] as double).toString()
-              : (existing['price'] as double).toInt().toString())
+                ? (existing['price'] as double).toString()
+                : (existing['price'] as double).toInt().toString())
           : '',
     );
     // Duration is typed as hours + minutes and stored as total minutes.
@@ -1341,8 +1400,9 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
     final newAgeMaxController = TextEditingController(text: '100');
     bool showNewAgeForm = false;
     int ageFormResetCounter = 0; // rebuilds the suggestion field after clear
-    final nameController =
-        TextEditingController(text: (existing?['name'] ?? '').toString());
+    final nameController = TextEditingController(
+      text: (existing?['name'] ?? '').toString(),
+    );
     String? nameError;
     String? variantError;
     String? durationError;
@@ -1400,10 +1460,12 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
             // Show a message while typing, but stay quiet while both empty
             durationError =
                 hoursController.text.trim().isEmpty &&
-                        minutesController.text.trim().isEmpty
-                    ? null
-                    : validateDuration(
-                        hoursController.text, minutesController.text);
+                    minutesController.text.trim().isEmpty
+                ? null
+                : validateDuration(
+                    hoursController.text,
+                    minutesController.text,
+                  );
           });
         },
         style: TextStyle(color: isDark ? Colors.white : Colors.black87),
@@ -1411,16 +1473,20 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
           hintText: hint,
           suffixText: suffix,
           prefixIcon: icon != null
-              ? Icon(icon,
-                  size: 18, color: isDark ? Colors.white70 : Colors.grey)
+              ? Icon(
+                  icon,
+                  size: 18,
+                  color: isDark ? Colors.white70 : Colors.grey,
+                )
               : null,
           border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
           enabledBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(10),
             borderSide: BorderSide(
-                color: durationError != null
-                    ? Colors.red
-                    : (isDark ? Colors.grey[700]! : Colors.grey[300]!)),
+              color: durationError != null
+                  ? Colors.red
+                  : (isDark ? Colors.grey[700]! : Colors.grey[300]!),
+            ),
           ),
           focusedBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(10),
@@ -1428,8 +1494,10 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
           ),
           filled: true,
           fillColor: isDark ? const Color(0xFF2A2A2A) : Colors.grey[50],
-          contentPadding:
-              const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 10,
+          ),
         ),
       );
     }
@@ -1546,8 +1614,9 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
 
       if (name.isEmpty) {
         nameErr = 'Name is required';
-      } else if (_ageCategories.any((a) =>
-          a['display_name'].toString().toLowerCase() == name.toLowerCase())) {
+      } else if (_ageCategories.any(
+        (a) => a['display_name'].toString().toLowerCase() == name.toLowerCase(),
+      )) {
         nameErr = 'This age category already exists';
       }
 
@@ -1581,11 +1650,14 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
           builder: (dialogContext, setDialogState) {
             return AlertDialog(
               scrollable: true,
-              insetPadding:
-                  const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+              insetPadding: const EdgeInsets.symmetric(
+                horizontal: 24,
+                vertical: 12,
+              ),
               backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
               shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16)),
+                borderRadius: BorderRadius.circular(16),
+              ),
               contentPadding: const EdgeInsets.all(20),
               title: Row(
                 children: [
@@ -1595,8 +1667,11 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                       color: Colors.purple.withValues(alpha: 0.15),
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    child: const Icon(Icons.tune,
-                        color: Colors.purple, size: 20),
+                    child: const Icon(
+                      Icons.tune,
+                      color: Colors.purple,
+                      size: 20,
+                    ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -1617,8 +1692,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                           'For "${service['name']}"',
                           style: TextStyle(
                             fontSize: 11,
-                            color:
-                                isDark ? Colors.white60 : Colors.grey[600],
+                            color: isDark ? Colors.white60 : Colors.grey[600],
                           ),
                         ),
                       ],
@@ -1646,47 +1720,46 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                             setDialogState(() => genderOpen = !genderOpen),
                       ),
                       if (genderOpen) ...[
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: _genders.map((g) {
-                          final id = g['id'] as int;
-                          final isSelected = selectedGenderId == id;
-                          return FilterChip(
-                            label: Text(
-                              g['display_name'] as String,
-                              style: TextStyle(
-                                color: isSelected
-                                    ? Colors.blue
-                                    : (isDark
-                                        ? Colors.white70
-                                        : Colors.grey[700]),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: _genders.map((g) {
+                            final id = g['id'] as int;
+                            final isSelected = selectedGenderId == id;
+                            return FilterChip(
+                              label: Text(
+                                g['display_name'] as String,
+                                style: TextStyle(
+                                  color: isSelected
+                                      ? Colors.blue
+                                      : (isDark
+                                            ? Colors.white70
+                                            : Colors.grey[700]),
+                                ),
                               ),
-                            ),
-                            selected: isSelected,
-                            onSelected: (v) => setDialogState(() {
-                              selectedGenderId = v ? id : null;
-                              variantError = null;
-                            }),
-                            backgroundColor: isDark
-                                ? const Color(0xFF2A2A2A)
-                                : Colors.grey[100],
-                            selectedColor:
-                                Colors.blue.withValues(alpha: 0.2),
-                            checkmarkColor: Colors.blue,
-                            shape: StadiumBorder(
-                              side: BorderSide(
-                                color: isSelected
-                                    ? Colors.blue
-                                    : (isDark
-                                        ? Colors.grey[700]!
-                                        : Colors.grey[300]!),
+                              selected: isSelected,
+                              onSelected: (v) => setDialogState(() {
+                                selectedGenderId = v ? id : null;
+                                variantError = null;
+                              }),
+                              backgroundColor: isDark
+                                  ? const Color(0xFF2A2A2A)
+                                  : Colors.grey[100],
+                              selectedColor: Colors.blue.withValues(alpha: 0.2),
+                              checkmarkColor: Colors.blue,
+                              shape: StadiumBorder(
+                                side: BorderSide(
+                                  color: isSelected
+                                      ? Colors.blue
+                                      : (isDark
+                                            ? Colors.grey[700]!
+                                            : Colors.grey[300]!),
+                                ),
                               ),
-                            ),
-                          );
-                        }).toList(),
-                      ),
+                            );
+                          }).toList(),
+                        ),
                       ],
                       Padding(
                         padding: const EdgeInsets.symmetric(vertical: 10),
@@ -1729,274 +1802,291 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                                 label: Text(
                                   showNewAgeForm ? 'Cancel' : 'Add New',
                                   style: const TextStyle(
-                                      fontSize: 11, color: Colors.green),
+                                    fontSize: 11,
+                                    color: Colors.green,
+                                  ),
                                 ),
                                 style: TextButton.styleFrom(
-                                  padding:
-                                      const EdgeInsets.symmetric(horizontal: 6),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                  ),
                                   minimumSize: Size.zero,
                                 ),
                               )
                             : null,
                       ),
                       if (ageOpen) ...[
-                      if (_ageCategories.isEmpty) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          'No age categories yet — add one below.',
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            fontStyle: FontStyle.italic,
-                            color: isDark ? Colors.white38 : Colors.grey[500],
+                        if (_ageCategories.isEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            'No age categories yet — add one below.',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontStyle: FontStyle.italic,
+                              color: isDark ? Colors.white38 : Colors.grey[500],
+                            ),
                           ),
-                        ),
-                      ],
-                      const SizedBox(height: 6),
-                      if (_ageCategories.isNotEmpty)
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: _ageCategories.map((a) {
-                            final id = a['id'] as int;
-                            final isSelected = selectedAgeId == id;
-                            return FilterChip(
-                              label: Text(
-                                _getAgeCategoryDisplayName(a),
-                                style: TextStyle(
-                                  color: isSelected
-                                      ? Colors.green
-                                      : (isDark
-                                          ? Colors.white70
-                                          : Colors.grey[700]),
+                        ],
+                        const SizedBox(height: 6),
+                        if (_ageCategories.isNotEmpty)
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: _ageCategories.map((a) {
+                              final id = a['id'] as int;
+                              final isSelected = selectedAgeId == id;
+                              return FilterChip(
+                                label: Text(
+                                  _getAgeCategoryDisplayName(a),
+                                  style: TextStyle(
+                                    color: isSelected
+                                        ? Colors.green
+                                        : (isDark
+                                              ? Colors.white70
+                                              : Colors.grey[700]),
+                                  ),
                                 ),
-                              ),
-                              selected: isSelected,
-                              onSelected: (v) => setDialogState(() {
-                                selectedAgeId = v ? id : null;
-                                variantError = null;
-                              }),
-                              backgroundColor: isDark
+                                selected: isSelected,
+                                onSelected: (v) => setDialogState(() {
+                                  selectedAgeId = v ? id : null;
+                                  variantError = null;
+                                }),
+                                backgroundColor: isDark
+                                    ? const Color(0xFF2A2A2A)
+                                    : Colors.grey[100],
+                                selectedColor: Colors.green.withValues(
+                                  alpha: 0.2,
+                                ),
+                                checkmarkColor: Colors.green,
+                                shape: StadiumBorder(
+                                  side: BorderSide(
+                                    color: isSelected
+                                        ? Colors.green
+                                        : (isDark
+                                              ? Colors.grey[700]!
+                                              : Colors.grey[300]!),
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                        if (showNewAgeForm || _ageCategories.isEmpty) ...[
+                          const SizedBox(height: 10),
+                          Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: isDark
                                   ? const Color(0xFF2A2A2A)
-                                  : Colors.grey[100],
-                              selectedColor:
-                                  Colors.green.withValues(alpha: 0.2),
-                              checkmarkColor: Colors.green,
-                              shape: StadiumBorder(
-                                side: BorderSide(
-                                  color: isSelected
-                                      ? Colors.green
-                                      : (isDark
-                                          ? Colors.grey[700]!
-                                          : Colors.grey[300]!),
-                                ),
+                                  : Colors.green.withValues(alpha: 0.05),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: Colors.green.withValues(alpha: 0.3),
                               ),
-                            );
-                          }).toList(),
-                        ),
-                      if (showNewAgeForm || _ageCategories.isEmpty) ...[
-                        const SizedBox(height: 10),
-                        Container(
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: isDark
-                                ? const Color(0xFF2A2A2A)
-                                : Colors.green.withValues(alpha: 0.05),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                                color:
-                                    Colors.green.withValues(alpha: 0.3)),
-                          ),
-                          child: Column(
-                            children: [
-                              _suggestField(
-                                fieldKey: ValueKey(
-                                    'age_name_$ageFormResetCounter'),
-                                controller: newAgeNameController,
-                                suggestions: _globalAgeNames,
-                                label: 'Age Name *',
-                                maxLength: _maxAgeName,
-                                hint: 'e.g., Adult',
-                                icon: Icons.visibility,
-                                isDark: isDark,
-                                errorText: ageNameError,
-                                onChanged: (_) => setDialogState(
-                                    () => ageNameError = null),
-                                // Picking a suggestion fills min and max age
-                                onPicked: (picked) {
-                                  final key = picked.trim().toLowerCase();
-                                  for (final a in _globalAgeCategories) {
-                                    if ((a['display_name'] ?? '')
-                                            .toString()
-                                            .trim()
-                                            .toLowerCase() ==
-                                        key) {
-                                      setDialogState(() {
-                                        newAgeMinController.text =
-                                            (a['min_age'] ?? 0).toString();
-                                        newAgeMaxController.text =
-                                            (a['max_age'] ?? 100).toString();
-                                        ageNameError = null;
-                                        ageMinError = null;
-                                        ageMaxError = null;
-                                      });
-                                      break;
-                                    }
-                                  }
-                                },
-                              ),
-                              const SizedBox(height: 8),
-                              Row(
-                                crossAxisAlignment:
-                                    CrossAxisAlignment.start,
-                                children: [
-                                  Expanded(
-                                    child: TextFormField(
-                                      controller: newAgeMinController,
-                                      keyboardType:
-                                          TextInputType.number,
-                                      inputFormatters: [
-                                        FilteringTextInputFormatter
-                                            .digitsOnly,
-                                      ],
-                                      maxLength: 3,
-                                      onChanged: (_) => setDialogState(
-                                          () => ageMinError = null),
-                                      style: TextStyle(
-                                          color: isDark
-                                              ? Colors.white
-                                              : Colors.black87),
-                                      decoration: InputDecoration(
-                                        labelText: 'Min',
-                                        counterText: '',
-                                        errorText: ageMinError,
-                                        errorMaxLines: 2,
-                                        isDense: true,
-                                        border: OutlineInputBorder(
-                                            borderRadius:
-                                                BorderRadius.circular(8)),
-                                        filled: true,
-                                        fillColor: isDark
-                                            ? const Color(0xFF1E1E1E)
-                                            : Colors.white,
-                                      ),
-                                    ),
+                            ),
+                            child: Column(
+                              children: [
+                                _suggestField(
+                                  fieldKey: ValueKey(
+                                    'age_name_$ageFormResetCounter',
                                   ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: TextFormField(
-                                      controller: newAgeMaxController,
-                                      keyboardType:
-                                          TextInputType.number,
-                                      inputFormatters: [
-                                        FilteringTextInputFormatter
-                                            .digitsOnly,
-                                      ],
-                                      maxLength: 3,
-                                      onChanged: (_) => setDialogState(
-                                          () => ageMaxError = null),
-                                      style: TextStyle(
-                                          color: isDark
-                                              ? Colors.white
-                                              : Colors.black87),
-                                      decoration: InputDecoration(
-                                        labelText: 'Max',
-                                        counterText: '',
-                                        errorText: ageMaxError,
-                                        errorMaxLines: 2,
-                                        isDense: true,
-                                        border: OutlineInputBorder(
-                                            borderRadius:
-                                                BorderRadius.circular(8)),
-                                        filled: true,
-                                        fillColor: isDark
-                                            ? const Color(0xFF1E1E1E)
-                                            : Colors.white,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 8),
-                              SizedBox(
-                                width: double.infinity,
-                                child: ElevatedButton.icon(
-                                  onPressed: () async {
-                                    if (!validateAge(setDialogState)) {
-                                      return;
-                                    }
-
-                                    final name = _cleanText(
-                                        newAgeNameController.text,
-                                        _maxAgeName);
-                                    final min = int.parse(
-                                        newAgeMinController.text.trim());
-                                    final max = int.parse(
-                                        newAgeMaxController.text.trim());
-
-                                    try {
-                                      final inserted = await supabase
-                                          .from('salon_age_categories')
-                                          .insert({
-                                            'salon_id': widget.salonId,
-                                            'display_name': name,
-                                            'min_age': min,
-                                            'max_age': max,
-                                            'display_order':
-                                                _ageCategories.length,
-                                            'is_active': true,
-                                          })
-                                          .select()
-                                          .single();
-
-                                      // ✅ guard: the editor or the dialog
-                                      // may be gone by the time the insert
-                                      // returns.
-                                      if (!mounted) return;
-                                      if (!dialogContext.mounted) return;
-
-                                      setState(() {
-                                        _ageCategories.add(
-                                            Map<String, dynamic>.from(
-                                                inserted));
-                                      });
-                                      setDialogState(() {
-                                        selectedAgeId =
-                                            inserted['id'] as int;
-                                        newAgeNameController.clear();
-                                        newAgeMinController.text = '0';
-                                        newAgeMaxController.text = '100';
-                                        ageFormResetCounter++;
-                                        ageNameError = null;
-                                        ageMinError = null;
-                                        ageMaxError = null;
-                                        showNewAgeForm = false;
-                                      });
-                                    } catch (e) {
-                                      debugPrint('Error adding age: $e');
-                                      if (mounted) {
-                                        _showSnackBar(
-                                            _friendlyError(e), Colors.red);
+                                  controller: newAgeNameController,
+                                  suggestions: _globalAgeNames,
+                                  label: 'Age Name *',
+                                  maxLength: _maxAgeName,
+                                  hint: 'e.g., Adult',
+                                  icon: Icons.visibility,
+                                  isDark: isDark,
+                                  errorText: ageNameError,
+                                  onChanged: (_) =>
+                                      setDialogState(() => ageNameError = null),
+                                  // Picking a suggestion fills min and max age
+                                  onPicked: (picked) {
+                                    final key = picked.trim().toLowerCase();
+                                    for (final a in _globalAgeCategories) {
+                                      if ((a['display_name'] ?? '')
+                                              .toString()
+                                              .trim()
+                                              .toLowerCase() ==
+                                          key) {
+                                        setDialogState(() {
+                                          newAgeMinController.text =
+                                              (a['min_age'] ?? 0).toString();
+                                          newAgeMaxController.text =
+                                              (a['max_age'] ?? 100).toString();
+                                          ageNameError = null;
+                                          ageMinError = null;
+                                          ageMaxError = null;
+                                        });
+                                        break;
                                       }
                                     }
                                   },
-                                  icon: const Icon(Icons.save, size: 14),
-                                  label: const Text('Save Age Category',
-                                      style: TextStyle(fontSize: 11)),
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: Colors.green,
-                                    foregroundColor: Colors.white,
-                                    padding: const EdgeInsets.symmetric(
-                                        vertical: 8),
-                                    shape: RoundedRectangleBorder(
-                                        borderRadius:
-                                            BorderRadius.circular(8)),
+                                ),
+                                const SizedBox(height: 8),
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Expanded(
+                                      child: TextFormField(
+                                        controller: newAgeMinController,
+                                        keyboardType: TextInputType.number,
+                                        inputFormatters: [
+                                          FilteringTextInputFormatter
+                                              .digitsOnly,
+                                        ],
+                                        maxLength: 3,
+                                        onChanged: (_) => setDialogState(
+                                          () => ageMinError = null,
+                                        ),
+                                        style: TextStyle(
+                                          color: isDark
+                                              ? Colors.white
+                                              : Colors.black87,
+                                        ),
+                                        decoration: InputDecoration(
+                                          labelText: 'Min',
+                                          counterText: '',
+                                          errorText: ageMinError,
+                                          errorMaxLines: 2,
+                                          isDense: true,
+                                          border: OutlineInputBorder(
+                                            borderRadius: BorderRadius.circular(
+                                              8,
+                                            ),
+                                          ),
+                                          filled: true,
+                                          fillColor: isDark
+                                              ? const Color(0xFF1E1E1E)
+                                              : Colors.white,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: TextFormField(
+                                        controller: newAgeMaxController,
+                                        keyboardType: TextInputType.number,
+                                        inputFormatters: [
+                                          FilteringTextInputFormatter
+                                              .digitsOnly,
+                                        ],
+                                        maxLength: 3,
+                                        onChanged: (_) => setDialogState(
+                                          () => ageMaxError = null,
+                                        ),
+                                        style: TextStyle(
+                                          color: isDark
+                                              ? Colors.white
+                                              : Colors.black87,
+                                        ),
+                                        decoration: InputDecoration(
+                                          labelText: 'Max',
+                                          counterText: '',
+                                          errorText: ageMaxError,
+                                          errorMaxLines: 2,
+                                          isDense: true,
+                                          border: OutlineInputBorder(
+                                            borderRadius: BorderRadius.circular(
+                                              8,
+                                            ),
+                                          ),
+                                          filled: true,
+                                          fillColor: isDark
+                                              ? const Color(0xFF1E1E1E)
+                                              : Colors.white,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: ElevatedButton.icon(
+                                    onPressed: () async {
+                                      if (!validateAge(setDialogState)) {
+                                        return;
+                                      }
+
+                                      final name = _cleanText(
+                                        newAgeNameController.text,
+                                        _maxAgeName,
+                                      );
+                                      final min = int.parse(
+                                        newAgeMinController.text.trim(),
+                                      );
+                                      final max = int.parse(
+                                        newAgeMaxController.text.trim(),
+                                      );
+
+                                      try {
+                                        final inserted = await supabase
+                                            .from('salon_age_categories')
+                                            .insert({
+                                              'salon_id': widget.salonId,
+                                              'display_name': name,
+                                              'min_age': min,
+                                              'max_age': max,
+                                              'display_order':
+                                                  _ageCategories.length,
+                                              'is_active': true,
+                                            })
+                                            .select()
+                                            .single();
+
+                                        // ✅ guard: the editor or the dialog
+                                        // may be gone by the time the insert
+                                        // returns.
+                                        if (!mounted) return;
+                                        if (!dialogContext.mounted) return;
+
+                                        setState(() {
+                                          _ageCategories.add(
+                                            Map<String, dynamic>.from(inserted),
+                                          );
+                                        });
+                                        setDialogState(() {
+                                          selectedAgeId = inserted['id'] as int;
+                                          newAgeNameController.clear();
+                                          newAgeMinController.text = '0';
+                                          newAgeMaxController.text = '100';
+                                          ageFormResetCounter++;
+                                          ageNameError = null;
+                                          ageMinError = null;
+                                          ageMaxError = null;
+                                          showNewAgeForm = false;
+                                        });
+                                      } catch (e) {
+                                        debugPrint('Error adding age: $e');
+                                        if (mounted) {
+                                          _showSnackBar(
+                                            _friendlyError(e),
+                                            Colors.red,
+                                          );
+                                        }
+                                      }
+                                    },
+                                    icon: const Icon(Icons.save, size: 14),
+                                    label: const Text(
+                                      'Save Age Category',
+                                      style: TextStyle(fontSize: 11),
+                                    ),
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: Colors.green,
+                                      foregroundColor: Colors.white,
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 8,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
                       ],
                       Padding(
                         padding: const EdgeInsets.symmetric(vertical: 10),
@@ -2019,79 +2109,90 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                             setDialogState(() => priceOpen = !priceOpen),
                       ),
                       if (priceOpen) ...[
-                      const SizedBox(height: 6),
-                      TextFormField(
-                        controller: priceController,
-                        inputFormatters: _priceFormatters,
-                        onChanged: (v) {
-                          final t = v.trim();
-                          final p = double.tryParse(t);
-                          setDialogState(() {
-                            variantError = null;
-                            if (t.isEmpty) {
-                              priceError = null;
-                            } else if (p == null) {
-                              priceError = 'Enter a valid price';
-                            } else if (p < 0) {
-                              priceError = 'Price cannot be negative';
-                            } else {
-                              priceError = null;
-                            }
-                          });
-                        },
-                        keyboardType:
-                            const TextInputType.numberWithOptions(
-                                decimal: true),
-                        style: TextStyle(
-                            color: isDark ? Colors.white : Colors.black87),
-                        decoration: InputDecoration(
-                          hintText: 'Leave empty to set later',
-                          errorText: priceError,
-                          errorMaxLines: 2,
-                          prefixIcon: Padding(
-                            padding:
-                                const EdgeInsets.symmetric(horizontal: 12),
-                            child: Center(
-                              widthFactor: 1.0,
-                              child: Text(
-                                _salonCurrencySymbol,
-                                style: TextStyle(
+                        const SizedBox(height: 6),
+                        TextFormField(
+                          controller: priceController,
+                          inputFormatters: _priceFormatters,
+                          onChanged: (v) {
+                            final t = v.trim();
+                            final p = double.tryParse(t);
+                            setDialogState(() {
+                              variantError = null;
+                              if (t.isEmpty) {
+                                priceError = null;
+                              } else if (p == null) {
+                                priceError = 'Enter a valid price';
+                              } else if (p < 0) {
+                                priceError = 'Price cannot be negative';
+                              } else {
+                                priceError = null;
+                              }
+                            });
+                          },
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          style: TextStyle(
+                            color: isDark ? Colors.white : Colors.black87,
+                          ),
+                          decoration: InputDecoration(
+                            hintText: 'Leave empty to set later',
+                            errorText: priceError,
+                            errorMaxLines: 2,
+                            prefixIcon: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                              ),
+                              child: Center(
+                                widthFactor: 1.0,
+                                child: Text(
+                                  _salonCurrencySymbol,
+                                  style: TextStyle(
                                     fontSize: 14,
                                     fontWeight: FontWeight.bold,
                                     color: isDark
                                         ? Colors.white70
-                                        : Colors.grey),
+                                        : Colors.grey,
+                                  ),
+                                ),
                               ),
                             ),
-                          ),
-                          prefixIconConstraints:
-                              const BoxConstraints(minWidth: 50, minHeight: 20),
-                          border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(10)),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(10),
-                            borderSide: BorderSide(
+                            prefixIconConstraints: const BoxConstraints(
+                              minWidth: 50,
+                              minHeight: 20,
+                            ),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(10),
+                              borderSide: BorderSide(
                                 color: isDark
                                     ? Colors.grey[700]!
-                                    : Colors.grey[300]!),
+                                    : Colors.grey[300]!,
+                              ),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(10),
+                              borderSide: const BorderSide(
+                                color: AppTheme.primary,
+                                width: 2,
+                              ),
+                            ),
+                            errorBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(10),
+                              borderSide: const BorderSide(color: Colors.red),
+                            ),
+                            filled: true,
+                            fillColor: isDark
+                                ? const Color(0xFF2A2A2A)
+                                : Colors.grey[50],
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
                           ),
-                          focusedBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(10),
-                            borderSide: const BorderSide(
-                                color: AppTheme.primary, width: 2),
-                          ),
-                          errorBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(10),
-                            borderSide: const BorderSide(color: Colors.red),
-                          ),
-                          filled: true,
-                          fillColor: isDark
-                              ? const Color(0xFF2A2A2A)
-                              : Colors.grey[50],
-                          contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 10),
                         ),
-                      ),
                       ],
                       Padding(
                         padding: const EdgeInsets.symmetric(vertical: 10),
@@ -2138,11 +2239,15 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                           child: Text(
                             durationError!,
                             style: const TextStyle(
-                                fontSize: 12, color: Colors.red),
+                              fontSize: 12,
+                              color: Colors.red,
+                            ),
                           ),
                         )
-                      else if (parseDuration(hoursController.text,
-                              minutesController.text) !=
+                      else if (parseDuration(
+                            hoursController.text,
+                            minutesController.text,
+                          ) !=
                           null)
                         Padding(
                           padding: const EdgeInsets.only(top: 6, left: 4),
@@ -2150,9 +2255,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                             'Total: ${_formatDuration(parseDuration(hoursController.text, minutesController.text)!)}',
                             style: TextStyle(
                               fontSize: 11.5,
-                              color: isDark
-                                  ? Colors.white54
-                                  : Colors.grey[600],
+                              color: isDark ? Colors.white54 : Colors.grey[600],
                             ),
                           ),
                         ),
@@ -2172,8 +2275,8 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                         color: Colors.indigo,
                         isRequired:
                             selectedGenderId == null && selectedAgeId == null,
-                        summary: (selectedGenderId == null &&
-                                selectedAgeId == null)
+                        summary:
+                            (selectedGenderId == null && selectedAgeId == null)
                             ? 'Required — no gender or age is set'
                             : 'Optional — e.g., Short hair, Long hair',
                       ),
@@ -2190,28 +2293,35 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                           });
                         },
                         style: TextStyle(
-                            color: isDark ? Colors.white : Colors.black87),
+                          color: isDark ? Colors.white : Colors.black87,
+                        ),
                         decoration: InputDecoration(
                           hintText: 'e.g., Short hair',
                           counterText: '',
                           errorText: nameError,
                           errorMaxLines: 2,
-                          prefixIcon: Icon(Icons.label_outline,
-                              size: 18,
-                              color: isDark ? Colors.white70 : Colors.grey),
+                          prefixIcon: Icon(
+                            Icons.label_outline,
+                            size: 18,
+                            color: isDark ? Colors.white70 : Colors.grey,
+                          ),
                           border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(10)),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
                           enabledBorder: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(10),
                             borderSide: BorderSide(
-                                color: isDark
-                                    ? Colors.grey[700]!
-                                    : Colors.grey[300]!),
+                              color: isDark
+                                  ? Colors.grey[700]!
+                                  : Colors.grey[300]!,
+                            ),
                           ),
                           focusedBorder: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(10),
                             borderSide: const BorderSide(
-                                color: AppTheme.primary, width: 2),
+                              color: AppTheme.primary,
+                              width: 2,
+                            ),
                           ),
                           errorBorder: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(10),
@@ -2222,7 +2332,9 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                               ? const Color(0xFF2A2A2A)
                               : Colors.grey[50],
                           contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 10),
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
                         ),
                       ),
                       if (variantError != null) ...[
@@ -2234,19 +2346,25 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                             color: Colors.red.withValues(alpha: 0.1),
                             borderRadius: BorderRadius.circular(10),
                             border: Border.all(
-                                color: Colors.red.withValues(alpha: 0.4)),
+                              color: Colors.red.withValues(alpha: 0.4),
+                            ),
                           ),
                           child: Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Icon(Icons.error_outline,
-                                  size: 16, color: Colors.red),
+                              const Icon(
+                                Icons.error_outline,
+                                size: 16,
+                                color: Colors.red,
+                              ),
                               const SizedBox(width: 8),
                               Expanded(
                                 child: Text(
                                   variantError!,
                                   style: const TextStyle(
-                                      fontSize: 11.5, color: Colors.red),
+                                    fontSize: 11.5,
+                                    color: Colors.red,
+                                  ),
                                 ),
                               ),
                             ],
@@ -2263,7 +2381,8 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                   child: Text(
                     'Cancel',
                     style: TextStyle(
-                        color: isDark ? Colors.white60 : Colors.grey),
+                      color: isDark ? Colors.white60 : Colors.grey,
+                    ),
                   ),
                 ),
                 ElevatedButton(
@@ -2284,19 +2403,25 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
 
                     // Duration is the only required field for a variant.
                     final durErr = validateDuration(
-                        hoursController.text, minutesController.text);
+                      hoursController.text,
+                      minutesController.text,
+                    );
                     if (durErr != null) {
                       setDialogState(() => durationError = durErr);
                       return;
                     }
                     // Stored as total minutes (all calculations use minutes)
                     final duration = parseDuration(
-                        hoursController.text, minutesController.text)!;
+                      hoursController.text,
+                      minutesController.text,
+                    )!;
 
                     // Name is optional, but mandatory when only the duration
                     // is set (no gender and no age).
-                    final variantName =
-                        _cleanText(nameController.text, _maxVariantName);
+                    final variantName = _cleanText(
+                      nameController.text,
+                      _maxVariantName,
+                    );
                     if (variantName.isEmpty &&
                         selectedGenderId == null &&
                         selectedAgeId == null) {
@@ -2308,8 +2433,9 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                     }
 
                     final priceSet = priceText.isNotEmpty;
-                    final price =
-                        priceSet ? double.tryParse(priceText) ?? 0.0 : 0.0;
+                    final price = priceSet
+                        ? double.tryParse(priceText) ?? 0.0
+                        : 0.0;
 
                     // Block duplicates right here, before they reach the list
                     if (_isDuplicateVariant(
@@ -2328,14 +2454,16 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                     }
 
                     final ageName = selectedAgeId != null
-                        ? _getAgeCategoryDisplayName(_ageCategories
-                            .firstWhere((a) => a['id'] == selectedAgeId))
+                        ? _getAgeCategoryDisplayName(
+                            _ageCategories.firstWhere(
+                              (a) => a['id'] == selectedAgeId,
+                            ),
+                          )
                         : 'Any';
 
                     Navigator.pop(dialogContext, {
                       'gender_id': selectedGenderId,
-                      'gender_name':
-                          _genderNameFromId(selectedGenderId),
+                      'gender_name': _genderNameFromId(selectedGenderId),
                       'age_category_id': selectedAgeId,
                       'age_category_name': ageName,
                       'price': price,
@@ -2348,12 +2476,14 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                     backgroundColor: Colors.purple,
                     foregroundColor: Colors.white,
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 20, vertical: 10),
+                      horizontal: 20,
+                      vertical: 10,
+                    ),
                     shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10)),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
                   ),
-                  child:
-                      Text(editVariantIndex != null ? 'Update' : 'Add'),
+                  child: Text(editVariantIndex != null ? 'Update' : 'Add'),
                 ),
               ],
             );
@@ -2373,14 +2503,9 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
           ...result,
         };
       } else {
-        variants.add({
-          'variant_id': null,
-          ...result,
-          'from_db': false,
-        });
+        variants.add({'variant_id': null, ...result, 'from_db': false});
       }
     });
-
   }
 
   // ============================================
@@ -2397,11 +2522,9 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
       context: context,
       builder: (context) => AlertDialog(
         scrollable: true,
-        insetPadding:
-            const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
         backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-        shape:
-            RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Text(
           title,
           style: TextStyle(
@@ -2411,8 +2534,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
         ),
         content: Text(
           message,
-          style: TextStyle(
-              color: isDark ? Colors.white70 : Colors.grey[700]),
+          style: TextStyle(color: isDark ? Colors.white70 : Colors.grey[700]),
         ),
         actions: [
           TextButton(
@@ -2443,13 +2565,18 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
     }
 
     final totalServices = _categories.fold<int>(
-        0, (sum, c) => sum + (c['services'] as List).length);
+      0,
+      (sum, c) => sum + (c['services'] as List).length,
+    );
     final totalVariants = _categories.fold<int>(
-        0,
-        (sum, c) =>
-            sum +
-            (c['services'] as List).fold<int>(
-                0, (s, svc) => s + (svc['variants'] as List).length));
+      0,
+      (sum, c) =>
+          sum +
+          (c['services'] as List).fold<int>(
+            0,
+            (s, svc) => s + (svc['variants'] as List).length,
+          ),
+    );
 
     if (totalServices == 0) {
       _showSnackBar('Please add at least one service', Colors.orange);
@@ -2494,7 +2621,8 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
       message:
           'This will save ${_categories.length} categor${_categories.length == 1 ? 'y' : 'ies'}, '
           '$totalServices service${totalServices == 1 ? '' : 's'}, '
-          'and $totalVariants variant${totalVariants == 1 ? '' : 's'} to the database.',
+          'and $totalVariants variant${totalVariants == 1 ? '' : 's'} to the database.'
+          '${_isSpa && _reviewStatus == 'approved' ? '\n\nNote: if you add or rename a category or service, your listing is hidden until we approve it again.' : ''}',
       confirmLabel: 'OK',
       confirmColor: AppTheme.primary,
     );
@@ -2568,22 +2696,22 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
           .select('id')
           .eq('salon_id', widget.salonId)
           .eq('is_active', true);
-      final dbServiceIds =
-          dbServices.map<int>((s) => s['id'] as int).toList();
+      final dbServiceIds = dbServices.map<int>((s) => s['id'] as int).toList();
       final List<dynamic> dbVariants = dbServiceIds.isEmpty
           ? <dynamic>[]
           : await supabase
-              .from('service_variants')
-              .select('id')
-              .inFilter('service_id', dbServiceIds)
-              .eq('is_active', true);
+                .from('service_variants')
+                .select('id')
+                .inFilter('service_id', dbServiceIds)
+                .eq('is_active', true);
 
       final removedCatIds = dbCats
           .map<int>((c) => c['id'] as int)
           .where((id) => !localCatIds.contains(id))
           .toList();
-      final removedServiceIds =
-          dbServiceIds.where((id) => !localServiceIds.contains(id)).toList();
+      final removedServiceIds = dbServiceIds
+          .where((id) => !localServiceIds.contains(id))
+          .toList();
       final removedVariantIds = dbVariants
           .map<int>((v) => v['id'] as int)
           .where((id) => !localVariantIds.contains(id))
@@ -2626,11 +2754,15 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
         final cat = _categories[ci];
         // Defence in depth: clean every text again right before it is sent.
         final catDesc = _cleanText(
-            (cat['description'] ?? '').toString(), _maxDescription,
-            multiLine: true);
+          (cat['description'] ?? '').toString(),
+          _maxDescription,
+          multiLine: true,
+        );
         final catData = <String, dynamic>{
           'display_name': _cleanText(
-              (cat['display_name'] ?? '').toString(), _maxCategoryName),
+            (cat['display_name'] ?? '').toString(),
+            _maxCategoryName,
+          ),
           'description': catDesc.isEmpty ? null : catDesc,
           'icon_name': _isKnownIcon(cat['icon_name']?.toString())
               ? cat['icon_name']
@@ -2664,11 +2796,12 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
 
         for (final svc in (cat['services'] as List)) {
           final svcDesc = _cleanText(
-              (svc['description'] ?? '').toString(), _maxDescription,
-              multiLine: true);
+            (svc['description'] ?? '').toString(),
+            _maxDescription,
+            multiLine: true,
+          );
           final svcData = <String, dynamic>{
-            'name':
-                _cleanText((svc['name'] ?? '').toString(), _maxServiceName),
+            'name': _cleanText((svc['name'] ?? '').toString(), _maxServiceName),
             'description': svcDesc.isEmpty ? null : svcDesc,
             'category_id': catId,
             'icon_name': _isKnownIcon(svc['icon_name']?.toString())
@@ -2710,8 +2843,10 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                 ? null
                 : genderIdByName[genderName.toLowerCase()];
 
-            final cleanVariantName =
-                _cleanText((v['name'] ?? '').toString(), _maxVariantName);
+            final cleanVariantName = _cleanText(
+              (v['name'] ?? '').toString(),
+              _maxVariantName,
+            );
             final variantData = <String, dynamic>{
               'salon_gender_id': resolvedGenderId,
               'salon_age_category_id': v['age_category_id'],
@@ -2731,12 +2866,14 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                   .select('id');
               if (updated.isEmpty) {
                 failedUpdates.add(
-                    'a variant of "${svc['name']}" (${_variantLabel(v)})');
+                  'a variant of "${svc['name']}" (${_variantLabel(v)})',
+                );
               }
             } else {
-              await supabase
-                  .from('service_variants')
-                  .insert({...variantData, 'service_id': svcId});
+              await supabase.from('service_variants').insert({
+                ...variantData,
+                'service_id': svcId,
+              });
             }
           }
         }
@@ -2744,6 +2881,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
 
       // Refresh from the database in the background — no full-page spinner
       await _loadData(silent: true);
+      await _loadSalonCurrency(); // also refreshes the review status
 
       if (!mounted) return;
 
@@ -2762,6 +2900,14 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
               'Ask whoever manages the database to allow UPDATE for your '
               'role, then try again.\n\nAffected: ${failedUpdates.join(', ')}',
           isError: true,
+        );
+      } else if (_isSpa && _reviewStatus == 'pending') {
+        await showCustomAlert(
+          context: context,
+          title: 'Saved and sent for review',
+          message:
+              'Your services are saved. Customers can see and book your business after we approve it.',
+          isError: false,
         );
       } else {
         _showSnackBar(
@@ -2827,18 +2973,19 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
         gradient: LinearGradient(
           colors: [
             Color.alphaBlend(
-                accent.withValues(alpha: isDark ? 0.08 : 0.05), base),
+              accent.withValues(alpha: isDark ? 0.08 : 0.05),
+              base,
+            ),
             Color.alphaBlend(
-                accent.withValues(alpha: isDark ? 0.16 : 0.11), base),
+              accent.withValues(alpha: isDark ? 0.16 : 0.11),
+              base,
+            ),
           ],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: accent.withValues(alpha: 0.25),
-          width: 1.2,
-        ),
+        border: Border.all(color: accent.withValues(alpha: 0.25), width: 1.2),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2852,8 +2999,11 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                     color: accent.withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(8),
                   ),
-                  child: Icon(Icons.account_tree_outlined,
-                      size: 18, color: accent),
+                  child: Icon(
+                    Icons.account_tree_outlined,
+                    size: 18,
+                    color: accent,
+                  ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
@@ -2869,7 +3019,9 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                 if (_categories.isNotEmpty)
                   Container(
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 8, vertical: 3),
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
                     decoration: BoxDecoration(
                       color: accent.withValues(alpha: 0.12),
                       borderRadius: BorderRadius.circular(6),
@@ -2911,8 +3063,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
               label: 'New Service',
               color: Colors.blue,
               muted: true,
-              onTap: () =>
-                  _showSnackBar('Add a category first', Colors.orange),
+              onTap: () => _showSnackBar('Add a category first', Colors.orange),
             ),
             _buildAddLine(
               isDark: isDark,
@@ -2921,7 +3072,9 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
               color: Colors.purple,
               muted: true,
               onTap: () => _showSnackBar(
-                  'Add a category and service first', Colors.orange),
+                'Add a category and service first',
+                Colors.orange,
+              ),
             ),
           ] else ...[
             for (int ci = 0; ci < _categories.length; ci++)
@@ -3117,8 +3270,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                   );
                   if (ok && mounted) {
                     setState(() {
-                      (_categories[catIndex]['services'] as List)
-                          .removeAt(si);
+                      (_categories[catIndex]['services'] as List).removeAt(si);
                     });
                   }
                 },
@@ -3155,8 +3307,9 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
   // ── VARIANT ROW: name/details left, price right ──
   Widget _buildVariantRow(int catIndex, int si, int vi) {
     final isDark = _isDark;
-    final v = ((_categories[catIndex]['services'] as List)[si]['variants']
-        as List)[vi];
+    final v =
+        ((_categories[catIndex]['services'] as List)[si]['variants']
+            as List)[vi];
     final details = _variantSubtitleParts(v);
     final priceSet = v['price_set'] == true;
 
@@ -3336,7 +3489,8 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
             foregroundColor: Colors.white,
             padding: const EdgeInsets.symmetric(horizontal: 26),
             shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(21)),
+              borderRadius: BorderRadius.circular(21),
+            ),
             elevation: 1,
           ),
           child: _isLoading
@@ -3344,16 +3498,20 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                   height: 20,
                   width: 20,
                   child: CircularProgressIndicator(
-                      color: Colors.white, strokeWidth: 2),
+                    color: Colors.white,
+                    strokeWidth: 2,
+                  ),
                 )
               : Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.save,
-                        size: 18,
-                        color: hasData
-                            ? Colors.white
-                            : (isDark ? Colors.white60 : Colors.white70)),
+                    Icon(
+                      Icons.save,
+                      size: 18,
+                      color: hasData
+                          ? Colors.white
+                          : (isDark ? Colors.white60 : Colors.white70),
+                    ),
                     const SizedBox(width: 8),
                     Text(
                       'Save All Services',
@@ -3392,6 +3550,10 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (_reviewStatus != 'approved') ...[
+          ListingStatusBanner(status: _reviewStatus, note: _reviewNote),
+          const SizedBox(height: 8),
+        ],
         _buildTreeCard(),
         _buildSaveButton(),
       ],

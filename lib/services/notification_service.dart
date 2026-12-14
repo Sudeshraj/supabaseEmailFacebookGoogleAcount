@@ -206,28 +206,8 @@ class NotificationService {
   // ===============================================================
 
   Future<void> _initMobileNotifications() async {
+    // No permission prompt here: the dashboards' permission card asks for it.
     await _initLocalNotifications();
-
-    if (isAndroid) {
-      await _requestAndroidCriticalPermissions();
-    }
-  }
-
-  Future<void> _requestAndroidCriticalPermissions() async {
-    try {
-      final settings = await _firebaseMessaging.getNotificationSettings();
-      if (settings.authorizationStatus != AuthorizationStatus.authorized) {
-        debugPrint('🤖 Requesting notification permissions for Android 16');
-        await _firebaseMessaging.requestPermission(
-          alert: true,
-          badge: true,
-          sound: true,
-          provisional: false,
-        );
-      }
-    } catch (e) {
-      debugPrint('⚠️ Android permission request error: $e');
-    }
   }
 
   // ===============================================================
@@ -2257,7 +2237,7 @@ class NotificationService {
             _go('/owner');
             break;
           case 'owner_reviews':
-            _go('/owner');
+            _go('/owner/reviews');
             break;
           case 'owner_bookings':
             _go('/owner/appointments');
@@ -2286,7 +2266,8 @@ class NotificationService {
             _go('/customer/my-bookings');
             break;
           case 'reviews':
-            _go('/customer');
+            // customers rate from My Bookings
+            _go('/customer/my-bookings');
             break;
           case 'loyalty':
             _go('/customer/loyalty');

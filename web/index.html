@@ -12,7 +12,7 @@
   <!-- ==================== SEO ==================== -->
   <title>Beautibooker - Online Salon & Appointment Booking Platform</title>
   <meta name="description"
-    content="Book salon, spa, clinic and vehicle service appointments online with Beautibooker. Discover nearby service providers, pick a service, choose a time and confirm your booking in seconds.">
+    content="Book salon, spa and vehicle service appointments online with Beautibooker. Discover nearby service providers, pick a service, choose a time and confirm your booking in seconds.">
   <meta name="keywords"
     content="online appointment booking, salon booking app, barber booking, spa booking, book salon online, Sri Lanka salon booking, Beautibooker">
   <meta name="author" content="Beautibooker">
@@ -29,7 +29,7 @@
   <meta property="og:url" content="https://www.beautibooker.com/">
   <meta property="og:title" content="Beautibooker - Online Salon & Appointment Booking Platform">
   <meta property="og:description"
-    content="Discover services and book appointments with salons, spas, clinics and more. Fast, simple and online.">
+    content="Discover services and book appointments with salons, spas and more. Fast, simple and online.">
   <meta property="og:image" content="https://www.beautibooker.com/images/og-image.jpg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
@@ -40,7 +40,7 @@
   <meta name="twitter:site" content="@Beautibooker">
   <meta name="twitter:title" content="Beautibooker - Online Salon & Appointment Booking Platform">
   <meta name="twitter:description"
-    content="Discover and book appointments for salons, spas, clinics, vehicle services and more.">
+    content="Discover and book appointments for salons, spas, vehicle services and more.">
   <meta name="twitter:image" content="https://www.beautibooker.com/images/twitter-image.jpg">
 
   <!-- ==================== STRUCTURED DATA ==================== -->
@@ -75,12 +75,11 @@
         "url": "https://www.beautibooker.com/",
         "applicationCategory": "BusinessApplication",
         "operatingSystem": "Web, Android",
-        "description": "An online appointment booking platform for salons, spas, clinics, vehicle service centers and other appointment-based services.",
+        "description": "An online appointment booking platform for salons, spas, vehicle service centers and other appointment-based services.",
         "featureList": [
           "Service discovery",
           "Online appointment booking",
           "Date and time selection",
-          "Online payments",
           "Reviews and ratings",
           "Booking management",
           "Notifications"
@@ -95,7 +94,7 @@
             "name": "What is Beautibooker?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Beautibooker is an online appointment booking platform that helps customers discover services and book appointments with salons, spas, clinics, vehicle service centers and other service providers."
+              "text": "Beautibooker is an online appointment booking platform that helps customers discover services and book appointments with salons, spas, vehicle service centers and other service providers."
             }
           },
           {
@@ -300,7 +299,8 @@
     </div>
     <div class="cover-links">
       <a href="/privacy">Privacy Policy</a> |
-      <a href="/terms">Terms of Service</a>
+      <a href="/terms">Terms of Service</a> |
+      <a href="/delete-account">Delete Account</a>
     </div>
   </div>
 
@@ -309,15 +309,15 @@
     <header>
       <h1>Beautibooker - Online Appointment Booking Platform</h1>
       <p>Beautibooker is an online appointment booking platform that helps customers discover services and book
-        appointments with salons, spas, clinics, vehicle service centers and other service providers.</p>
+        appointments with salons, spas, vehicle service centers and other service providers.</p>
     </header>
 
     <section aria-labelledby="seo-customers">
       <h2 id="seo-customers">For customers</h2>
       <ul>
-        <li>Find salons, barbers and service providers</li>
+        <li>Find salons, barbershops, spas, vehicle service centres and other service providers</li>
         <li>Choose a service, date and time</li>
-        <li>Pay online and manage your bookings</li>
+        <li>Manage your bookings and pay the service provider directly</li>
         <li>Read reviews and ratings, and get booking notifications</li>
       </ul>
     </section>
@@ -343,7 +343,7 @@
     <section aria-labelledby="seo-faq">
       <h2 id="seo-faq">Frequently asked questions</h2>
       <h3>What is Beautibooker?</h3>
-      <p>Beautibooker is an online appointment booking platform for salons, spas, clinics, vehicle service centers
+      <p>Beautibooker is an online appointment booking platform for salons, spas, vehicle service centers
         and other appointment-based services.</p>
       <h3>How do I book an appointment?</h3>
       <p>Create an account or sign in, search for a service provider, choose your service, pick a date and time, and
@@ -357,6 +357,7 @@
       <nav aria-label="Legal and help">
         <a href="/privacy">Privacy Policy</a>
         <a href="/terms">Terms of Service</a>
+        <a href="/delete-account">Delete Account</a>
         <a href="/help">Help</a>
         <a href="/about">About</a>
         <a href="/contact">Contact</a>
@@ -399,12 +400,12 @@
         messaging = null;
       }
 
+      const VAPID_KEY = 'BFj7Eoc2BRmQQrXHBFvWXjcmeb3seAyHmOpVZEOLpKTpwbelZoo5tqci-o7KR-sr0hgO9yIYDRV1KP88vhV0l6k';
       let currentFcmToken = null;
 
       function saveTokenAndNotify(token) {
         if (token && token !== currentFcmToken) {
           currentFcmToken = token;
-          console.log('✅ FCM Token:', token);
           try { localStorage.setItem('fcm_token', token); } catch (_) { }
           window.dispatchEvent(new CustomEvent('fcm-token-refresh', { detail: { token: token } }));
         }
@@ -419,9 +420,7 @@
           console.log('🔔 Notification permission:', permission);
 
           if (permission === 'granted') {
-            const token = await messaging.getToken({
-              vapidKey: 'BFj7Eoc2BRmQQrXHBFvWXjcmeb3seAyHmOpVZEOLpKTpwbelZoo5tqci-o7KR-sr0hgO9yIYDRV1KP88vhV0l6k'
-            });
+            const token = await messaging.getToken({ vapidKey: VAPID_KEY });
             saveTokenAndNotify(token);
             return true;
           }
@@ -442,7 +441,7 @@
         if (!messaging || !('Notification' in window)) return null;
         try {
           if (Notification.permission === 'granted') {
-            const token = await messaging.getToken();
+            const token = await messaging.getToken({ vapidKey: VAPID_KEY });
             if (token) {
               saveTokenAndNotify(token);
               return token;
@@ -461,12 +460,14 @@
           console.log('📩 Foreground message received:', payload);
 
           if (Notification.permission === 'granted' && payload.notification) {
-            new Notification(payload.notification.title || 'New Notification', {
-              body: payload.notification.body || 'You have a new notification',
-              icon: '/favicon.png',
-              badge: '/icons/Icon-192.png',
-              data: payload.data,
-            });
+            navigator.serviceWorker.ready.then((registration) =>
+              registration.showNotification(payload.notification.title || 'New Notification', {
+                body: payload.notification.body || 'You have a new notification',
+                icon: '/favicon.png',
+                badge: '/icons/Icon-192.png',
+                data: payload.data,
+              })
+            ).catch((e) => console.error('Notification failed:', e));
           }
 
           window.dispatchEvent(new CustomEvent('fcm-message-received', { detail: payload }));
@@ -476,7 +477,7 @@
         setInterval(async () => {
           if (Notification.permission === 'granted') {
             try {
-              const newToken = await messaging.getToken();
+              const newToken = await messaging.getToken({ vapidKey: VAPID_KEY });
               if (newToken && newToken !== currentFcmToken) {
                 console.log('🔄 Token changed during periodic check');
                 saveTokenAndNotify(newToken);
@@ -489,7 +490,7 @@
 
         // 🔥 DO NOT AUTO-REQUEST PERMISSION ON PAGE LOAD
         if (Notification.permission === 'granted') {
-          messaging.getToken()
+          messaging.getToken({ vapidKey: VAPID_KEY })
             .then(token => { if (token) saveTokenAndNotify(token); })
             .catch(err => console.error('Error getting token:', err));
         } else {
@@ -501,7 +502,7 @@
       if (navigator.serviceWorker) {
         navigator.serviceWorker.addEventListener('message', (event) => {
           if (event.data && event.data.type === 'TOKEN_REFRESHED') {
-            console.log('🔄 Token refreshed from SW:', event.data.token);
+            console.log('🔄 Token refreshed from SW');
             saveTokenAndNotify(event.data.token);
           }
         });
@@ -593,8 +594,10 @@
   </script>
 
   <!-- ==================== APPLE SIGN-IN (deferred) ==================== -->
+  <!--
   <script defer type="text/javascript"
     src="https://appleid.cdn-apple.com/appleauth/static/jsapi/appleid/1/en_US/appleid.auth.js"></script>
+  -->
 </body>
 
 </html>

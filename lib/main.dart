@@ -39,6 +39,7 @@ import 'package:flutter_application_1/screens/owner/appointments_screen.dart';
 import 'package:flutter_application_1/screens/owner/customer_list_screen.dart';
 import 'package:flutter_application_1/screens/owner/reports_screen.dart';
 import 'package:flutter_application_1/screens/owner/revenue_screen.dart';
+import 'package:flutter_application_1/screens/owner/owner_reviews_screen.dart';
 import 'package:flutter_application_1/screens/settings/auth_settings_screen.dart';
 import 'package:flutter_application_1/screens/settings/change_password_screen.dart';
 import 'package:flutter_application_1/screens/settings/delete_account_screen.dart';
@@ -71,7 +72,6 @@ import 'package:flutter_web_plugins/url_strategy.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:workmanager/workmanager.dart';
 
 import 'config/environment_manager.dart';
 
@@ -100,9 +100,10 @@ import 'screens/net_disconnect/verify_invalid.dart';
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 final GlobalKey<ScaffoldMessengerState> messengerKey =
     GlobalKey<ScaffoldMessengerState>();
-late final GoRouter router;
-late final AppState appState;
-late final EnvironmentManager environment;
+// not `final`: the "Restart App" button runs main() a second time
+late GoRouter router;
+late AppState appState;
+late EnvironmentManager environment;
 String? pendingDeepLink;
 
 // Deep link handling (mobile)
@@ -150,34 +151,6 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   if (!notificationService.isWeb) {
     await notificationService.showMobileNotification(message);
   }
-}
-
-// ==========================================
-// WORKMANAGER CALLBACK DISPATCHER
-// ==========================================
-
-@pragma('vm:entry-point')
-void callbackDispatcher() {
-  Workmanager().executeTask((task, inputData) async {
-    debugPrint("⚙️ Workmanager background task started: $task");
-
-    if (task == "supabaseDataSyncTask") {
-      try {
-        debugPrint("📥 Syncing data with Supabase...");
-        return Future.value(true);
-      } catch (e) {
-        debugPrint("❌ Sync error: $e");
-        return Future.value(false);
-      }
-    }
-
-    if (task == "periodic_sync") {
-      debugPrint("📅 Periodic sync task executed");
-      return Future.value(true);
-    }
-
-    return Future.value(true);
-  });
 }
 
 // ====================
@@ -344,30 +317,8 @@ Future<void> main() async {
     if (!kIsWeb) {
       // Must be registered early and synchronously.
       FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
-
-      // Workmanager runs in the background - never block app startup on it.
-      unawaited(() async {
-        try {
-          await Workmanager().initialize(callbackDispatcher);
-          debugPrint('💼 Workmanager initialized successfully');
-
-          await Workmanager().registerPeriodicTask(
-            "periodic_sync",
-            "supabaseDataSyncTask",
-            frequency: const Duration(hours: 6),
-            constraints: Constraints(
-              networkType: NetworkType.connected,
-              requiresBatteryNotLow: true,
-              requiresStorageNotLow: true,
-            ),
-          );
-          debugPrint('📅 Periodic sync task registered');
-        } catch (e) {
-          debugPrint('⚠️ Workmanager init failed (app continues): $e');
-        }
-      }());
     } else {
-      debugPrint('🌐 Web: Skipping Workmanager and background handler');
+      debugPrint('🌐 Web: Skipping background handler');
     }
 
     // ========== PHASE 4: NOTIFICATION SERVICE (background) ==========
@@ -595,7 +546,7 @@ Future<Map<String, dynamic>> _establishSessionFromUri(Uri uri) async {
   }
 
   try {
-    debugPrint('🔐 Establishing session from URL: $uri');
+    debugPrint('🔐 Establishing session from URL');
     final response = await Supabase.instance.client.auth.getSessionFromUrl(uri);
     final user = response.session.user;
 
@@ -657,7 +608,7 @@ Future<void> _setupMobileDeepLinks() async {
   try {
     final initialUri = await _appLinks.getInitialLink();
     if (initialUri != null) {
-      debugPrint('📱 Initial deep link: $initialUri');
+      debugPrint('📱 Initial deep link received');
       pendingDeepLink = initialUri.toString();
       // Awaited: runs during startup (PHASE 9B), so the session must be
       // fully established and router.go('/auth/callback') made before
@@ -667,7 +618,7 @@ Future<void> _setupMobileDeepLinks() async {
 
     _appLinks.uriLinkStream.listen(
       (uri) {
-        debugPrint('📱 Deep link received: $uri');
+        debugPrint('📱 Deep link received');
         pendingDeepLink = uri.toString();
         // Runtime-received links are fine as fire-and-forget.
         _handleDeepLink(uri);
@@ -691,7 +642,7 @@ Future<void> _handleDeepLink(Uri uri) async {
 
   if (uriString.contains('com.beautibooker.app://') ||
       uriString.contains('/auth/callback')) {
-    debugPrint('🔗 Auth deep link detected: $uriString');
+    debugPrint('🔗 Auth deep link detected');
 
     final result = await _establishSessionFromUri(uri);
 
@@ -1521,6 +1472,12 @@ GoRouter _createRouter() {
           final filter = state.uri.queryParameters['filter'];
           return AppointmentsScreen(salonId: salonId, filter: filter);
         },
+      ),
+      GoRoute(
+        path: '/owner/reviews',
+        builder: (context, state) => OwnerReviewsScreen(
+          salonId: int.tryParse(state.uri.queryParameters['salonId'] ?? ''),
+        ),
       ),
       GoRoute(
         path: '/owner/revenue',

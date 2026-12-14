@@ -2,7 +2,7 @@ name: flutter_application_1
 description: "Beautibooker - Salon Booking App"
 publish_to: 'none'
 
-version: 1.0.0+12
+version: 1.0.0+13
 
 environment:
   sdk: ^3.12.2
@@ -29,7 +29,7 @@ dependencies:
   # 🔥 NOTIFICATIONS
   # ================================================================
   # Background Tasks
-  workmanager: ^0.10.5
+  # workmanager: ^0.10.5
   # Local Notifications
   flutter_local_notifications: ^22.3.3
 
@@ -60,7 +60,7 @@ dependencies:
   # ================================================================
 
   # PayHere Payment Gateway
-  payhere_mobilesdk_flutter: ^3.2.3
+  # payhere_mobilesdk_flutter: ^3.2.3
 
   # google pay biling
   in_app_purchase_android: ^0.5.4
@@ -86,8 +86,7 @@ dependencies:
 
   # ================================================================
   # 🔥 ICONS & IMAGES
-  # ================================================================
-  flutter_launcher_icons: ^0.14.4
+  # ================================================================  
   flutter_svg: ^2.2.3
   package_info_plus: ^10.2.0
   cached_network_image: ^3.4.1
@@ -126,6 +125,7 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
+  flutter_launcher_icons: ^0.14.4
 
 # ================================================================
 # 🔥 FLUTTER LAUNCHER ICONS

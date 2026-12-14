@@ -9,6 +9,8 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_application_1/theme/app_theme.dart';
 import 'package:flutter_application_1/extensions/context_extensions.dart';
+import 'package:flutter_application_1/widgets/review_safety.dart';
+import 'package:flutter_application_1/screens/authantication/command/blocked_list_screen.dart';
 
 class SearchSalonsScreen extends StatefulWidget {
   const SearchSalonsScreen({super.key});
@@ -37,6 +39,31 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
   // Recent searches
   List<String> _recentSearches = [];
 
+  // Businesses this customer blocked
+  Set<int> _blockedSalonIds = {};
+
+  List<Map<String, dynamic>> _withoutBlocked(List<dynamic> salons) =>
+      List<Map<String, dynamic>>.from(
+        salons,
+      ).where((s) => !_blockedSalonIds.contains(s['id'])).toList();
+
+  /// after coming back from a profile / blocked list
+  Future<void> _refreshBlocked() async {
+    final ids = await loadBlockedSalonIds();
+    if (!mounted) return;
+    final unblocked = _blockedSalonIds.difference(ids).isNotEmpty;
+    _blockedSalonIds = ids;
+    setState(() {
+      _searchResults = _withoutBlocked(_searchResults);
+      _suggestions = _withoutBlocked(_suggestions);
+      _recentSalons = _withoutBlocked(_recentSalons);
+    });
+    if (unblocked) {
+      await _loadRecentSalons();
+      if (_searchQuery.trim().isNotEmpty) await _searchSalons(_searchQuery);
+    }
+  }
+
   // Controllers
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _searchFocusNode = FocusNode();
@@ -62,6 +89,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
 
   Future<void> _initialize() async {
     await _loadRecentSearches();
+    _blockedSalonIds = await loadBlockedSalonIds();
     await _loadRecentSalons();
   }
 
@@ -115,13 +143,14 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
           .from('salons')
           .select('id, name, logo_url, address')
           .eq('is_active', true)
+          .eq('review_status', 'approved')
           .order('created_at', ascending: false)
           .limit(10);
 
       if (!mounted) return;
       setState(() {
-        _recentSalons = List<Map<String, dynamic>>.from(response);
-        _suggestions = List<Map<String, dynamic>>.from(response);
+        _recentSalons = _withoutBlocked(response);
+        _suggestions = _withoutBlocked(response);
       });
     } catch (e) {
       debugPrint('❌ Error loading recent salons: $e');
@@ -175,6 +204,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
             created_at
           ''')
           .eq('is_active', true)
+          .eq('review_status', 'approved')
           .ilike('name', '%$trimmedQuery%')
           .order('name')
           .limit(20);
@@ -185,7 +215,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
         return;
       }
 
-      final results = List<Map<String, dynamic>>.from(response);
+      final results = _withoutBlocked(response);
 
       // ✅ Single query for follower counts of all matched salons
       if (results.isNotEmpty) {
@@ -209,8 +239,9 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
 
         for (var salon in results) {
           final sid = salon['id'] as int?;
-          salon['follower_count'] =
-              sid != null ? (followerCounts[sid] ?? 0) : 0;
+          salon['follower_count'] = sid != null
+              ? (followerCounts[sid] ?? 0)
+              : 0;
         }
       }
 
@@ -250,8 +281,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
       _recentSearches.remove(trimmed);
       _recentSearches.insert(0, trimmed);
       if (_recentSearches.length > _kMaxRecentSearches) {
-        _recentSearches =
-            _recentSearches.sublist(0, _kMaxRecentSearches);
+        _recentSearches = _recentSearches.sublist(0, _kMaxRecentSearches);
       }
     });
 
@@ -296,6 +326,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
           .from('salons')
           .select('id, name, logo_url, address')
           .eq('is_active', true)
+          .eq('review_status', 'approved')
           .ilike('name', '%$trimmedQuery%')
           .order('name')
           .limit(5);
@@ -303,7 +334,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
       if (!mounted || requestId != _suggestionRequestId) return;
 
       setState(() {
-        _suggestions = List<Map<String, dynamic>>.from(response);
+        _suggestions = _withoutBlocked(response);
       });
     } catch (e) {
       debugPrint('❌ Error getting suggestions: $e');
@@ -313,8 +344,9 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
   // ============================================================
   // NAVIGATION
   // ============================================================
-  void _navigateToSalonProfile(Map<String, dynamic> salon) {
-    context.push('/customer/salon-profile', extra: salon);
+  Future<void> _navigateToSalonProfile(Map<String, dynamic> salon) async {
+    await context.push('/customer/salon-profile', extra: salon);
+    await _refreshBlocked();
   }
 
   void _navigateToBooking(Map<String, dynamic> salon) {
@@ -410,8 +442,9 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
     final isWeb = screenWidth > 800;
 
     return Scaffold(
-      backgroundColor:
-          isDark ? const Color(0xFF121212) : const Color(0xFFF8F9FA),
+      backgroundColor: isDark
+          ? const Color(0xFF121212)
+          : const Color(0xFFF8F9FA),
       appBar: AppBar(
         title: const Text(
           'Find Salons',
@@ -429,10 +462,21 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
           icon: const Icon(Icons.arrow_back_ios, color: Colors.white),
           onPressed: () => Navigator.pop(context),
         ),
+        actions: [
+          IconButton(
+            tooltip: 'Blocked list',
+            icon: const Icon(Icons.block, color: Colors.white),
+            onPressed: () async {
+              await Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const BlockedListScreen()),
+              );
+              await _refreshBlocked();
+            },
+          ),
+        ],
       ),
-      body: SafeArea(
-        child: isWeb ? _buildWebLayout() : _buildMobileLayout(),
-      ),
+      body: SafeArea(child: isWeb ? _buildWebLayout() : _buildMobileLayout()),
     );
   }
 
@@ -447,8 +491,10 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
     // looks the same as before.
     return LayoutBuilder(
       builder: (context, constraints) {
-        final double side =
-            ((constraints.maxWidth - 1200) / 2).clamp(0.0, double.infinity);
+        final double side = ((constraints.maxWidth - 1200) / 2).clamp(
+          0.0,
+          double.infinity,
+        );
 
         return Column(
           children: [
@@ -469,13 +515,15 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
                       padding: EdgeInsets.fromLTRB(side + 16, 0, side + 16, 16),
                       child: Container(
                         decoration: BoxDecoration(
-                          color:
-                              isDark ? const Color(0xFF121212) : Colors.white,
+                          color: isDark
+                              ? const Color(0xFF121212)
+                              : Colors.white,
                           borderRadius: BorderRadius.circular(16),
                           boxShadow: [
                             BoxShadow(
-                              color: Colors.black
-                                  .withValues(alpha: isDark ? 0.3 : 0.05),
+                              color: Colors.black.withValues(
+                                alpha: isDark ? 0.3 : 0.05,
+                              ),
                               blurRadius: 20,
                               offset: const Offset(0, 4),
                             ),
@@ -509,9 +557,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
       children: [
         _buildSearchBar(),
         Expanded(
-          child: _isSearching
-              ? _buildSearchResults()
-              : _buildSuggestions(),
+          child: _isSearching ? _buildSearchResults() : _buildSuggestions(),
         ),
       ],
     );
@@ -566,8 +612,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
                     fontSize: isWeb ? 15 : 13,
                   ),
                   border: InputBorder.none,
-                  contentPadding:
-                      const EdgeInsets.symmetric(vertical: 12),
+                  contentPadding: const EdgeInsets.symmetric(vertical: 12),
                 ),
               ),
             ),
@@ -660,8 +705,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding:
-              const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
           child: Row(
             children: [
               Text(
@@ -677,10 +721,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
                 onPressed: _clearRecentSearches,
                 child: Text(
                   'Clear',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: AppTheme.primary,
-                  ),
+                  style: TextStyle(fontSize: 12, color: AppTheme.primary),
                 ),
               ),
             ],
@@ -698,14 +739,10 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
                   vertical: 6,
                 ),
                 decoration: BoxDecoration(
-                  color: isDark
-                      ? const Color(0xFF2A2A2A)
-                      : Colors.grey[100],
+                  color: isDark ? const Color(0xFF2A2A2A) : Colors.grey[100],
                   borderRadius: BorderRadius.circular(20),
                   border: Border.all(
-                    color: isDark
-                        ? Colors.grey[700]!
-                        : Colors.grey[300]!,
+                    color: isDark ? Colors.grey[700]! : Colors.grey[300]!,
                   ),
                 ),
                 child: Row(
@@ -714,17 +751,14 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
                     Icon(
                       Icons.history,
                       size: 14,
-                      color:
-                          isDark ? Colors.white70 : Colors.grey[500],
+                      color: isDark ? Colors.white70 : Colors.grey[500],
                     ),
                     const SizedBox(width: 4),
                     Text(
                       query,
                       style: TextStyle(
                         fontSize: 12,
-                        color: isDark
-                            ? Colors.white70
-                            : Colors.black87,
+                        color: isDark ? Colors.white70 : Colors.black87,
                       ),
                     ),
                   ],
@@ -748,8 +782,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding:
-              const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
           child: Text(
             _searchQuery.isNotEmpty ? 'Suggestions' : 'Recent Salons',
             style: TextStyle(
@@ -777,8 +810,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
     return GestureDetector(
       onTap: () => _onSuggestionTap(salon),
       child: Container(
-        padding:
-            const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         margin: const EdgeInsets.only(bottom: 4),
         decoration: BoxDecoration(
           color: isDark ? const Color(0xFF2A2A2A) : Colors.white,
@@ -797,8 +829,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
                 borderRadius: BorderRadius.circular(12),
                 image: logoUrl != null && logoUrl.isNotEmpty
                     ? DecorationImage(
-                        image:
-                            CachedNetworkImageProvider(logoUrl),
+                        image: CachedNetworkImageProvider(logoUrl),
                         fit: BoxFit.cover,
                       )
                     : null,
@@ -836,9 +867,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
                       address,
                       style: TextStyle(
                         fontSize: 12,
-                        color: isDark
-                            ? Colors.white60
-                            : Colors.grey[600],
+                        color: isDark ? Colors.white60 : Colors.grey[600],
                       ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -920,12 +949,8 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
             scrollbarOrientation: ScrollbarOrientation.right,
             child: GridView.builder(
               controller: _scrollController,
-              padding: EdgeInsets.symmetric(
-                horizontal: side + 24,
-                vertical: 8,
-              ),
-              gridDelegate:
-                  const SliverGridDelegateWithMaxCrossAxisExtent(
+              padding: EdgeInsets.symmetric(horizontal: side + 24, vertical: 8),
+              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
                 maxCrossAxisExtent: 350,
                 crossAxisSpacing: 16,
                 mainAxisSpacing: 16,
@@ -960,13 +985,12 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
     final isWeb = MediaQuery.sizeOf(context).width > 800;
 
     // ✅ Safe initials
-    final singleInitial =
-        name.isNotEmpty ? name[0].toUpperCase() : '?';
+    final singleInitial = name.isNotEmpty ? name[0].toUpperCase() : '?';
     final doubleInitial = name.length >= 2
         ? name.substring(0, 2).toUpperCase()
         : name.isNotEmpty
-            ? name.toUpperCase()
-            : '??';
+        ? name.toUpperCase()
+        : '??';
 
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
@@ -992,8 +1016,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
               ),
               image: coverUrl != null && coverUrl.isNotEmpty
                   ? DecorationImage(
-                      image:
-                          CachedNetworkImageProvider(coverUrl),
+                      image: CachedNetworkImageProvider(coverUrl),
                       fit: BoxFit.cover,
                     )
                   : null,
@@ -1036,15 +1059,12 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
                       color: AppTheme.primary.withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
-                        color: isDark
-                            ? Colors.grey[700]!
-                            : Colors.white,
+                        color: isDark ? Colors.grey[700]! : Colors.white,
                         width: 2,
                       ),
                       image: logoUrl != null && logoUrl.isNotEmpty
                           ? DecorationImage(
-                              image: CachedNetworkImageProvider(
-                                  logoUrl),
+                              image: CachedNetworkImageProvider(logoUrl),
                               fit: BoxFit.cover,
                             )
                           : null,
@@ -1069,16 +1089,13 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       GestureDetector(
-                        onTap: () =>
-                            _navigateToSalonProfile(salon),
+                        onTap: () => _navigateToSalonProfile(salon),
                         child: Text(
                           name,
                           style: TextStyle(
                             fontSize: 17,
                             fontWeight: FontWeight.bold,
-                            color: isDark
-                                ? Colors.white
-                                : Colors.black87,
+                            color: isDark ? Colors.white : Colors.black87,
                           ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -1089,9 +1106,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
                           address,
                           style: TextStyle(
                             fontSize: 12,
-                            color: isDark
-                                ? Colors.white60
-                                : Colors.grey[600],
+                            color: isDark ? Colors.white60 : Colors.grey[600],
                           ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -1101,9 +1116,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
                           description,
                           style: TextStyle(
                             fontSize: 12,
-                            color: isDark
-                                ? Colors.white70
-                                : Colors.grey[500],
+                            color: isDark ? Colors.white70 : Colors.grey[500],
                           ),
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
@@ -1114,18 +1127,14 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
                           Icon(
                             Icons.people,
                             size: 14,
-                            color: isDark
-                                ? Colors.white70
-                                : Colors.grey[500],
+                            color: isDark ? Colors.white70 : Colors.grey[500],
                           ),
                           const SizedBox(width: 4),
                           Text(
                             '$followerCount followers',
                             style: TextStyle(
                               fontSize: 11,
-                              color: isDark
-                                  ? Colors.white70
-                                  : Colors.grey[500],
+                              color: isDark ? Colors.white70 : Colors.grey[500],
                             ),
                           ),
                         ],
@@ -1143,14 +1152,12 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
             color: isDark ? Colors.grey[700] : Colors.grey[200],
           ),
           Padding(
-            padding:
-                const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             child: Row(
               children: [
                 Expanded(
                   child: TextButton.icon(
-                    onPressed: () =>
-                        _navigateToSalonProfile(salon),
+                    onPressed: () => _navigateToSalonProfile(salon),
                     icon: const Icon(
                       Icons.store,
                       size: 18,
@@ -1158,25 +1165,18 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
                     ),
                     label: const Text(
                       'Profile',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: AppTheme.primary,
-                      ),
+                      style: TextStyle(fontSize: 13, color: AppTheme.primary),
                     ),
                     style: TextButton.styleFrom(
-                      padding:
-                          const EdgeInsets.symmetric(vertical: 8),
-                      foregroundColor: isDark
-                          ? Colors.white
-                          : AppTheme.primary,
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      foregroundColor: isDark ? Colors.white : AppTheme.primary,
                     ),
                   ),
                 ),
                 Container(
                   width: 1,
                   height: 25,
-                  color:
-                      isDark ? Colors.grey[700] : Colors.grey[200],
+                  color: isDark ? Colors.grey[700] : Colors.grey[200],
                 ),
                 Expanded(
                   child: TextButton.icon(
@@ -1188,14 +1188,10 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
                     ),
                     label: const Text(
                       'Book Now',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: Colors.green,
-                      ),
+                      style: TextStyle(fontSize: 13, color: Colors.green),
                     ),
                     style: TextButton.styleFrom(
-                      padding:
-                          const EdgeInsets.symmetric(vertical: 8),
+                      padding: const EdgeInsets.symmetric(vertical: 8),
                       foregroundColor: Colors.green,
                     ),
                   ),

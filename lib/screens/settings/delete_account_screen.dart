@@ -21,6 +21,7 @@ import 'package:flutter_application_1/extensions/context_extensions.dart';
 ///        01:45 UTC  revoke-apple-tokens (Edge Function, Apple users)
 ///        02:00 UTC  process_expired_profile_deletions() (pg_cron)
 ///      -> deletes the data, the profile AND the auth.users login.
+///        02:15 UTC  purge-unused-files (Edge Function, photos and licence copies)
 ///   The app must NOT call revoke-apple-tokens itself: that function is
 ///   cron-only (it needs the CRON_SECRET), and Apple's token must stay
 ///   valid during the grace period so a restore keeps working.
@@ -314,6 +315,8 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
                 '• You have 90 days to restore your account by logging back in\n'
                 '• After 90 days, your account and all data will be permanently deleted\n'
                 '• Salons you own will be deactivated; upcoming appointments will be cancelled\n'
+                '• After 90 days their contact details, address and photos are removed; the business name and booking history are kept\n'
+                '• Spa registration copies you uploaded are also deleted\n'
                 '• Paid subscriptions are not cancelled automatically - cancel them in Google Play / the App Store\n'
                 '• This action cannot be undone after the 90-day period',
                 style: TextStyle(

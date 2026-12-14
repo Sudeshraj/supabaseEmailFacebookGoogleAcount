@@ -1,12 +1,6 @@
 import java.util.Properties
 import java.io.FileInputStream
 
-val keystoreProperties = Properties()
-val keystorePropertiesFile = rootProject.file("key.properties")
-if (keystorePropertiesFile.exists()) {
-    keystoreProperties.load(FileInputStream(keystorePropertiesFile))
-}
-
 plugins {
     id("com.android.application")
     id("kotlin-android")
@@ -14,6 +8,14 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
     id("com.google.gms.google-services")
 }
+
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+require(keystorePropertiesFile.exists()) { "key.properties na: $keystorePropertiesFile" }
+keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+
+fun prop(name: String): String =
+    requireNotNull(keystoreProperties.getProperty(name)) { "key.properties eke '$name' na" }
 
 android {
     namespace = "com.beautibooker.app"
@@ -36,10 +38,10 @@ android {
 
     signingConfigs {
         create("release") {
-            keyAlias = keystoreProperties["keyAlias"] as String?
-            keyPassword = keystoreProperties["keyPassword"] as String?
-            storeFile = keystoreProperties["storeFile"]?.let { file(it) }
-            storePassword = keystoreProperties["storePassword"] as String?
+            keyAlias = prop("keyAlias")
+            keyPassword = prop("keyPassword")
+            storeFile = file(prop("storeFile"))
+            storePassword = prop("storePassword")
         }
     }
 
@@ -65,19 +67,18 @@ kotlin {
 }
 
 dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 
-  coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+    // UCrop (image_cropper) uses Theme.AppCompat.Light.NoActionBar
+    implementation("androidx.appcompat:appcompat:1.7.0")
 
-  // UCrop (image_cropper) uses Theme.AppCompat.Light.NoActionBar
-  implementation("androidx.appcompat:appcompat:1.7.0")
+    // Import the Firebase BoM
+    implementation(platform("com.google.firebase:firebase-bom:34.3.0"))
 
-  // Import the Firebase BoM
-  implementation(platform("com.google.firebase:firebase-bom:34.3.0"))
+    // Notification Firebase (no version because of the BoM)
+    implementation("com.google.firebase:firebase-messaging")
 
-  // Notification Firebase (no version because of the BoM)
-  implementation("com.google.firebase:firebase-messaging")
-
-  implementation("com.google.firebase:firebase-analytics")
+    // implementation("com.google.firebase:firebase-analytics")
 }
 
 flutter {
