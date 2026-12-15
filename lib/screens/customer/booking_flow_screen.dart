@@ -1489,69 +1489,11 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
     };
 
     try {
-      final roleCheck = await supabase
-          .from('user_roles')
-          .select('''
-            status,
-            roles!inner (
-              name
-            )
-          ''')
-          .eq('user_id', barberId)
-          .eq('roles.name', 'barber')
-          .maybeSingle();
-
-      if (roleCheck == null) {
-        result['is_available'] = false;
-        result['reason'] = 'Currently unavailable';
-        return result;
-      }
-
-      final status = roleCheck['status'] as String? ?? 'active';
-      if (status != 'active') {
-        result['is_available'] = false;
-        result['reason'] = 'Currently unavailable';
-        return result;
-      }
-
-      final profileCheck = await supabase
-          .from('profiles')
-          .select('is_active, is_blocked')
-          .eq('id', barberId)
-          .maybeSingle();
-
-      if (profileCheck != null) {
-        if (profileCheck['is_blocked'] == true) {
-          result['is_available'] = false;
-          result['reason'] = 'Currently unavailable';
-          return result;
-        }
-        if (profileCheck['is_active'] == false) {
-          result['is_available'] = false;
-          result['reason'] = 'Currently unavailable';
-          return result;
-        }
-      }
-
-      final salonBarberCheck = await supabase
-          .from('salon_barbers')
-          .select('status')
-          .eq('barber_id', barberId)
-          .eq('salon_id', _selectedSalon!['id'])
-          .maybeSingle();
-
-      if (salonBarberCheck != null) {
-        final salonStatus = salonBarberCheck['status'] as String? ?? 'active';
-        if (salonStatus != 'active') {
-          result['is_available'] = false;
-          result['reason'] = 'Currently unavailable';
-          return result;
-        }
-      } else {
-        result['is_available'] = false;
-        result['reason'] = 'Currently unavailable';
-        return result;
-      }
+      // Role / profile / salon status are NOT read here: a customer can not
+      // read another account's user_roles / profiles / salon_barbers rows
+      // (RLS), so such a check made every barber with his own account look
+      // "Currently unavailable". get_active_barbers_for_salon (server side)
+      // already lists only active, bookable barbers.
 
       final scheduleResult = await supabase.rpc(
         'get_barber_effective_schedule',

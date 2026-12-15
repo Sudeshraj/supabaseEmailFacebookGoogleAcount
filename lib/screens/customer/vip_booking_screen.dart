@@ -1601,52 +1601,12 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
   /// Date-INDEPENDENT checks (role / profile / salon status).
   /// Returns null when the barber can take bookings, else a short reason.
   Future<String?> _barberStaticProblem(String barberId) async {
-    const unavailable = 'Currently unavailable';
-    try {
-      final roleCheck = await supabase
-          .from('user_roles')
-          .select('''
-            status,
-            roles!inner (
-              name
-            )
-          ''')
-          .eq('user_id', barberId)
-          .eq('roles.name', 'barber')
-          .maybeSingle();
-
-      if (roleCheck == null) return unavailable;
-
-      final status = roleCheck['status'] as String? ?? 'active';
-      if (status != 'active') return unavailable;
-
-      final profileCheck = await supabase
-          .from('profiles')
-          .select('is_active, is_blocked')
-          .eq('id', barberId)
-          .maybeSingle();
-
-      if (profileCheck != null) {
-        if (profileCheck['is_blocked'] == true) return unavailable;
-        if (profileCheck['is_active'] == false) return unavailable;
-      }
-
-      final salonBarberCheck = await supabase
-          .from('salon_barbers')
-          .select('status')
-          .eq('barber_id', barberId)
-          .eq('salon_id', _selectedSalon!['id'])
-          .maybeSingle();
-
-      if (salonBarberCheck == null) return unavailable;
-      final salonStatus = salonBarberCheck['status'] as String? ?? 'active';
-      if (salonStatus != 'active') return unavailable;
-
-      return null;
-    } catch (e) {
-      debugPrint('Error checking barber status: $e');
-      return 'Could not check availability';
-    }
+    // Role / profile / salon status are NOT read here: a customer can not read
+    // another account's user_roles / profiles / salon_barbers rows (RLS), so
+    // such a check made every barber with his own account look "Currently
+    // unavailable". get_active_barbers_for_salon (server side) already lists
+    // only active, bookable barbers.
+    return null;
   }
 
   /// Date-DEPENDENT check (leave / day off / salon holiday): ONE call.
