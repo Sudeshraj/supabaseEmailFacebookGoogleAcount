@@ -5,6 +5,8 @@ import 'package:flutter_application_1/services/auth_provider_service.dart';
 import 'package:flutter_application_1/widgets/side_menu.dart';
 import 'package:flutter_application_1/extensions/context_extensions.dart';
 import 'package:flutter_application_1/services/session_manager.dart';
+import 'package:flutter_application_1/services/notification_service.dart';
+import 'package:flutter_application_1/services/ad_service.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -13,12 +15,20 @@ class SettingsScreen extends StatefulWidget {
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _SettingsScreenState extends State<SettingsScreen> {
+class _SettingsScreenState extends State<SettingsScreen>
+    with WidgetsBindingObserver {
   final AuthProviderService _authService = AuthProviderService();
   bool _hasEmailPassword = false;
   bool _hasOAuth = false;
   int _oauthCount = 0;
   bool _isLoading = true;
+
+  // Push notifications (this device)
+  bool _pushEnabled = false;
+  bool _pushBusy = true;
+
+  // Ad consent: only EEA / UK users who saw the consent message
+  bool _showAdPrivacy = false;
 
   // ✅ Theme state
   ThemeMode _currentTheme = ThemeMode.system;
@@ -32,6 +42,66 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _checkAuthProviders();
     _loadThemeMode();
     themeNotifier.addListener(_onThemeChanged);
+    WidgetsBinding.instance.addObserver(this);
+    _loadPushState();
+    _loadAdPrivacy();
+  }
+
+  // The user may have changed the permission in the phone settings.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _loadPushState();
+  }
+
+  Future<void> _loadPushState() async {
+    final active = await NotificationService().isPushActive();
+    if (!mounted) return;
+    setState(() {
+      _pushEnabled = active;
+      _pushBusy = false;
+    });
+  }
+
+  Future<void> _togglePush(bool value) async {
+    setState(() => _pushBusy = true);
+    final ok = await NotificationService().setPushEnabled(value);
+    if (!mounted) return;
+    await _loadPushState();
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? (value
+                    ? 'Notifications turned on'
+                    : 'Notifications turned off on this device')
+              : (value
+                    ? 'Notifications are blocked. Allow them in your phone or browser settings, then try again.'
+                    : 'Could not turn off notifications. Check your connection and try again.'),
+        ),
+        backgroundColor: ok ? Colors.green : Colors.orange[800],
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  Future<void> _loadAdPrivacy() async {
+    try {
+      final required = await AdService.instance.privacyOptionsRequired();
+      if (mounted) setState(() => _showAdPrivacy = required);
+    } catch (e) {
+      debugPrint('⚠️ Ad privacy status error: $e');
+    }
+  }
+
+  Future<void> _openAdPrivacy() async {
+    try {
+      await AdService.instance.showPrivacyOptions();
+    } catch (e) {
+      debugPrint('⚠️ Ad privacy form error: $e');
+    }
+    await _loadAdPrivacy();
   }
 
   void _onThemeChanged() {
@@ -44,6 +114,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void dispose() {
     themeNotifier.removeListener(_onThemeChanged);
+    WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
@@ -374,11 +445,13 @@ if (changed == true) {
                     // ============================================================
                     _buildSectionHeader('Preferences'),
 
+                    _buildPushSwitch(isTablet),
+
                     _buildSettingsTile(
                       icon: Icons.notifications_outlined,
                       iconColor: Colors.orange,
                       title: 'Notifications',
-                      subtitle: 'Manage your notification preferences',
+                      subtitle: 'View your notifications',
                       onTap: () {
                         final role = appState.currentRole ?? 'customer';
                         context.push('/notifications?role=$role');
@@ -403,6 +476,16 @@ if (changed == true) {
                       onTap: () {},
                       isTablet: isTablet,
                     ),
+
+                    if (_showAdPrivacy)
+                      _buildSettingsTile(
+                        icon: Icons.privacy_tip_outlined,
+                        iconColor: Colors.indigo,
+                        title: 'Ad Privacy Choices',
+                        subtitle: 'Change your consent for ads',
+                        onTap: _openAdPrivacy,
+                        isTablet: isTablet,
+                      ),
 
                     const SizedBox(height: 8),
                     Divider(color: context.dividerColor, height: 1),
@@ -436,6 +519,53 @@ if (changed == true) {
                 ),
               ),
             ),
+    );
+  }
+
+  // ============================================================
+  // ✅ PUSH NOTIFICATION ON / OFF
+  // ============================================================
+  Widget _buildPushSwitch(bool isTablet) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: SwitchListTile(
+        secondary: Container(
+          padding: EdgeInsets.all(isTablet ? 10 : 8),
+          decoration: BoxDecoration(
+            color: Colors.orange.withValues(alpha: 0.1),
+            shape: BoxShape.circle,
+          ),
+          child: Icon(
+            _pushEnabled
+                ? Icons.notifications_active_outlined
+                : Icons.notifications_off_outlined,
+            color: Colors.orange,
+            size: isTablet ? 24 : 22,
+          ),
+        ),
+        title: Text(
+          'Push Notifications',
+          style: context.bodyMedium.copyWith(
+            fontWeight: FontWeight.w600,
+            color: context.textColor,
+            fontSize: isTablet ? 16 : 15,
+          ),
+        ),
+        subtitle: Text(
+          _pushEnabled ? 'On for this device' : 'Off for this device',
+          style: context.bodySmall.copyWith(
+            color: context.secondaryTextColor,
+            fontSize: isTablet ? 14 : 13,
+          ),
+        ),
+        value: _pushEnabled,
+        onChanged: _pushBusy ? null : _togglePush,
+        activeThumbColor: context.primaryColor,
+        contentPadding: EdgeInsets.symmetric(
+          horizontal: isTablet ? 20 : 16,
+          vertical: isTablet ? 8 : 4,
+        ),
+      ),
     );
   }
 

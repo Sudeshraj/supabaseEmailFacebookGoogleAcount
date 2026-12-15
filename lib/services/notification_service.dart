@@ -206,8 +206,28 @@ class NotificationService {
   // ===============================================================
 
   Future<void> _initMobileNotifications() async {
-    // No permission prompt here: the dashboards' permission card asks for it.
     await _initLocalNotifications();
+
+    if (isAndroid) {
+      await _requestAndroidCriticalPermissions();
+    }
+  }
+
+  Future<void> _requestAndroidCriticalPermissions() async {
+    try {
+      final settings = await _firebaseMessaging.getNotificationSettings();
+      if (settings.authorizationStatus != AuthorizationStatus.authorized) {
+        debugPrint('🤖 Requesting notification permissions for Android 16');
+        await _firebaseMessaging.requestPermission(
+          alert: true,
+          badge: true,
+          sound: true,
+          provisional: false,
+        );
+      }
+    } catch (e) {
+      debugPrint('⚠️ Android permission request error: $e');
+    }
   }
 
   // ===============================================================
@@ -411,7 +431,81 @@ class NotificationService {
   /// It is the last id delivered by onRegistered, so it is null until the
   /// first registration event has arrived.
   Future<String?> getToken() async {
-    return _currentRegistrationId;
+    if (_currentRegistrationId != null) return _currentRegistrationId;
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_lastTokenKey);
+  }
+
+  // ===============================================================
+  // 🔥 PUSH ON / OFF  (this device only - Settings screen switch)
+  // ===============================================================
+  // In-app notifications are still listed; only the push to this device
+  // stops.
+
+  static const String _pushEnabledKey = 'push_enabled';
+  static const String _lastTokenKey = 'last_fcm_token';
+
+  /// The user's own choice. ON until they switch it off.
+  Future<bool> isPushOptedIn() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_pushEnabledKey) ?? true;
+  }
+
+  /// What the switch shows: chosen ON and allowed by the phone / browser.
+  Future<bool> isPushActive() async {
+    try {
+      return await isPushOptedIn() && await hasPermission();
+    } catch (e) {
+      debugPrint('⚠️ Push status error: $e');
+      return false;
+    }
+  }
+
+  /// Returns false if it could not be changed (permission blocked when
+  /// turning on, or no connection when turning off).
+  Future<bool> setPushEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    final previous = prefs.getBool(_pushEnabledKey) ?? true;
+
+    try {
+      _listenForRegistrationChanges();
+
+      if (enabled) {
+        if (!await hasPermission() && !await requestPermission()) return false;
+        await prefs.setBool(_pushEnabledKey, true);
+        final token = await getToken();
+        if (token != null) await _saveTokenToSupabase(token);
+        await _registerDevice();
+        return true;
+      }
+
+      // Set first, so a token arriving right now is not saved again.
+      await prefs.setBool(_pushEnabledKey, false);
+      final token = await getToken();
+      if (token != null) await _removeTokenFromServer(token);
+      await _clearStoredToken();
+      return true;
+    } catch (e) {
+      debugPrint('❌ Push setting error: $e');
+      await prefs.setBool(_pushEnabledKey, previous);
+      return false;
+    }
+  }
+
+  /// Removes this device's token. Throws when the server cannot be reached.
+  Future<void> _removeTokenFromServer(String token) async {
+    if (!_isSupabaseReady()) return;
+    final user = supabase.auth.currentUser;
+    if (user == null) return;
+
+    await supabase.rpc('unregister_fcm_token', params: {'p_token': token});
+
+    // The legacy column is also used for sending.
+    await supabase
+        .from('profiles')
+        .update({'fcm_token': null})
+        .eq('id', user.id)
+        .eq('fcm_token', token);
   }
 
   /// Fetch + save this device's token. Works for web AND mobile.
@@ -444,6 +538,15 @@ class NotificationService {
   Future<void> _saveTokenToSupabase(String token) async {
     try {
       _currentRegistrationId = token;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_lastTokenKey, token);
+
+      // Switched off in Settings: never save, and remove if it is there.
+      if (!await isPushOptedIn()) {
+        await _removeTokenFromServer(token);
+        await _clearStoredToken();
+        return;
+      }
 
       if (!_isSupabaseReady()) {
         await _storeTokenLocally(token);
@@ -2237,7 +2340,7 @@ class NotificationService {
             _go('/owner');
             break;
           case 'owner_reviews':
-            _go('/owner/reviews');
+            _go('/owner');
             break;
           case 'owner_bookings':
             _go('/owner/appointments');
@@ -2266,8 +2369,7 @@ class NotificationService {
             _go('/customer/my-bookings');
             break;
           case 'reviews':
-            // customers rate from My Bookings
-            _go('/customer/my-bookings');
+            _go('/customer');
             break;
           case 'loyalty':
             _go('/customer/loyalty');
