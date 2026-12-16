@@ -266,7 +266,7 @@ class _HelpScreenState extends State<HelpScreen> {
 
   // ============== EMAIL ==============
   Future<void> _sendEmail({
-    String email = 'support@Beautibooker.com',
+    String email = 'beautibooker@gmail.com',
     String subject = '',
     String body = '',
   }) async {
@@ -330,7 +330,7 @@ class _HelpScreenState extends State<HelpScreen> {
   Future<void> _openWhatsApp() async {
     try {
       await launchUrl(
-        Uri.parse('https://wa.me/1234567890'),
+        Uri.parse('https://wa.me/94779358975'),
         mode: LaunchMode.externalApplication,
       );
     } catch (e) {
@@ -671,7 +671,7 @@ class _HelpScreenState extends State<HelpScreen> {
                             Icons.email,
                             Colors.orange,
                             t('email'),
-                            'support@Beautibooker.com',
+                            'beautibooker@gmail.com.com',
                             () => _sendEmail(),
                           ),
                         ],
@@ -825,7 +825,7 @@ class _HelpScreenState extends State<HelpScreen> {
       final user = supabase.auth.currentUser;
       await supabase.from('reports').insert({
         'user_id': user?.id,
-        'email': user?.email ?? 'anonymous@guest',
+        'email': user?.email ?? 'beautibooker@gmail.com',
         'title': title,
         'description': description,
         'status': 'pending',
@@ -1123,7 +1123,7 @@ class _HelpScreenState extends State<HelpScreen> {
           'icon': Icons.phone,
           'label': t('call_us'),
           'color': Colors.green,
-          'onTap': () => _makePhoneCall('+94112345678'),
+          'onTap': () => _makePhoneCall('+94779358975'),
         },
         {
           'icon': Icons.email,
@@ -1375,7 +1375,7 @@ class _HelpScreenState extends State<HelpScreen> {
                       child: _buildOutlinedButton(
                         Icons.phone,
                         t('call'),
-                        () => _makePhoneCall('+94112345678'),
+                        () => _makePhoneCall('+94779358975'),
                       ),
                     ),
                     const SizedBox(height: 10),
@@ -1404,7 +1404,7 @@ class _HelpScreenState extends State<HelpScreen> {
                     child: _buildOutlinedButton(
                       Icons.phone,
                       t('call'),
-                      () => _makePhoneCall('+94112345678'),
+                      () => _makePhoneCall('+94779358975'),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -1683,7 +1683,7 @@ class _HelpScreenState extends State<HelpScreen> {
             child: ElevatedButton(
               onPressed: () {
                 _sendEmail(
-                  email: 'support@Beautibooker.com',
+                  email: 'beautibooker@gmail.com',
                   subject: 'Contact Form: ${nameController.text}',
                   body:
                       'Name: ${nameController.text}\nEmail: ${emailController.text}\nMessage: ${messageController.text}',

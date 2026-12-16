@@ -12,6 +12,12 @@ import '../../extensions/context_extensions.dart';
 // ====================================================================
 // CREATE / EDIT OFFER SCREEN — step-by-step wizard
 //
+// BACK BUTTON (browser / phone / app bar arrow)
+//   • Step 2, 3, 4 → goes to the PREVIOUS step (data is kept)
+//   • Step 1 + something typed / changed → asks "Discard ...?" first
+//   • Step 1 + nothing changed → leaves the screen directly
+//   • Never leaves while the offer is being saved
+//
 // WHAT THE OFFER DATES MEAN (decided by the offer type, same as the DB
 // functions offer_dates_ok / offer_time_ok):
 //   • Time Window (Happy Hour) → APPOINTMENT dates; the appointment must
@@ -220,6 +226,11 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
   bool _isSaving = false;
   bool _saved = false;
 
+  // ==================== BACK BUTTON ====================
+  bool _isDiscardDialogOpen = false;
+  // how the form looked when everything finished loading (null = not yet)
+  String? _initialSnapshot;
+
   bool get _isEditing => widget.editingOffer != null;
 
   /// true when EVERY service (with a price) is fully selected. Then the offer
@@ -256,6 +267,128 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
 
   bool get _currencyUsesDecimals =>
       _currencyService.getInfo(widget.currencyCode).decimals > 0;
+
+  // ============================================
+  // ✅ BACK BUTTON HANDLING
+  // ============================================
+
+  String _fmtTod(TimeOfDay? t) => t == null ? '-' : '${t.hour}:${t.minute}';
+
+  /// One string that describes everything the owner can change.
+  /// Compared with _initialSnapshot (taken when loading finished).
+  String _formSnapshot() {
+    final services = _selection.allVariantServices.toList()..sort();
+    final variants = _selection.variantIds.toList()..sort();
+    return [
+      _titleController.text.trim(),
+      _descriptionController.text.trim(),
+      _discountType,
+      _discountValueController.text.trim(),
+      _offerTriggerType,
+      _dateKey(_validFrom),
+      _dateKey(_validTo),
+      _fmtTod(_validFromTime),
+      _fmtTod(_validToTime),
+      '$_minAdvanceDays',
+      _pointsRequiredController.text.trim(),
+      _usageLimitController.text.trim(),
+      '$_sendNotification',
+      services.join(','),
+      variants.join(','),
+    ].join('|');
+  }
+
+  /// Is there anything to lose? (false while still loading)
+  bool get _hasUnsavedData {
+    final initial = _initialSnapshot;
+    if (initial == null) return false;
+    return _formSnapshot() != initial;
+  }
+
+  Future<void> _handleBack() async {
+    // never leave while the offer is being saved
+    if (_isSaving) return;
+    if (!mounted) return;
+
+    // later steps: previous step, nothing is lost
+    if (_currentStep > 0) {
+      setState(() => _currentStep--);
+      return;
+    }
+
+    // first step, nothing changed: leave directly
+    if (!_hasUnsavedData) {
+      Navigator.pop(context);
+      return;
+    }
+
+    // first step, data entered / changed: ask first
+    if (_isDiscardDialogOpen) return;
+    _isDiscardDialogOpen = true;
+
+    final isDark = _isDark;
+    final discard = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        icon: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: Colors.orange.withValues(alpha: 0.15),
+            shape: BoxShape.circle,
+          ),
+          child: const Icon(
+            Icons.warning_amber_rounded,
+            size: 36,
+            color: Colors.orange,
+          ),
+        ),
+        title: Text(
+          _isEditing ? 'Discard changes?' : 'Discard this offer?',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            color: isDark ? Colors.white : Colors.black87,
+          ),
+        ),
+        content: Text(
+          _isEditing
+              ? 'If you go back now, the changes you made will be removed.'
+              : 'If you go back now, all the details you entered will be removed.',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 14,
+            color: isDark ? Colors.white70 : Colors.grey[700],
+          ),
+        ),
+        actionsAlignment: MainAxisAlignment.center,
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Keep Editing'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+            child: const Text('Discard'),
+          ),
+        ],
+      ),
+    );
+
+    _isDiscardDialogOpen = false;
+
+    if (!mounted) return;
+    if (discard == true) Navigator.pop(context);
+  }
 
   // ============================================
   // SALON TIMEZONE (never guessed)
@@ -487,6 +620,10 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
     if (!mounted || _tzBlocked) return;
 
     await Future.wait([_loadServiceMenuTree(), _loadOffersAllowed()]);
+
+    // everything is loaded (dates reset, services applied): remember how the
+    // form looks now, to know later if the owner changed anything
+    if (mounted) _initialSnapshot = _formSnapshot();
   }
 
   // ============================================
@@ -3003,59 +3140,69 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
     final isDark = context.isDarkMode;
     final isWeb = context.isWeb;
 
-    return Scaffold(
-      backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
-      appBar: AppBar(
-        title: Text(
-          _isEditing ? 'Edit Offer' : 'Create New Offer',
-          style: const TextStyle(
-            color: Colors.white,
-            fontWeight: FontWeight.bold,
+    // ✅ PopScope: phone back button, browser back button and the app bar
+    // arrow all go through _handleBack().
+    //   canPop: false → the screen is never closed automatically
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        _handleBack();
+      },
+      child: Scaffold(
+        backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
+        appBar: AppBar(
+          title: Text(
+            _isEditing ? 'Edit Offer' : 'Create New Offer',
+            style: const TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          backgroundColor: AppTheme.primary,
+          foregroundColor: Colors.white,
+          elevation: 0,
+          centerTitle: isWeb,
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back, color: Colors.white),
+            onPressed: _handleBack,
+            tooltip: 'Back',
           ),
         ),
-        backgroundColor: AppTheme.primary,
-        foregroundColor: Colors.white,
-        elevation: 0,
-        centerTitle: isWeb,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back, color: Colors.white),
-          onPressed: () => Navigator.pop(context),
-          tooltip: 'Back',
-        ),
-      ),
-      body: SafeArea(
-        child: Container(
-          color: isDark ? const Color(0xFF121212) : Colors.grey[50],
-          // ✅ FIX: the scroll view spans the FULL screen width, so on web the
-          // scrollbar sits at the far-right edge of the screen (same as the
-          // Create Salon screen). The max-width centering (1000px on web) is
-          // applied INSIDE the scroll view, so the content layout looks
-          // exactly the same as before. On mobile nothing changes.
-          child: SingleChildScrollView(
-            child: Center(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxWidth: isWeb ? 1000 : double.infinity,
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _buildStepIndicatorRow(),
-                    Padding(
-                      padding: EdgeInsets.all(isWeb ? 32 : 16),
-                      child: _buildStepContent(),
-                    ),
-                    Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        isWeb ? 32 : 16,
-                        0,
-                        isWeb ? 32 : 16,
-                        isWeb ? 32 : 16,
+        body: SafeArea(
+          child: Container(
+            color: isDark ? const Color(0xFF121212) : Colors.grey[50],
+            // ✅ FIX: the scroll view spans the FULL screen width, so on web the
+            // scrollbar sits at the far-right edge of the screen (same as the
+            // Create Salon screen). The max-width centering (1000px on web) is
+            // applied INSIDE the scroll view, so the content layout looks
+            // exactly the same as before. On mobile nothing changes.
+            child: SingleChildScrollView(
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: isWeb ? 1000 : double.infinity,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _buildStepIndicatorRow(),
+                      Padding(
+                        padding: EdgeInsets.all(isWeb ? 32 : 16),
+                        child: _buildStepContent(),
                       ),
-                      child: _buildStepActions(),
-                    ),
-                  ],
+                      Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          isWeb ? 32 : 16,
+                          0,
+                          isWeb ? 32 : 16,
+                          isWeb ? 32 : 16,
+                        ),
+                        child: _buildStepActions(),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),

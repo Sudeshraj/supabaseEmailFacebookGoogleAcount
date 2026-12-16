@@ -15,6 +15,14 @@ import 'package:flutter_application_1/widgets/staff_booking.dart';
 // =====================================================================
 // BOOKING FLOW
 //
+// BACK BUTTON (browser / phone / app bar arrow)
+//  - Any step after the first one -> goes to the PREVIOUS step
+//    (everything selected so far is kept)
+//  - First step + something already selected -> asks "Discard this
+//    booking?" first
+//  - First step + nothing selected -> leaves the screen directly
+//  - Never leaves while the booking is being confirmed
+//
 // TIME MODEL
 //  - The SALON is always calculated in ITS OWN timezone (salons.timezone).
 //    "today", the calendar, the slot times and the DB all use it.
@@ -118,6 +126,9 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
   bool _isBooking = false;
   bool _isInitialized = false;
 
+  // ==================== BACK BUTTON ====================
+  bool _isDiscardDialogOpen = false;
+
   Map<String, dynamic>? _appliedOffer;
 
   List<Map<String, dynamic>>? _preselectedServices;
@@ -201,6 +212,101 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
   /// ✅ Date-only arithmetic. (`date.add(Duration(days: n))` is wrong on the
   /// device's DST-switch days: the day can be 23 / 25 hours long.)
   DateTime _addDays(DateTime d, int n) => DateTime(d.year, d.month, d.day + n);
+
+  // ═══════════════════════════════════════════════════
+  // ✅ BACK BUTTON HANDLING
+  // ═══════════════════════════════════════════════════
+
+  /// Has the customer picked anything that would be lost on exit?
+  bool get _hasUnsavedBooking =>
+      _selectedServices.isNotEmpty ||
+      _selectedBarber != null ||
+      _selectedSlot != null ||
+      _staffCustomer != null ||
+      _childNameController.text.trim().isNotEmpty;
+
+  Future<void> _handleBack() async {
+    // never leave while the booking is being confirmed
+    if (_isBooking) return;
+    if (!mounted) return;
+
+    // later steps: previous step, nothing is lost
+    if (_currentStep > _firstStep) {
+      setState(() => _currentStep--);
+      return;
+    }
+
+    // first step, nothing selected: leave directly
+    if (!_hasUnsavedBooking) {
+      Navigator.pop(context);
+      return;
+    }
+
+    // first step, something selected: ask first
+    if (_isDiscardDialogOpen) return;
+    _isDiscardDialogOpen = true;
+
+    final isDark = context.isDarkMode;
+    final discard = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        icon: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: Colors.orange.withValues(alpha: 0.15),
+            shape: BoxShape.circle,
+          ),
+          child: const Icon(
+            Icons.warning_amber_rounded,
+            size: 36,
+            color: Colors.orange,
+          ),
+        ),
+        title: Text(
+          'Discard this booking?',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            color: isDark ? Colors.white : Colors.black87,
+          ),
+        ),
+        content: Text(
+          'If you go back now, the services and details you selected will be removed.',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 14,
+            color: isDark ? Colors.white70 : Colors.grey[700],
+          ),
+        ),
+        actionsAlignment: MainAxisAlignment.center,
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Keep Booking'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+            child: const Text('Discard'),
+          ),
+        ],
+      ),
+    );
+
+    _isDiscardDialogOpen = false;
+
+    if (!mounted) return;
+    if (discard == true) Navigator.pop(context);
+  }
 
   // ═══════════════════════════════════════════════════
   // ✅ CURRENCY + TIMEZONE HELPERS
@@ -3280,79 +3386,84 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
     final connectorWidth = isMobile ? 20.0 : 35.0;
     final showLabels = !isMobile;
 
-    return Scaffold(
-      backgroundColor: isDark ? const Color(0xFF121212) : _bgLight,
-      appBar: AppBar(
-        title: Text(
-          'Book Appointment',
-          style: TextStyle(
-            fontSize: isMobile ? 18 : 20,
-            fontWeight: FontWeight.w600,
-            color: Colors.white,
+    // ✅ PopScope: phone back button, browser back button and the app bar
+    // arrow all go through _handleBack().
+    //   canPop: false → the screen is never closed automatically
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        _handleBack();
+      },
+      child: Scaffold(
+        backgroundColor: isDark ? const Color(0xFF121212) : _bgLight,
+        appBar: AppBar(
+          title: Text(
+            'Book Appointment',
+            style: TextStyle(
+              fontSize: isMobile ? 18 : 20,
+              fontWeight: FontWeight.w600,
+              color: Colors.white,
+            ),
           ),
-        ),
-        backgroundColor: AppTheme.primary,
-        foregroundColor: Colors.white,
-        elevation: 0,
-        centerTitle: _isWeb,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios, color: Colors.white),
-          onPressed: () {
-            if (_currentStep > _firstStep) {
-              setState(() => _currentStep--);
-            } else {
-              Navigator.pop(context);
-            }
-          },
-        ),
-        actions: [
-          if (_currentStep > _firstStep)
-            TextButton(
-              onPressed: _resetBooking,
-              child: Text(
-                'Reset',
-                style: TextStyle(
-                  color: Colors.white.withValues(alpha: 0.9),
-                  fontSize: 14,
+          backgroundColor: AppTheme.primary,
+          foregroundColor: Colors.white,
+          elevation: 0,
+          centerTitle: _isWeb,
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back_ios, color: Colors.white),
+            onPressed: _handleBack,
+          ),
+          actions: [
+            if (_currentStep > _firstStep)
+              TextButton(
+                onPressed: _isBooking ? null : _resetBooking,
+                child: Text(
+                  'Reset',
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.9),
+                    fontSize: 14,
+                  ),
                 ),
               ),
-            ),
-        ],
-      ),
-      body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            if (constraints.maxWidth < 300) return const SizedBox.shrink();
+          ],
+        ),
+        body: SafeArea(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              if (constraints.maxWidth < 300) return const SizedBox.shrink();
 
-            final double safeHeight =
-                (constraints.maxHeight.isFinite && constraints.maxHeight >= 200)
-                ? constraints.maxHeight
-                : 600.0;
+              final double safeHeight =
+                  (constraints.maxHeight.isFinite &&
+                      constraints.maxHeight >= 200)
+                  ? constraints.maxHeight
+                  : 600.0;
 
-            return OverflowBox(
-              alignment: Alignment.topCenter,
-              minHeight: 0,
-              maxHeight: safeHeight,
-              child: SizedBox(
-                height: safeHeight,
-                child: _isWeb
-                    ? _buildWebLayout()
-                    : Column(
-                        children: [
-                          _buildStepIndicatorRow(
-                            isMobile,
-                            stepSize,
-                            iconSize,
-                            stepFontSize,
-                            connectorWidth,
-                            showLabels,
-                          ),
-                          Expanded(child: _buildContent()),
-                        ],
-                      ),
-              ),
-            );
-          },
+              return OverflowBox(
+                alignment: Alignment.topCenter,
+                minHeight: 0,
+                maxHeight: safeHeight,
+                child: SizedBox(
+                  height: safeHeight,
+                  child: _isWeb
+                      ? _buildWebLayout()
+                      : Column(
+                          children: [
+                            _buildStepIndicatorRow(
+                              isMobile,
+                              stepSize,
+                              iconSize,
+                              stepFontSize,
+                              connectorWidth,
+                              showLabels,
+                            ),
+                            Expanded(child: _buildContent()),
+                          ],
+                        ),
+                ),
+              );
+            },
+          ),
         ),
       ),
     );

@@ -623,34 +623,34 @@ class _RegistrationFlowState extends State<RegistrationFlow> {
         LoadingOverlay.hide();
         setState(() => _isLoading = false);
 
-        final title = roles == 'owner'
-            ? "🎉 Business Created!"
-            : roles == 'barber'
-            ? "👋 Welcome Barber!"
-            : "🎉 Welcome!";
+        // ❌ REMOVED: success alert
+        // final title = roles == 'owner'
+        //     ? "🎉 Business Created!"
+        //     : roles == 'barber'
+        //     ? "👋 Welcome Barber!"
+        //     : "🎉 Welcome!";
+        //
+        // final message = roles == 'owner'
+        //     ? "Your business profile has been created successfully."
+        //     : roles == 'barber'
+        //     ? "Your barber profile has been created successfully."
+        //     : "Your profile has been created successfully.";
+        //
+        // await showCustomAlert(
+        //   context: context,
+        //   title: title,
+        //   message: message,
+        //   isError: false,
+        // );
 
-        final message = roles == 'owner'
-            ? "Your business profile has been created successfully."
-            : roles == 'barber'
-            ? "Your barber profile has been created successfully."
-            : "Your profile has been created successfully.";
-
-        await showCustomAlert(
-          context: context,
-          title: title,
-          message: message,
-          isError: false,
-        );
-
-        if (mounted) {
-          if (userRoles.length > 1 && !_isNewProfile) {
-            context.go(
-              '/role-selector',
-              extra: {'roles': userRoles, 'email': email, 'userId': user.id},
-            );
-          } else {
-            _redirectBasedOnRole(roles!);
-          }
+        // ✅ Direct redirect — no alert
+        if (userRoles.length > 1 && !_isNewProfile) {
+          context.go(
+            '/role-selector',
+            extra: {'roles': userRoles, 'email': email, 'userId': user.id},
+          );
+        } else {
+          _redirectBasedOnRole(roles!);
         }
       }
     } catch (e) {
