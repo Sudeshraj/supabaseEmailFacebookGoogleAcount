@@ -26,6 +26,11 @@ import 'package:geolocator/geolocator.dart';
 //  2. Business Hours + Currency (+ business timezone)
 //  3. Review & Create
 //
+// BACK BUTTON (browser / phone / app bar arrow)
+//  - Step 1, 2, 3  → goes to the PREVIOUS step (data is kept)
+//  - Step 0 + some data typed → asks "Discard changes?" first
+//  - Step 0 + nothing typed → leaves the screen directly
+//
 // TIMEZONE MODEL
 //  - The business timezone belongs to the BUSINESS, not to the phone of the
 //    person who creates it. It follows the selected COUNTRY (countries with
@@ -159,6 +164,9 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
 
   bool _isConfirmDialogOpen = false;
 
+  // ==================== BACK BUTTON ====================
+  bool _isDiscardDialogOpen = false;
+
   // ==================== BUSINESS TYPE (loaded from DB) ====================
   List<Map<String, dynamic>> _businessTypes = [];
   int? _selectedBusinessTypeId;
@@ -193,6 +201,120 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
 
   final supabase = Supabase.instance.client;
   final picker = ImagePicker();
+
+  // ============================================================
+  // ✅ BACK BUTTON HANDLING
+  //
+  //  - step 1/2/3 → previous step (nothing is lost)
+  //  - step 0 + data typed → "Discard changes?" dialog
+  //  - step 0 + empty form → just leave
+  // ============================================================
+
+  /// Has the owner typed / picked anything that would be lost on exit?
+  bool get _hasUnsavedData {
+    return _nameController.text.trim().isNotEmpty ||
+        _descriptionController.text.trim().isNotEmpty ||
+        _addressController.text.trim().isNotEmpty ||
+        _provinceController.text.trim().isNotEmpty ||
+        _districtController.text.trim().isNotEmpty ||
+        _cityController.text.trim().isNotEmpty ||
+        _phoneController.text.trim().isNotEmpty ||
+        _emailController.text.trim().isNotEmpty ||
+        _mapUrlController.text.trim().isNotEmpty ||
+        _latitude != null ||
+        _longitude != null ||
+        _selectedBusinessTypeId != null ||
+        _logoFile != null ||
+        _logoWebBytes != null ||
+        _coverFile != null ||
+        _coverWebBytes != null ||
+        _licenceFile != null ||
+        _currencyManuallyChosen ||
+        _furthestStep > 0;
+  }
+
+  Future<void> _handleBack() async {
+    // never leave while the salon is being created / images are uploading
+    if (_isLoading || _isUploadingLogo || _isUploadingCover) return;
+    if (!mounted) return;
+
+    // later steps: go to the previous step, keep all the data
+    if (_currentStep > 0) {
+      setState(() => _currentStep--);
+      return;
+    }
+
+    // first step, nothing typed: leave directly
+    if (!_hasUnsavedData) {
+      Navigator.pop(context);
+      return;
+    }
+
+    // first step, data typed: ask before throwing it away
+    if (_isDiscardDialogOpen) return;
+    _isDiscardDialogOpen = true;
+
+    final isDark = _isDark;
+    final discard = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        icon: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: Colors.orange.withValues(alpha: 0.15),
+            shape: BoxShape.circle,
+          ),
+          child: const Icon(
+            Icons.warning_amber_rounded,
+            size: 36,
+            color: Colors.orange,
+          ),
+        ),
+        title: Text(
+          'Discard this business?',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            color: isDark ? Colors.white : Colors.black87,
+          ),
+        ),
+        content: Text(
+          'If you go back now, all the details you entered will be removed.',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 14,
+            color: isDark ? Colors.white70 : Colors.grey[700],
+          ),
+        ),
+        actionsAlignment: MainAxisAlignment.center,
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Keep Editing'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+            child: const Text('Discard'),
+          ),
+        ],
+      ),
+    );
+
+    _isDiscardDialogOpen = false;
+
+    if (!mounted) return;
+    if (discard == true) Navigator.pop(context);
+  }
 
   // ============================================================
   // ✅ PHONE HELPERS (country code + E.164)
@@ -1093,43 +1215,43 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
   // ============================================================
   // SHARED WIDGETS
   // ============================================================
-  Widget _buildStepHeader(String title, String subtitle) {
-    final isDark = _isDark;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'STEP ${_currentStep + 1} OF $_totalSteps',
-            style: const TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              color: AppTheme.primary,
-              letterSpacing: 1.2,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            title,
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.bold,
-              color: isDark ? Colors.white : Colors.black87,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            subtitle,
-            style: TextStyle(
-              fontSize: 13,
-              color: isDark ? Colors.white60 : Colors.grey[600],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  // Widget _buildStepHeader(String title, String subtitle) {
+  //   final isDark = _isDark;
+  //   return Padding(
+  //     padding: const EdgeInsets.only(bottom: 16),
+  //     child: Column(
+  //       crossAxisAlignment: CrossAxisAlignment.start,
+  //       children: [
+  //         Text(
+  //           'STEP ${_currentStep + 1} OF $_totalSteps',
+  //           style: const TextStyle(
+  //             fontSize: 12,
+  //             fontWeight: FontWeight.w700,
+  //             color: AppTheme.primary,
+  //             letterSpacing: 1.2,
+  //           ),
+  //         ),
+  //         const SizedBox(height: 6),
+  //         Text(
+  //           title,
+  //           style: TextStyle(
+  //             fontSize: 20,
+  //             fontWeight: FontWeight.bold,
+  //             color: isDark ? Colors.white : Colors.black87,
+  //           ),
+  //         ),
+  //         const SizedBox(height: 4),
+  //         Text(
+  //           subtitle,
+  //           style: TextStyle(
+  //             fontSize: 13,
+  //             color: isDark ? Colors.white60 : Colors.grey[600],
+  //           ),
+  //         ),
+  //       ],
+  //     ),
+  //   );
+  // }
 
   Widget _buildInfoBanner(String message, IconData icon, Color color) {
     final isDark = _isDark;
@@ -3784,10 +3906,10 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildStepHeader(
-          'Review & Create',
-          'Check everything below, then tap "Create Business" to finish.',
-        ),
+        // _buildStepHeader(
+        //   'Review & Create',
+        //   'Check everything below, then tap "Create Business" to finish.',
+        // ),
         _buildReviewTile(
           icon: Icons.store,
           title: 'Business Name',
@@ -3889,22 +4011,12 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
     }
 
     if (_isConfirmDialogOpen) return;
-    _isConfirmDialogOpen = true;
-
-    final phoneE164 = _buildE164();
+    _isConfirmDialogOpen = true;    
 
     final confirmed = await showCustomAlert(
       context: context,
       title: "Create Business?",
-      message:
-          'Do you want to create "${_nameController.text.trim()}"?\n\n'
-          '${_selectedBusinessTypeName != null ? 'Type: $_selectedBusinessTypeName\n' : ''}'
-          'Location: ${_titleCase(_cityController.text)}, $_countryName\n'
-          '${phoneE164 != null ? 'Phone: $phoneE164\n' : ''}'
-          'Hours: ${_formatTimeOfDay(_openTimeLocal)} - ${_formatTimeOfDay(_closeTimeLocal)}\n'
-          'Currency: $_salonCurrencyCode ($_salonCurrencySymbol)\n'
-          'Timezone: $_salonTimezone\n\n'
-          'The timezone and currency can not be changed later, once the business has services or bookings.',
+      message:'Do you want to create "${_nameController.text.trim()}"?',
       isError: false,
       buttonText: "Create",
       buttonIcon: Icons.add_business,
@@ -4127,10 +4239,10 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildStepHeader(
-          'Basic & Contact Information',
-          'Add your business\'s core details and how customers can reach you.',
-        ),
+        // _buildStepHeader(
+        //   'Basic & Contact Information',
+        //   'Add your business\'s core details and how customers can reach you.',
+        // ),
         _buildCoverSection(),
         Transform.translate(
           offset: const Offset(16, -40),
@@ -4245,10 +4357,10 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildStepHeader(
-          'Location',
-          'Where is your business? Customers use this to find you.',
-        ),
+        // _buildStepHeader(
+        //   'Location',
+        //   'Where is your business? Customers use this to find you.',
+        // ),
         Card(
           color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
           shape: RoundedRectangleBorder(
@@ -4304,10 +4416,10 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildStepHeader(
-          'Business Hours & Currency',
-          'Set your working hours; the currency is auto-detected but you can change it.',
-        ),
+        // _buildStepHeader(
+        //   'Business Hours & Currency',
+        //   'Set your working hours; the currency is auto-detected but you can change it.',
+        // ),
         // ✅ NEW: only for countries with more than one timezone
         _buildTimezoneSelector(),
         _buildBusinessHoursCard(),
@@ -4613,54 +4725,64 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
       );
     }
 
-    return Scaffold(
-      backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
-      appBar: AppBar(
-        title: const Text(
-          'Create New Business',
-          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+    // ✅ PopScope: phone back button, browser back button and the app bar
+    // arrow all go through _handleBack().
+    //   canPop: false → the screen is never closed automatically
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        _handleBack();
+      },
+      child: Scaffold(
+        backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
+        appBar: AppBar(
+          title: const Text(
+            'Create New Business',
+            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+          ),
+          backgroundColor: AppTheme.primary,
+          foregroundColor: Colors.white,
+          elevation: 0,
+          centerTitle: isWeb,
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back, color: Colors.white),
+            onPressed: _handleBack,
+            tooltip: 'Back',
+          ),
         ),
-        backgroundColor: AppTheme.primary,
-        foregroundColor: Colors.white,
-        elevation: 0,
-        centerTitle: isWeb,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back, color: Colors.white),
-          onPressed: () => Navigator.pop(context),
-          tooltip: 'Back',
-        ),
-      ),
-      body: SafeArea(
-        child: Container(
-          color: isDark ? const Color(0xFF121212) : Colors.grey[50],
-          // ✅ FIX: the scroll view now spans the FULL screen width, so the
-          // scrollbar sits at the far-right edge of the screen. The max-width
-          // centering (1000px on web) is applied INSIDE the scroll view, so
-          // the content layout looks exactly the same as before.
-          child: SingleChildScrollView(
-            child: Center(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxWidth: isWeb ? 1000 : double.infinity,
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _buildStepIndicatorRow(),
-                    Padding(
-                      padding: EdgeInsets.all(isWeb ? 32 : 16),
-                      child: _buildStepContent(),
-                    ),
-                    Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        isWeb ? 32 : 16,
-                        0,
-                        isWeb ? 32 : 16,
-                        isWeb ? 32 : 16,
+        body: SafeArea(
+          child: Container(
+            color: isDark ? const Color(0xFF121212) : Colors.grey[50],
+            // ✅ FIX: the scroll view now spans the FULL screen width, so the
+            // scrollbar sits at the far-right edge of the screen. The max-width
+            // centering (1000px on web) is applied INSIDE the scroll view, so
+            // the content layout looks exactly the same as before.
+            child: SingleChildScrollView(
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: isWeb ? 1000 : double.infinity,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _buildStepIndicatorRow(),
+                      Padding(
+                        padding: EdgeInsets.all(isWeb ? 32 : 16),
+                        child: _buildStepContent(),
                       ),
-                      child: _buildStepActions(),
-                    ),
-                  ],
+                      Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          isWeb ? 32 : 16,
+                          0,
+                          isWeb ? 32 : 16,
+                          isWeb ? 32 : 16,
+                        ),
+                        child: _buildStepActions(),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),

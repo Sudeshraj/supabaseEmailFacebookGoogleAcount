@@ -21,6 +21,14 @@ import 'package:geolocator/geolocator.dart';
 // EDIT BUSINESS SCREEN (class name EditSalonScreen is unchanged)
 // View + Edit modes
 //
+// BACK BUTTON (browser / phone / app bar arrow) — EDIT MODE
+//  - Step 2, 3 → goes to the PREVIOUS step (changes are kept)
+//  - Step 1 + unsaved changes → asks "Discard changes?" first
+//      Discard → back to VIEW mode (changes thrown away)
+//  - Step 1 + no changes → back to VIEW mode directly
+//  - The Cancel (X) button asks the same question when there are changes.
+//  - VIEW mode: back leaves the screen as before.
+//
 // TIME MODEL
 //  - The business timezone is fixed (it is chosen when the business is
 //    created). Every calculation of the business uses it.
@@ -71,10 +79,15 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
   // ==================== MODE ====================
   bool _isEditMode = false;
 
+  // ==================== BACK BUTTON ====================
+  bool _isDiscardDialogOpen = false;
+  // what the form looked like when edit mode was opened
+  String _editSnapshot = '';
+
   // ==================== STEP MANAGEMENT ====================
   int _currentStep = 0;
   int _furthestStep = 0;
-  static const int _totalSteps = 3;
+  // static const int _totalSteps = 3;
 
   // Basic info controllers
   final TextEditingController _nameController = TextEditingController();
@@ -233,6 +246,158 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
 
   late bool _isWeb;
   late bool _isDark;
+
+  // ============================================
+  // ✅ BACK BUTTON HANDLING (EDIT MODE)
+  // ============================================
+
+  String _fmtTod(TimeOfDay? t) => t == null ? '-' : '${t.hour}:${t.minute}';
+
+  /// One string that describes everything the owner can change in edit mode.
+  /// Compared with _editSnapshot (taken when edit mode was opened) to know
+  /// if there is anything to lose.
+  String _formSnapshot() {
+    return [
+      _nameController.text.trim(),
+      _descriptionController.text.trim(),
+      _addressController.text.trim(),
+      _provinceController.text.trim(),
+      _districtController.text.trim(),
+      _cityController.text.trim(),
+      _phoneController.text.trim(),
+      _phoneIso,
+      _emailController.text.trim(),
+      _countryIso,
+      '${_selectedBusinessTypeId ?? ''}',
+      '$_nonSexualConfirmed',
+      '${_licenceFile != null}',
+      '${_latitude ?? ''}',
+      '${_longitude ?? ''}',
+      _mapUrlController.text.trim(),
+      _fmtTod(_openTimeLocal),
+      _fmtTod(_closeTimeLocal),
+      _salonCurrencyCode,
+      '${_logoWebBytes?.length ?? 0}',
+      _logoFile?.path ?? '',
+      '$_logoRemoved',
+      '${_coverWebBytes?.length ?? 0}',
+      _coverFile?.path ?? '',
+      '$_coverRemoved',
+    ].join('|');
+  }
+
+  bool get _hasUnsavedChanges =>
+      _isEditMode && _formSnapshot() != _editSnapshot;
+
+  /// "Discard changes?" dialog. true = discard, false = keep editing.
+  Future<bool> _confirmDiscard() async {
+    if (_isDiscardDialogOpen) return false;
+    _isDiscardDialogOpen = true;
+
+    final isDark = _isDark;
+    final discard = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        icon: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: Colors.orange.withValues(alpha: 0.15),
+            shape: BoxShape.circle,
+          ),
+          child: const Icon(
+            Icons.warning_amber_rounded,
+            size: 36,
+            color: Colors.orange,
+          ),
+        ),
+        title: Text(
+          'Discard changes?',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            color: isDark ? Colors.white : Colors.black87,
+          ),
+        ),
+        content: Text(
+          'If you go back now, the changes you made will be removed.',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 14,
+            color: isDark ? Colors.white70 : Colors.grey[700],
+          ),
+        ),
+        actionsAlignment: MainAxisAlignment.center,
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Keep Editing'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+            child: const Text('Discard'),
+          ),
+        ],
+      ),
+    );
+
+    _isDiscardDialogOpen = false;
+    return discard == true;
+  }
+
+  /// Phone back button, browser back button and the app bar arrow
+  /// (edit mode only; view mode leaves the screen normally).
+  Future<void> _handleBack() async {
+    if (!_isEditMode) {
+      if (mounted && !_isDeleting) Navigator.pop(context);
+      return;
+    }
+    // never leave while saving / uploading
+    if (_isSaving || _isUploadingLogo || _isUploadingCover) return;
+    if (!mounted) return;
+
+    // later steps: previous step, nothing is lost
+    if (_currentStep > 0) {
+      setState(() => _currentStep--);
+      return;
+    }
+
+    // first step, nothing changed: back to view mode
+    if (!_hasUnsavedChanges) {
+      setState(() {
+        _isEditMode = false;
+        _currentStep = 0;
+        _furthestStep = 0;
+      });
+      return;
+    }
+
+    // first step, changes made: ask first
+    final discard = await _confirmDiscard();
+    if (!mounted) return;
+    if (discard) _cancelEditMode();
+  }
+
+  /// Cancel (X) button in the app bar
+  Future<void> _onCancelPressed() async {
+    if (_isSaving) return;
+    if (!_hasUnsavedChanges) {
+      _cancelEditMode();
+      return;
+    }
+    final discard = await _confirmDiscard();
+    if (!mounted) return;
+    if (discard) _cancelEditMode();
+  }
 
   // ============================================
   // ✅ TIMEZONE DISPLAY HELPERS (with fallback)
@@ -627,6 +792,10 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
       // ✅ Preserve DB currency (don't auto-overwrite!)
       _salonCurrencyCode = _dbCurrencyCode;
       _salonCurrencySymbol = _dbCurrencySymbol;
+
+      // ✅ remember how the form looked when edit mode was opened
+      // (used to know if there are unsaved changes on back)
+      _editSnapshot = _formSnapshot();
     });
   }
 
@@ -635,6 +804,13 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
       _isEditMode = false;
       _currentStep = 0;
       _furthestStep = 0;
+      // the discarded edits of the images must not leak into the next edit
+      _logoFile = null;
+      _logoWebBytes = null;
+      _coverFile = null;
+      _coverWebBytes = null;
+      _logoRemoved = false;
+      _coverRemoved = false;
     });
     _loadAllData();
   }
@@ -1311,8 +1487,6 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
     if (_isConfirmDialogOpen) return;
     _isConfirmDialogOpen = true;
 
-    final phoneE164 = _buildE164();
-
     // bookings that the NEW hours would leave outside the business hours
     final hoursWarning = await _buildHoursImpactWarning();
     if (!mounted) {
@@ -1325,13 +1499,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
       title: "Save Changes?",
       message:
           '$hoursWarning'
-          'Do you want to save changes to "${_nameController.text.trim()}"?\n\n'
-          '${_selectedBusinessTypeName != null ? 'Type: $_selectedBusinessTypeName\n' : ''}'
-          'Location: ${_titleCase(_cityController.text)}, $_countryName\n'
-          '${phoneE164 != null ? 'Phone: $phoneE164\n' : ''}'
-          'Business Timezone: $_salonTimezone\n'
-          'Business hours: ${_openTimeLocal!.format(context)} - ${_closeTimeLocal!.format(context)}\n'
-          'Currency: $_salonCurrencyCode ($_salonCurrencySymbol)',
+          'Do you want to save changes to "${_nameController.text.trim()}"?',
       isError: false,
       buttonText: "Save",
       buttonIcon: Icons.save,
@@ -1544,6 +1712,13 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
         _isEditMode = false;
         _currentStep = 0;
         _furthestStep = 0;
+        // saved: the picked images are now stored, clear the pending ones
+        _logoFile = null;
+        _logoWebBytes = null;
+        _coverFile = null;
+        _coverWebBytes = null;
+        _logoRemoved = false;
+        _coverRemoved = false;
       });
 
       await _loadAllData();
@@ -1729,43 +1904,43 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
   // SHARED WIDGETS
   // ============================================
 
-  Widget _buildStepHeader(String title, String subtitle) {
-    final isDark = _isDark;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'STEP ${_currentStep + 1} OF $_totalSteps',
-            style: const TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              color: AppTheme.primary,
-              letterSpacing: 1.2,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            title,
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.bold,
-              color: isDark ? Colors.white : Colors.black87,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            subtitle,
-            style: TextStyle(
-              fontSize: 13,
-              color: isDark ? Colors.white60 : Colors.grey[600],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  // Widget _buildStepHeader(String title, String subtitle) {
+  //   final isDark = _isDark;
+  //   return Padding(
+  //     padding: const EdgeInsets.only(bottom: 16),
+  //     child: Column(
+  //       crossAxisAlignment: CrossAxisAlignment.start,
+  //       children: [
+  //         Text(
+  //           'STEP ${_currentStep + 1} OF $_totalSteps',
+  //           style: const TextStyle(
+  //             fontSize: 12,
+  //             fontWeight: FontWeight.w700,
+  //             color: AppTheme.primary,
+  //             letterSpacing: 1.2,
+  //           ),
+  //         ),
+  //         const SizedBox(height: 6),
+  //         Text(
+  //           title,
+  //           style: TextStyle(
+  //             fontSize: 20,
+  //             fontWeight: FontWeight.bold,
+  //             color: isDark ? Colors.white : Colors.black87,
+  //           ),
+  //         ),
+  //         const SizedBox(height: 4),
+  //         Text(
+  //           subtitle,
+  //           style: TextStyle(
+  //             fontSize: 13,
+  //             color: isDark ? Colors.white60 : Colors.grey[600],
+  //           ),
+  //         ),
+  //       ],
+  //     ),
+  //   );
+  // }
 
   Widget _buildInfoBanner(String message, IconData icon, Color color) {
     final isDark = _isDark;
@@ -5113,10 +5288,10 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildStepHeader(
-          'Review & Save',
-          'Check everything below, then tap "Save Changes" to finish.',
-        ),
+        // _buildStepHeader(
+        //   'Review & Save',
+        //   'Check everything below, then tap "Save Changes" to finish.',
+        // ),
         _buildReviewTile(
           icon: Icons.store,
           title: 'Business Name',
@@ -5182,10 +5357,10 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildStepHeader(
-          'Basic & Contact Information',
-          'Edit your business\'s core details and how customers can reach you.',
-        ),
+        // _buildStepHeader(
+        //   'Basic & Contact Information',
+        //   'Edit your business\'s core details and how customers can reach you.',
+        // ),
         _buildCoverSection(),
         Transform.translate(
           offset: const Offset(16, -40),
@@ -5346,10 +5521,10 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildStepHeader(
-          'Business Hours & Currency',
-          'Edit your working hours. Times are the business\'s own time ($_salonTimezone).',
-        ),
+        // _buildStepHeader(
+        //   'Business Hours & Currency',
+        //   'Edit your working hours. Times are the business\'s own time ($_salonTimezone).',
+        // ),
         _buildBusinessHoursCard(),
         const SizedBox(height: 16),
         _buildCurrencyCard(),
@@ -5728,61 +5903,72 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
       );
     }
 
-    return Scaffold(
-      backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
-      appBar: _isEditMode
-          ? AppBar(
-              title: Text(
-                'Edit Business',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              backgroundColor: AppTheme.primary,
-              foregroundColor: Colors.white,
-              elevation: 0,
-              centerTitle: isWeb,
-              leading: IconButton(
-                icon: const Icon(Icons.arrow_back, color: Colors.white),
-                onPressed: () => Navigator.pop(context),
-                tooltip: 'Back',
-              ),
-              actions: [
-                IconButton(
-                  icon: const Icon(Icons.close, color: Colors.white),
-                  tooltip: 'Cancel',
-                  onPressed: _isSaving ? null : _cancelEditMode,
-                ),
-                IconButton(
-                  icon: const Icon(Icons.save, color: Colors.white),
-                  tooltip: 'Save',
-                  onPressed: _isSaving ? null : _onSavePressed,
-                ),
-              ],
-            )
-          : null,
-      body: SafeArea(
-        top: _isEditMode,
-        child: Container(
-          color: isDark ? const Color(0xFF121212) : Colors.grey[50],
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              isWeb ? _buildWebBody(isWeb) : _buildMobileBody(isWeb),
-              // ✅ WEB view mode: back button at the far-left edge of the
-              // SCREEN (edit mode already has it in the AppBar)
-              if (isWeb && !_isEditMode)
-                Positioned(
-                  top: MediaQuery.paddingOf(context).top + 12,
-                  left: 16,
-                  child: _buildViewCircleButton(
-                    icon: Icons.arrow_back,
-                    tooltip: 'Back',
-                    onTap: () => Navigator.pop(context),
+    // ✅ PopScope:
+    //   VIEW mode → canPop: true  (back leaves the screen as before)
+    //   EDIT mode → canPop: false (phone / browser back → _handleBack():
+    //               previous step, or "Discard changes?" on the first step)
+    return PopScope(
+      canPop: !_isEditMode,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        _handleBack();
+      },
+      child: Scaffold(
+        backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
+        appBar: _isEditMode
+            ? AppBar(
+                title: const Text(
+                  'Edit Business',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
                   ),
                 ),
-            ],
+                backgroundColor: AppTheme.primary,
+                foregroundColor: Colors.white,
+                elevation: 0,
+                centerTitle: isWeb,
+                leading: IconButton(
+                  icon: const Icon(Icons.arrow_back, color: Colors.white),
+                  onPressed: _handleBack,
+                  tooltip: 'Back',
+                ),
+                actions: [
+                  IconButton(
+                    icon: const Icon(Icons.close, color: Colors.white),
+                    tooltip: 'Cancel',
+                    onPressed: _isSaving ? null : _onCancelPressed,
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.save, color: Colors.white),
+                    tooltip: 'Save',
+                    onPressed: _isSaving ? null : _onSavePressed,
+                  ),
+                ],
+              )
+            : null,
+        body: SafeArea(
+          top: _isEditMode,
+          child: Container(
+            color: isDark ? const Color(0xFF121212) : Colors.grey[50],
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                isWeb ? _buildWebBody(isWeb) : _buildMobileBody(isWeb),
+                // ✅ WEB view mode: back button at the far-left edge of the
+                // SCREEN (edit mode already has it in the AppBar)
+                if (isWeb && !_isEditMode)
+                  Positioned(
+                    top: MediaQuery.paddingOf(context).top + 12,
+                    left: 16,
+                    child: _buildViewCircleButton(
+                      icon: Icons.arrow_back,
+                      tooltip: 'Back',
+                      onTap: () => Navigator.pop(context),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
