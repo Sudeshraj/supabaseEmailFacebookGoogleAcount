@@ -23,6 +23,7 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:universal_platform/universal_platform.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../subscription/providers/subscription_provider.dart';
 import '../../services/session_manager.dart';
@@ -113,6 +114,9 @@ class _OwnerDashboardState extends State<OwnerDashboard>
   bool _hasBarbers = false;
   bool _hasBarberSchedule = false;
   bool _hasHolidays = false;
+
+  /// ✅ step_key -> YouTube link (from the `setup_videos` table)
+  Map<String, String> _setupVideos = {};
 
   final supabase = Supabase.instance.client;
 
@@ -1587,6 +1591,8 @@ class _OwnerDashboardState extends State<OwnerDashboard>
         debugPrint('⚠️ Onboarding status error (non-critical): $e');
       }
 
+      await _loadSetupVideos();
+
       await _loadNotificationCount();
       debugPrint('✅ Notification count loaded');
 
@@ -2019,6 +2025,46 @@ class _OwnerDashboardState extends State<OwnerDashboard>
       });
     } catch (e) {
       debugPrint('❌ Onboarding error: $e');
+    }
+  }
+
+  // ============================================================
+  // ✅ SETUP HELP VIDEOS
+  // ============================================================
+
+  Future<void> _loadSetupVideos() async {
+    try {
+      final rows = await supabase
+          .from('setup_videos')
+          .select('step_key, youtube_url');
+      if (!mounted) return;
+      setState(() {
+        _setupVideos = {
+          for (final r in rows)
+            if ((r['youtube_url'] as String?)?.trim().isNotEmpty ?? false)
+              r['step_key'] as String: (r['youtube_url'] as String).trim(),
+        };
+      });
+    } catch (e) {
+      debugPrint('⚠️ Setup videos not loaded: $e');
+    }
+  }
+
+  /// Opens the YouTube app if installed, otherwise the browser / a new tab.
+  Future<void> _openSetupVideo(String url) async {
+    bool opened = false;
+    try {
+      opened = await launchUrl(
+        Uri.parse(url),
+        mode: LaunchMode.externalApplication,
+      );
+    } catch (e) {
+      debugPrint('❌ Could not open video: $e');
+    }
+    if (!opened && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not open the video.')),
+      );
     }
   }
 
@@ -3161,456 +3207,257 @@ class _OwnerDashboardState extends State<OwnerDashboard>
   // ✅ STEP FLOW
   // ============================================================
 
+  /// ✅ Shows ONLY the next setup step: the guide (image) + one animated button.
   Widget _buildStepFlow() {
-    final steps = [
-      {
-        'label': 'Create Salon',
-        'subtitle': 'Set up your profile',
-        'isCompleted': _hasSalon,
-        'onTap': _navigateToCreateSalon,
-        'icon': Icons.storefront_outlined,
-        'locked': false,
-      },
-      {
-        'label': 'Add Services',
-        'subtitle': 'Services & pricing',
-        'isCompleted': _hasServices,
-        'onTap': _navigateToAddService,
-        'icon': Icons.content_cut_outlined,
-        'locked': !_hasSalon,
-      },
-      {
-        'label': 'Add Barbers',
-        'subtitle': 'Your team',
-        'isCompleted': _hasBarbers,
-        'onTap': _navigateToAddBarber,
-        'icon': Icons.people_outline,
-        'locked': !_hasSalon,
-      },
-      {
-        'label': 'Set Schedules',
-        'subtitle': 'Working hours',
-        'isCompleted': _hasBarberSchedule,
-        'onTap': _navigateToBarberSchedule,
-        'icon': Icons.calendar_month_outlined,
-        'locked': !_hasBarbers,
-      },
-      {
-        'label': 'Set Holidays',
-        'subtitle': 'Days off',
-        'isCompleted': _hasHolidays,
-        'onTap': _viewSalonHolidays,
-        'icon': Icons.wb_sunny_outlined,
-        'locked': !_hasSalon,
-      },
-    ];
-
-    final nextIdx = steps.indexWhere(
-      (s) => !(s['isCompleted'] as bool) && !(s['locked'] as bool? ?? false),
-    );
-    const primary = AppTheme.primary;
-    const green = Color(0xFF22C55E);
-    final pct = _totalSteps == 0 ? 0.0 : _completedSteps / _totalSteps;
-
-    final screenWidth = MediaQuery.sizeOf(context).width;
-    final isDesktop = screenWidth > 800;
-    final isDark = context.isDarkMode;
-
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-        borderRadius: BorderRadius.circular(20),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.06),
-            blurRadius: 20.0,
-            offset: const Offset(0, 4),
+    final steps =
+        <
+          ({
+            String key,
+            String label,
+            bool done,
+            bool locked,
+            VoidCallback onTap,
+          })
+        >[
+          (
+            key: 'create_salon',
+            label: 'Create Salon',
+            done: _hasSalon,
+            locked: false,
+            onTap: _navigateToCreateSalon,
           ),
-        ],
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+          (
+            key: 'add_services',
+            label: 'Add Services',
+            done: _hasServices,
+            locked: !_hasSalon,
+            onTap: _navigateToAddService,
+          ),
+          (
+            key: 'add_barbers',
+            label: 'Add Barbers',
+            done: _hasBarbers,
+            locked: !_hasSalon,
+            onTap: _navigateToAddBarber,
+          ),
+          (
+            key: 'set_schedules',
+            label: 'Set Schedules',
+            done: _hasBarberSchedule,
+            locked: !_hasBarbers,
+            onTap: _navigateToBarberSchedule,
+          ),
+          (
+            key: 'set_holidays',
+            label: 'Set Holidays',
+            done: _hasHolidays,
+            locked: !_hasSalon,
+            onTap: _viewSalonHolidays,
+          ),
+        ];
+
+    final nextIdx = steps.indexWhere((s) => !s.done && !s.locked);
+    if (nextIdx < 0) return const SizedBox.shrink();
+
+    final step = steps[nextIdx];
+    final isDark = context.isDarkMode;
+    final videoUrl = _setupVideos[step.key];
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: Row(
             children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: primary,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: const Icon(
-                  Icons.rocket_launch_outlined,
-                  color: Colors.white,
-                  size: 20,
-                ),
+              // ✅ Guide pointing at the button
+              Image.asset(
+                'assets/images/setup_guide.webp',
+                height: 250,
+                fit: BoxFit.contain,
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 8),
               Expanded(
                 child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      'Salon Setup',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                        color: isDark ? Colors.white : const Color(0xFF1A1A1A),
+                    _buildStepLabel(
+                      number: nextIdx + 1,
+                      hint: 'Click here',
+                      isDark: isDark,
+                    ),
+                    const SizedBox(height: 6),
+                    // ✅ The only animated element
+                    ScaleTransition(
+                      scale: _pulseAnim,
+                      child: _buildStepButton(
+                        text: nextIdx == 0 ? 'START NOW' : step.label,
+                        onTap: step.onTap,
                       ),
                     ),
-                    Text(
-                      '$_completedSteps of $_totalSteps steps complete',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: isDark
-                            ? Colors.white60
-                            : const Color(0xFF9CA3AF),
+                    // ✅ Help video for this step (hidden until a link exists)
+                    if (videoUrl != null) ...[
+                      const SizedBox(height: 10),
+                      TextButton.icon(
+                        onPressed: () => _openSetupVideo(videoUrl),
+                        icon: const Icon(
+                          Icons.play_circle_fill,
+                          color: Color(0xFFFF0000),
+                          size: 24,
+                        ),
+                        label: const Text('Watch how on YouTube'),
+                        style: TextButton.styleFrom(
+                          foregroundColor: isDark
+                              ? Colors.white
+                              : const Color(0xFF1A1A1A),
+                        ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
               ),
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 5,
-                ),
-                decoration: BoxDecoration(
-                  color: pct == 1.0
-                      ? green.withValues(alpha: 0.12)
-                      : primary.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Text(
-                  '${(pct * 100).round()}%',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: pct == 1.0 ? green : primary,
-                  ),
-                ),
-              ),
+              const SizedBox(width: 10),
+              // ✅ Vertical progress: fills as steps are completed
+              _buildStepProgressBar(total: steps.length, isDark: isDark),
             ],
           ),
-          const SizedBox(height: 14),
-          TweenAnimationBuilder<double>(
-            tween: Tween<double>(begin: 0, end: pct),
-            duration: const Duration(milliseconds: 600),
+        ),
+      ),
+    );
+  }
+
+  /// One segment per step, filled from the bottom up.
+  Widget _buildStepProgressBar({required int total, required bool isDark}) {
+    const green = Color(0xFF22C55E);
+    final empty = isDark ? Colors.white12 : const Color(0xFFE5E7EB);
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var i = total - 1; i >= 0; i--)
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 500),
             curve: Curves.easeOut,
-            builder: (context, value, _) => Stack(
-              children: [
-                Container(
-                  height: 7,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF3F4F6),
-                    borderRadius: BorderRadius.circular(99),
-                  ),
-                ),
-                FractionallySizedBox(
-                  widthFactor: value,
-                  child: Container(
-                    height: 7,
-                    decoration: BoxDecoration(
-                      color: value >= 1.0 ? green : primary,
-                      borderRadius: BorderRadius.circular(99),
-                    ),
-                  ),
-                ),
-              ],
+            width: 12,
+            height: 40,
+            margin: const EdgeInsets.only(bottom: 4),
+            decoration: BoxDecoration(
+              color: i < _completedSteps ? green : empty,
+              borderRadius: BorderRadius.circular(99),
             ),
           ),
-          const SizedBox(height: 22),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            physics: const BouncingScrollPhysics(),
-            child: Builder(
-              builder: (context) {
-                const arrowSlot = 16.0;
-                final cardWidth = isDesktop ? 96.0 : 80.0;
-                return Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: List.generate(steps.length, (i) {
-                    final step = steps[i];
-                    final isCompleted = step['isCompleted'] as bool;
-                    final isLocked = step['locked'] as bool? ?? false;
-                    final isActive = !isCompleted && !isLocked;
-                    final isNext = i == nextIdx;
-                    return Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        _buildStepCard(
-                          label: step['label'] as String,
-                          subtitle: step['subtitle'] as String,
-                          icon: step['icon'] as IconData,
-                          isCompleted: isCompleted,
-                          isLocked: isLocked,
-                          isActive: isActive,
-                          isNext: isNext,
-                          cardWidth: cardWidth,
-                          onTap: isActive
-                              ? step['onTap'] as VoidCallback?
-                              : null,
-                        ),
-                        if (i < steps.length - 1)
-                          SizedBox(
-                            width: arrowSlot,
-                            child: Center(
-                              child: Icon(
-                                Icons.arrow_forward_ios_rounded,
-                                size: 10,
-                                color: isCompleted
-                                    ? green.withValues(alpha: 0.7)
-                                    : const Color(0xFFE0E0E0),
-                              ),
-                            ),
-                          ),
-                      ],
-                    );
-                  }),
-                );
-              },
-            ),
+        const SizedBox(height: 4),
+        Text(
+          '$_completedSteps/$total',
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            color: isDark ? Colors.white70 : const Color(0xFF4B5563),
           ),
-          if (_completedSteps > 0 &&
-              _completedSteps < _totalSteps &&
-              nextIdx >= 0)
-            Padding(
-              padding: const EdgeInsets.only(top: 16),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildStepLabel({
+    required int number,
+    required String hint,
+    required bool isDark,
+  }) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 8, 18, 8),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
+        borderRadius: BorderRadius.circular(8),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.08),
+            blurRadius: 12.0,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Container(
+        padding: const EdgeInsets.only(left: 8),
+        decoration: const BoxDecoration(
+          border: Border(left: BorderSide(color: AppTheme.primary, width: 3)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Step $number',
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+                color: isDark ? Colors.white : const Color(0xFF1A1A1A),
+              ),
+            ),
+            Text(
+              hint,
+              style: TextStyle(
+                fontSize: 12,
+                color: isDark ? Colors.white70 : const Color(0xFF4B5563),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStepButton({required String text, required VoidCallback onTap}) {
+    final radius = BorderRadius.circular(99);
+
+    return Container(
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: AppTheme.primary.withValues(alpha: 0.1),
+        borderRadius: radius,
+        boxShadow: [
+          BoxShadow(
+            color: AppTheme.primary.withValues(alpha: 0.18),
+            blurRadius: 24.0,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Material(
+        color: AppTheme.primary,
+        borderRadius: radius,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: radius,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Container(
-                    width: 6,
-                    height: 6,
-                    decoration: const BoxDecoration(
-                      color: primary,
-                      shape: BoxShape.circle,
+                  Text(
+                    text.toUpperCase(),
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      'Up next:  ${steps[nextIdx]['label'] as String}',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: primary,
-                        fontWeight: FontWeight.w500,
-                      ),
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                  const Icon(
+                    Icons.arrow_forward_ios_rounded,
+                    size: 14,
+                    color: Colors.white,
                   ),
                 ],
               ),
             ),
-          if (_completedSteps == _totalSteps)
-            TweenAnimationBuilder<double>(
-              tween: Tween<double>(begin: 0, end: 1),
-              duration: const Duration(milliseconds: 500),
-              curve: Curves.easeOutBack,
-              builder: (context, v, _) => Transform.scale(
-                scale: v,
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 18),
-                  child: Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(
-                      vertical: 13,
-                      horizontal: 16,
-                    ),
-                    decoration: BoxDecoration(
-                      color: green,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          Icons.celebration_outlined,
-                          color: Colors.white,
-                          size: 18,
-                        ),
-                        SizedBox(width: 8),
-                        Flexible(
-                          child: Text(
-                            'Your salon is ready to launch! 🎉',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildStepCard({
-    required String label,
-    required String subtitle,
-    required IconData icon,
-    required bool isCompleted,
-    required bool isLocked,
-    required bool isActive,
-    required bool isNext,
-    required double cardWidth,
-    VoidCallback? onTap,
-  }) {
-    const primary = AppTheme.primary;
-    const green = Color(0xFF22C55E);
-    final Color circleBg = isCompleted
-        ? green
-        : isActive
-        ? primary
-        : const Color(0xFFE5E7EB);
-    final Color labelColor = isCompleted
-        ? const Color(0xFF15803D)
-        : isActive
-        ? const Color(0xFF1A1A1A)
-        : const Color(0xFFB0B5BF);
-    final Color subtitleColor = isCompleted
-        ? green.withValues(alpha: 0.8)
-        : isActive
-        ? const Color(0xFF6B7280)
-        : const Color(0xFFD1D5DB);
-
-    Widget card = AnimatedContainer(
-      duration: const Duration(milliseconds: 250),
-      width: cardWidth,
-      padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 4),
-      decoration: BoxDecoration(
-        color: isCompleted
-            ? green.withValues(alpha: 0.06)
-            : isNext
-            ? primary.withValues(alpha: 0.07)
-            : isActive
-            ? primary.withValues(alpha: 0.04)
-            : const Color(0xFFFAFAFA),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: isCompleted
-              ? green.withValues(alpha: 0.4)
-              : isNext
-              ? primary.withValues(alpha: 0.65)
-              : isActive
-              ? primary.withValues(alpha: 0.3)
-              : const Color(0xFFEEEEEE),
-          width: isNext
-              ? 1.8
-              : isActive
-              ? 1.5
-              : 1.0,
+          ),
         ),
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(color: circleBg, shape: BoxShape.circle),
-            child: Center(
-              child: isCompleted
-                  ? const Icon(
-                      Icons.check_rounded,
-                      color: Colors.white,
-                      size: 22,
-                    )
-                  : isLocked
-                  ? const Icon(
-                      Icons.lock_outline_rounded,
-                      color: Color(0xFFADB5BD),
-                      size: 18,
-                    )
-                  : Icon(icon, color: Colors.white, size: 20),
-            ),
-          ),
-          const SizedBox(height: 9),
-          Text(
-            label,
-            textAlign: TextAlign.center,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-              color: labelColor,
-              height: 1.2,
-            ),
-          ),
-          const SizedBox(height: 3),
-          Text(
-            subtitle,
-            textAlign: TextAlign.center,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 9, color: subtitleColor, height: 1.2),
-          ),
-          const SizedBox(height: 8),
-          _buildStatusChip(
-            isCompleted: isCompleted,
-            isLocked: isLocked,
-            isNext: isNext,
-          ),
-        ],
-      ),
-    );
-    if (isNext) card = ScaleTransition(scale: _pulseAnim, child: card);
-    return GestureDetector(
-      onTap: onTap,
-      behavior: HitTestBehavior.opaque,
-      child: card,
     );
   }
-
-  Widget _buildStatusChip({
-    required bool isCompleted,
-    required bool isLocked,
-    required bool isNext,
-  }) {
-    if (isCompleted) {
-      return _chip('Done', const Color(0xFF16A34A), const Color(0xFFDCFCE7));
-    }
-    if (isLocked) {
-      return _chip('Locked', const Color(0xFFADB5BD), const Color(0xFFF3F4F6));
-    }
-    if (isNext) {
-      return _chip('Do This', AppTheme.primary, const Color(0xFFFFEDF1));
-    }
-    return _chip('Pending', AppTheme.primary, const Color(0xFFFFEDF1));
-  }
-
-  Widget _chip(String text, Color textColor, Color bgColor) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-    decoration: BoxDecoration(
-      color: bgColor,
-      borderRadius: BorderRadius.circular(99),
-    ),
-    child: Text(
-      text,
-      style: TextStyle(
-        fontSize: 9,
-        fontWeight: FontWeight.w600,
-        color: textColor,
-      ),
-    ),
-  );
 }
 
 // ============================================================

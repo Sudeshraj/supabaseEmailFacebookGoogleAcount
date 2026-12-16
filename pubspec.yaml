@@ -2,7 +2,7 @@ name: flutter_application_1
 description: "Beautibooker - Salon Booking App"
 publish_to: 'none'
 
-version: 1.0.0+17
+version: 1.0.0+18
 
 environment:
   sdk: ^3.12.2
@@ -171,6 +171,7 @@ flutter:
     - assets/images/roles/barber_1.webp
     - assets/images/roles/barber_2.webp
     - assets/images/roles/barber_3.webp
+    - assets/images/setup_guide.webp
  
   
   # fonts:
