@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -23,6 +24,19 @@ class SalonProfileScreen extends StatefulWidget {
 
 class _SalonProfileScreenState extends State<SalonProfileScreen> {
   final supabase = Supabase.instance.client;
+
+  /// Starts as the map passed in, then filled with the full row from the DB
+  /// (some callers, e.g. "My Businesses", pass only a few columns).
+  late final Map<String, dynamic> _salon = Map<String, dynamic>.from(
+    widget.salon,
+  );
+
+  /// rebuilds the "All Offers" bottom sheet (it is a separate route)
+  final ValueNotifier<int> _offersTick = ValueNotifier<int>(0);
+
+  bool _userCheckFailed = false;
+  bool _isTogglingFollow = false;
+  bool _menuLoadFailed = false;
 
   // ✅ Web scroll controller (scrollbar at the far-right screen edge)
   final ScrollController _scrollController = ScrollController();
@@ -119,6 +133,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
   @override
   void dispose() {
     _scrollController.dispose();
+    _offersTick.dispose();
     super.dispose();
   }
 
@@ -163,7 +178,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
     }
 
     try {
-      final salonId = widget.salon['id'];
+      final salonId = _salon['id'];
       if (salonId == null) {
         if (!mounted) return;
         await _loadExchangeRate();
@@ -176,7 +191,11 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
 
       final response = await supabase
           .from('salons')
-          .select('timezone, currency_code, review_status')
+          .select(
+            'name, address, phone, email, description, logo_url, cover_url, '
+            'open_time, close_time, timezone, currency_code, currency_symbol, '
+            'review_status, country_code',
+          )
           .eq('id', salonId is int ? salonId : int.parse(salonId.toString()))
           .maybeSingle();
 
@@ -188,6 +207,10 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
           : response['review_status'] != 'approved';
 
       if (response != null) {
+        response.forEach((key, value) {
+          if (value != null) _salon[key] = value;
+        });
+
         final tz = response['timezone'] as String?;
         if (tz != null && tz.isNotEmpty) {
           _salonTimezone = tz;
@@ -269,6 +292,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
 
   Future<void> _loadUserStatus() async {
     try {
+      _userCheckFailed = false;
       final user = supabase.auth.currentUser;
       if (user == null) {
         if (!mounted) return;
@@ -333,28 +357,54 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
       debugPrint('❌ Error loading user status: $e');
       if (!mounted) return;
       setState(() {
+        _userCheckFailed = true; // network problem, NOT an inactive account
         _isUserActive = false;
         _isUserLoaded = true;
       });
     }
   }
 
+  /// true only for an active customer; shows the right message otherwise
+  Future<bool> _ensureActiveUser() async {
+    if (!_isUserLoaded || _userCheckFailed) {
+      final retrying = _userCheckFailed;
+      await _loadUserStatus();
+      if (retrying && !_userCheckFailed) await _checkIfFollowing();
+    }
+    if (!mounted) return false;
+    if (_userCheckFailed) {
+      _showSnackBar(
+        'Could not check your account. Check your connection and try again.',
+        Colors.orange,
+      );
+      return false;
+    }
+    if (!_isUserActive) {
+      _showSnackBar(
+        'Your account is not active. Please contact support.',
+        Colors.red,
+      );
+      return false;
+    }
+    return true;
+  }
+
   // ==================== TIMEZONE CONVERSION ====================
 
   void _convertSalonHoursToLocal() {
     try {
-      final openTimeUtc = widget.salon['open_time']?.toString() ?? '09:00:00';
-      final closeTimeUtc = widget.salon['close_time']?.toString() ?? '18:00:00';
+      final openTimeUtc = _salon['open_time']?.toString() ?? '09:00:00';
+      final closeTimeUtc = _salon['close_time']?.toString() ?? '18:00:00';
 
       _openTimeLocal = _utcToSalonTimeString(openTimeUtc);
       _closeTimeLocal = _utcToSalonTimeString(closeTimeUtc);
     } catch (e) {
       debugPrint('❌ Error converting hours: $e');
       _openTimeLocal = _formatTimeString(
-        widget.salon['open_time']?.toString() ?? '09:00:00',
+        _salon['open_time']?.toString() ?? '09:00:00',
       );
       _closeTimeLocal = _formatTimeString(
-        widget.salon['close_time']?.toString() ?? '18:00:00',
+        _salon['close_time']?.toString() ?? '18:00:00',
       );
     }
   }
@@ -457,7 +507,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
       final reviews = await supabase
           .from('reviews')
           .select('overall_rating')
-          .eq('salon_id', widget.salon['id'])
+          .eq('salon_id', _salon['id'])
           .eq('status', 'published');
 
       if (!mounted) return;
@@ -491,7 +541,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
       final followers = await supabase
           .from('salon_followers')
           .select('id')
-          .eq('salon_id', widget.salon['id']);
+          .eq('salon_id', _salon['id']);
 
       if (!mounted) return;
       setState(() {
@@ -537,7 +587,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
               service_variants:variant_id (id, salon_gender_id, salon_age_category_id)
             )
           ''')
-          .eq('salon_id', widget.salon['id'])
+          .eq('salon_id', _salon['id'])
           .eq('is_active', true)
           .gte('valid_to', looseToday)
           .order('points_required', ascending: true);
@@ -636,6 +686,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
         _offers = enriched;
         _isLoadingOffers = false;
       });
+      _offersTick.value++;
     } catch (e) {
       debugPrint('Error loading offers: $e');
       if (!mounted) return;
@@ -666,7 +717,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
           .from('salon_followers')
           .select()
           .eq('customer_id', user.id)
-          .eq('salon_id', widget.salon['id'])
+          .eq('salon_id', _salon['id'])
           .maybeSingle();
 
       if (!mounted) return;
@@ -681,42 +732,38 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
   }
 
   Future<void> _toggleFollow() async {
+    if (_isTogglingFollow) return;
+    _isTogglingFollow = true;
     try {
       final user = supabase.auth.currentUser;
       if (user == null) {
-        _showSnackBar('Please login to follow salons', Colors.orange);
+        _showSnackBar('Please login to follow businesses', Colors.orange);
         return;
       }
 
-      if (!_isUserLoaded) {
-        await _loadUserStatus();
-      }
-
-      if (!_isUserActive) {
-        _showSnackBar(
-          'Your account is not active. Please contact support.',
-          Colors.red,
-        );
-        return;
-      }
+      // after a failed check this only refreshes the real follow state
+      final wasFailed = _userCheckFailed;
+      if (!await _ensureActiveUser()) return;
+      if (wasFailed) return;
 
       if (_isFollowing) {
         await supabase
             .from('salon_followers')
             .delete()
             .eq('customer_id', user.id)
-            .eq('salon_id', widget.salon['id']);
+            .eq('salon_id', _salon['id']);
 
         if (!mounted) return;
         setState(() {
           _isFollowing = false;
           _followersCount--;
         });
-        _showSnackBar('Unfollowed ${widget.salon['name']}', Colors.grey);
+        _offersTick.value++;
+        _showSnackBar('Unfollowed ${_salon['name']}', Colors.grey);
       } else {
         await supabase.from('salon_followers').insert({
           'customer_id': user.id,
-          'salon_id': widget.salon['id'],
+          'salon_id': _salon['id'],
         });
 
         if (!mounted) return;
@@ -724,51 +771,150 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
           _isFollowing = true;
           _followersCount++;
         });
-        _showSnackBar('Following ${widget.salon['name']}', Colors.green);
+        _offersTick.value++;
+        _showSnackBar('Following ${_salon['name']}', Colors.green);
       }
     } catch (e) {
       debugPrint('Error toggling follow: $e');
-      _showSnackBar('Error: $e', Colors.red);
+      _showSnackBar('Could not update. Please try again.', Colors.red);
+    } finally {
+      _isTogglingFollow = false;
     }
   }
 
   Future<void> _openWhatsApp() async {
-    if (!_isUserLoaded) {
-      await _loadUserStatus();
-    }
+    if (!await _ensureActiveUser()) return;
 
-    if (!_isUserActive) {
-      _showSnackBar(
-        'Your account is not active. Please contact support.',
-        Colors.red,
-      );
-      return;
-    }
-
-    final phone = widget.salon['phone'];
+    final phone = _salon['phone'];
     if (phone == null || phone.toString().isEmpty) {
       _showSnackBar('Phone number not available', Colors.orange);
       return;
     }
 
-    String cleanPhone = phone.toString().replaceAll(RegExp(r'[^0-9+]'), '');
-    if (!cleanPhone.startsWith('+')) {
-      cleanPhone = '+94$cleanPhone';
+    final number = _toWhatsAppNumber(phone.toString());
+    if (number == null) {
+      _showSnackBar(
+        'This phone number has no country code',
+        Colors.orange,
+      );
+      return;
     }
+    await _openLink(
+      Uri.parse('https://wa.me/$number'),
+      'Could not open WhatsApp',
+    );
+  }
 
-    final whatsappUrl = 'https://wa.me/$cleanPhone';
+  /// salons.country_code -> (dial code, shortest mobile number without it)
+  static const Map<String, (String, int)> _dialCodes = {
+    'LK': ('94', 9),
+    'IN': ('91', 10),
+    'PK': ('92', 10),
+    'BD': ('880', 10),
+    'NP': ('977', 10),
+    'MV': ('960', 7),
+    'AE': ('971', 9),
+    'SA': ('966', 9),
+    'QA': ('974', 8),
+    'KW': ('965', 8),
+    'OM': ('968', 8),
+    'BH': ('973', 8),
+    'SG': ('65', 8),
+    'MY': ('60', 9),
+    'TH': ('66', 9),
+    'ID': ('62', 9),
+    'PH': ('63', 10),
+    'VN': ('84', 9),
+    'CN': ('86', 11),
+    'HK': ('852', 8),
+    'JP': ('81', 10),
+    'KR': ('82', 9),
+    'AU': ('61', 9),
+    'NZ': ('64', 8),
+    'GB': ('44', 10),
+    'IE': ('353', 9),
+    'DE': ('49', 10),
+    'FR': ('33', 9),
+    'IT': ('39', 9),
+    'ES': ('34', 9),
+    'NL': ('31', 9),
+    'CH': ('41', 9),
+    'SE': ('46', 9),
+    'NO': ('47', 8),
+    'DK': ('45', 8),
+    'US': ('1', 10),
+    'CA': ('1', 10),
+    'ZA': ('27', 9),
+    'KE': ('254', 9),
+    'NG': ('234', 10),
+    'EG': ('20', 10),
+    'BR': ('55', 10),
+  };
 
+  /// wa.me needs digits only, starting with the country code.
+  /// Returns null when the country cannot be worked out.
+  String? _toWhatsAppNumber(String phone) {
+    // "+44 (0)20 ..." -> the (0) is not dialled from abroad
+    final raw = phone
+        .replaceAll('(0)', '')
+        .replaceAll(RegExp(r'[^0-9+]'), '');
+    var digits = raw.replaceAll('+', '');
+
+    // already international
+    if (raw.startsWith('+')) return digits;
+    if (digits.startsWith('00')) return digits.substring(2);
+
+    final country = (_salon['country_code']?.toString() ?? 'LK')
+        .trim()
+        .toUpperCase();
+    final entry = _dialCodes[country];
+    if (entry == null) return null;
+    final (dial, minLength) = entry;
+
+    // country code typed without "+"
+    if (digits.startsWith(dial) && digits.length >= dial.length + minLength) {
+      return digits;
+    }
+    // local number: drop the leading 0 (Italy keeps it)
+    if (country != 'IT' && digits.startsWith('0')) {
+      digits = digits.substring(1);
+    }
+    return '$dial$digits';
+  }
+
+  Future<void> _openLink(Uri url, String errorMessage) async {
     try {
-      final Uri url = Uri.parse(whatsappUrl);
-      if (await canLaunchUrl(url)) {
-        await launchUrl(url, mode: LaunchMode.externalApplication);
-      } else {
-        _showSnackBar('WhatsApp is not installed', Colors.orange);
-      }
+      final opened = await launchUrl(url, mode: LaunchMode.externalApplication);
+      if (!opened) _showSnackBar(errorMessage, Colors.orange);
     } catch (e) {
-      debugPrint('Error opening WhatsApp: $e');
-      _showSnackBar('Could not open WhatsApp', Colors.red);
+      debugPrint('Error opening $url: $e');
+      _showSnackBar(errorMessage, Colors.red);
     }
+  }
+
+  void _emailBusiness() {
+    _openLink(
+      Uri(scheme: 'mailto', path: _salon['email'].toString()),
+      'Could not open an email app',
+    );
+  }
+
+  void _openMap() {
+    _openLink(
+      Uri.https('www.google.com', '/maps/search/', {
+        'api': '1',
+        'query': '${_salon['name'] ?? ''} ${_salon['address']}',
+      }),
+      'Could not open maps',
+    );
+  }
+
+  Future<void> _copyBusinessDetails() async {
+    final details = [_salon['name'], _salon['address'], _salon['phone']]
+        .where((v) => v != null && v.toString().isNotEmpty)
+        .join('\n');
+    await Clipboard.setData(ClipboardData(text: details));
+    _showSnackBar('Business details copied', Colors.green);
   }
 
   Future<void> _openReviews() async {
@@ -776,8 +922,8 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
       context,
       MaterialPageRoute(
         builder: (_) => SalonReviewsScreen(
-          salonId: int.parse(widget.salon['id'].toString()),
-          salonName: widget.salon['name']?.toString() ?? 'Salon',
+          salonId: int.parse(_salon['id'].toString()),
+          salonName: _salon['name']?.toString() ?? 'Business',
         ),
       ),
     );
@@ -801,19 +947,9 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
         return;
       }
 
-      if (!_isUserLoaded) {
-        await _loadUserStatus();
-      }
-
-      if (!_isUserActive) {
-        _showSnackBar(
-          'Your account is not active. Please contact support.',
-          Colors.red,
-        );
-        return;
-      }
+      if (!await _ensureActiveUser()) return;
       if (!mounted) return;
-      context.push('/customer/booking-flow', extra: widget.salon);
+      context.push('/customer/booking-flow', extra: _salon);
     } catch (e) {
       debugPrint('❌ Navigation error: $e');
       _showSnackBar('Error starting booking. Please try again.', Colors.red);
@@ -829,21 +965,11 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
         return;
       }
 
-      if (!_isUserLoaded) {
-        await _loadUserStatus();
-      }
-
-      if (!_isUserActive) {
-        _showSnackBar(
-          'Your account is not active. Please contact support.',
-          Colors.red,
-        );
-        return;
-      }
+      if (!await _ensureActiveUser()) return;
 
       if (!mounted) return;
 
-      context.push('/customer/vip-booking', extra: widget.salon);
+      context.push('/customer/vip-booking', extra: _salon);
     } catch (e) {
       debugPrint('❌ VIP navigation error: $e');
       _showSnackBar(
@@ -869,21 +995,11 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
         return;
       }
 
-      if (!_isUserLoaded) {
-        await _loadUserStatus();
-      }
-
-      if (!_isUserActive) {
-        _showSnackBar(
-          'Your account is not active. Please contact support.',
-          Colors.red,
-        );
-        return;
-      }
+      if (!await _ensureActiveUser()) return;
 
       if (!_isFollowing) {
         _showSnackBar(
-          'Please follow ${widget.salon['name'] ?? 'this salon'} to claim offers',
+          'Please follow ${_salon['name'] ?? 'this business'} to claim offers',
           Colors.orange,
         );
         return;
@@ -902,7 +1018,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
       // expired / not started / fully used (salon timezone)
       final block = offerClaimBlock(
         offer,
-        offerSalonToday(widget.salon['timezone']?.toString()),
+        offerSalonToday(_salon['timezone']?.toString()),
       );
       if (block != null) {
         _showSnackBar(block.message, Colors.red);
@@ -917,7 +1033,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
             'get_customer_loyalty_for_salon',
             params: {
               'p_customer_id': user.id,
-              'p_salon_id': widget.salon['id'],
+              'p_salon_id': _salon['id'],
             },
           );
 
@@ -927,7 +1043,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
 
           if (userPoints < pointsRequired) {
             _showSnackBar(
-              'You need $pointsRequired points at this salon to claim',
+              'You need $pointsRequired points at this business to claim',
               Colors.orange,
             );
             return;
@@ -942,6 +1058,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
       if (confirmed != true) return;
 
       setState(() => _claimingOfferIds.add(offerId));
+      _offersTick.value++;
 
       final response = await supabase.rpc(
         'claim_offer',
@@ -950,6 +1067,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
 
       if (!mounted) return;
       setState(() => _claimingOfferIds.remove(offerId));
+      _offersTick.value++;
 
       final result = response is Map ? response : <String, dynamic>{};
       if (result['success'] == true) {
@@ -964,6 +1082,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
       debugPrint('Error claiming offer: $e');
       if (mounted) {
         setState(() => _claimingOfferIds.remove(offerId));
+        _offersTick.value++;
         _showSnackBar('Error claiming offer. Please try again.', Colors.red);
       }
     }
@@ -986,7 +1105,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                 borderRadius: BorderRadius.circular(12),
               ),
               child: Text(
-                offer['image_url'] ?? _getOfferIcon(offer['discount_type']),
+                _offerEmoji(offer),
                 style: const TextStyle(fontSize: 24),
               ),
             ),
@@ -1043,7 +1162,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                         const SizedBox(width: 4),
                         Flexible(
                           child: Text(
-                            '$pointsRequired points required at this salon',
+                            '$pointsRequired points required at this business',
                             style: context.bodySmall.copyWith(
                               color: context.secondaryTextColor,
                             ),
@@ -1087,29 +1206,9 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
     );
   }
 
-  void _showAllOffersDialog() {
-    if (!_isUserLoaded) {
-      _loadUserStatus().then((_) {
-        if (mounted && _isUserActive) {
-          _showAllOffersBottomSheet();
-        } else if (mounted) {
-          _showSnackBar(
-            'Your account is not active. Please contact support.',
-            Colors.red,
-          );
-        }
-      });
-      return;
-    }
-
-    if (!_isUserActive) {
-      _showSnackBar(
-        'Your account is not active. Please contact support.',
-        Colors.red,
-      );
-      return;
-    }
-
+  Future<void> _showAllOffersDialog() async {
+    if (!await _ensureActiveUser()) return;
+    if (!mounted) return;
     _showAllOffersBottomSheet();
   }
 
@@ -1145,13 +1244,16 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
               ),
             ),
             Expanded(
-              child: ListView.builder(
-                controller: scrollController,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                itemCount: _offers.length,
-                itemBuilder: (context, index) => Container(
-                  margin: const EdgeInsets.only(bottom: 12),
-                  child: _buildOfferCard(_offers[index], index),
+              child: ValueListenableBuilder<int>(
+                valueListenable: _offersTick,
+                builder: (context, tick, child) => ListView.builder(
+                  controller: scrollController,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  itemCount: _offers.length,
+                  itemBuilder: (context, index) => Container(
+                    margin: const EdgeInsets.only(bottom: 12),
+                    child: _buildOfferCard(_offers[index], index),
+                  ),
                 ),
               ),
             ),
@@ -1182,6 +1284,13 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
     } else {
       return 'FREE';
     }
+  }
+
+  /// image_url may hold an emoji or a link; never print the link as text
+  String _offerEmoji(Map<String, dynamic> offer) {
+    final raw = offer['image_url']?.toString() ?? '';
+    if (raw.isNotEmpty && !raw.startsWith('http')) return raw;
+    return _getOfferIcon(offer['discount_type']);
   }
 
   String _getOfferIcon(String? discountType) {
@@ -1237,7 +1346,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
       return Scaffold(
         backgroundColor: context.backgroundColor,
         appBar: AppBar(
-          title: const Text('Salon Profile'),
+          title: const Text('Business Profile'),
           backgroundColor: context.primaryColor,
           foregroundColor: Colors.white,
           elevation: 0,
@@ -1248,7 +1357,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
             children: [
               CircularProgressIndicator(color: Color(0xFFFF6B8B)),
               SizedBox(height: 16),
-              Text('Loading timezone...'),
+              Text('Loading...'),
             ],
           ),
         ),
@@ -1385,16 +1494,16 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                   const SizedBox(height: 24),
                   _buildContactSection(),
                   const SizedBox(height: 16),
-                  if (widget.salon['id'] != null)
+                  if (_salon['id'] != null)
                     Center(
                       child: Wrap(
                         spacing: 8,
                         children: [
                           ReportBusinessButton(
-                            salonId: int.parse(widget.salon['id'].toString()),
+                            salonId: int.parse(_salon['id'].toString()),
                           ),
                           BlockBusinessButton(
-                            salonId: int.parse(widget.salon['id'].toString()),
+                            salonId: int.parse(_salon['id'].toString()),
                             onBlocked: () {
                               if (mounted) Navigator.pop(context);
                             },
@@ -1460,7 +1569,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                   ),
                   child: const Icon(Icons.share, color: Colors.white, size: 22),
                 ),
-                onPressed: () {},
+                onPressed: _copyBusinessDetails,
               ),
               const SizedBox(width: 8),
               IconButton(
@@ -1583,7 +1692,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              widget.salon['name'] ?? 'Salon',
+              _salon['name'] ?? 'Business',
               style: context.headlineMedium.copyWith(color: context.textColor),
             ),
             if (_isUnavailable) ...[
@@ -1661,7 +1770,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                   ),
                 ],
               ),
-            if (widget.salon['id'] != null)
+            if (_salon['id'] != null)
               TextButton.icon(
                 style: TextButton.styleFrom(padding: EdgeInsets.zero),
                 onPressed: _openReviews,
@@ -1669,7 +1778,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                 label: const Text('See reviews'),
               ),
             const SizedBox(height: 12),
-            if (widget.salon['address'] != null)
+            if (_salon['address'] != null)
               Row(
                 children: [
                   Icon(
@@ -1680,7 +1789,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      widget.salon['address'],
+                      _salon['address'],
                       style: context.bodyMedium.copyWith(
                         color: context.secondaryTextColor,
                       ),
@@ -1713,7 +1822,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                         ),
                         if (_isDifferentTimezone)
                           Text(
-                            'Your time: ${_utcToUserTimeString(widget.salon['open_time']?.toString() ?? '09:00:00')} - ${_utcToUserTimeString(widget.salon['close_time']?.toString() ?? '18:00:00')}',
+                            'Your time: ${_utcToUserTimeString(_salon['open_time']?.toString() ?? '09:00:00')} - ${_utcToUserTimeString(_salon['close_time']?.toString() ?? '18:00:00')}',
                             style: context.bodySmall.copyWith(
                               color: context.isDarkMode
                                   ? Colors.blue[300]
@@ -1815,7 +1924,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Follow this salon to claim its offers',
+                      'Follow this business to claim its offers',
                       style: context.bodySmall.copyWith(
                         color: Colors.orange.shade800,
                         fontWeight: FontWeight.w500,
@@ -1851,8 +1960,8 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
   }
 
   Widget _buildAboutSection() {
-    if (widget.salon['description'] == null ||
-        widget.salon['description'].toString().isEmpty) {
+    if (_salon['description'] == null ||
+        _salon['description'].toString().isEmpty) {
       return const SizedBox.shrink();
     }
 
@@ -1875,7 +1984,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
               border: Border.all(color: context.dividerColor),
             ),
             child: Text(
-              widget.salon['description'],
+              _salon['description'],
               style: context.bodyMedium.copyWith(
                 color: context.secondaryTextColor,
                 height: 1.5,
@@ -1913,8 +2022,8 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
               clipBehavior: Clip.antiAlias,
               child: Column(
                 children: [
-                  if (widget.salon['phone'] != null &&
-                      widget.salon['phone'].toString().isNotEmpty)
+                  if (_salon['phone'] != null &&
+                      _salon['phone'].toString().isNotEmpty)
                     ListTile(
                       leading: Container(
                         padding: const EdgeInsets.all(10),
@@ -1936,7 +2045,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                         ),
                       ),
                       subtitle: Text(
-                        widget.salon['phone'],
+                        _salon['phone'],
                         style: context.bodySmall.copyWith(
                           color: context.secondaryTextColor,
                         ),
@@ -1948,8 +2057,8 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                       ),
                       onTap: _openWhatsApp,
                     ),
-                  if (widget.salon['email'] != null &&
-                      widget.salon['email'].toString().isNotEmpty)
+                  if (_salon['email'] != null &&
+                      _salon['email'].toString().isNotEmpty)
                     ListTile(
                       leading: Container(
                         padding: const EdgeInsets.all(10),
@@ -1971,7 +2080,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                         ),
                       ),
                       subtitle: Text(
-                        widget.salon['email'],
+                        _salon['email'],
                         style: context.bodySmall.copyWith(
                           color: context.secondaryTextColor,
                         ),
@@ -1981,10 +2090,10 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                         size: 20,
                         color: context.secondaryTextColor,
                       ),
-                      onTap: () {},
+                      onTap: _emailBusiness,
                     ),
-                  if (widget.salon['address'] != null &&
-                      widget.salon['address'].toString().isNotEmpty)
+                  if (_salon['address'] != null &&
+                      _salon['address'].toString().isNotEmpty)
                     ListTile(
                       leading: Container(
                         padding: const EdgeInsets.all(10),
@@ -2006,7 +2115,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                         ),
                       ),
                       subtitle: Text(
-                        widget.salon['address'],
+                        _salon['address'],
                         style: context.bodySmall.copyWith(
                           color: context.secondaryTextColor,
                         ),
@@ -2016,7 +2125,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                         size: 20,
                         color: context.secondaryTextColor,
                       ),
-                      onTap: () {},
+                      onTap: _openMap,
                     ),
                 ],
               ),
@@ -2036,7 +2145,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
     final isWeb = screenWidth > 800;
     final logoSize = isWeb ? 120.0 : 90.0;
 
-    final logoUrl = widget.salon['logo_url'];
+    final logoUrl = _salon['logo_url'];
     final hasLogo = logoUrl != null && logoUrl.toString().isNotEmpty;
 
     return Container(
@@ -2067,7 +2176,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
               ),
               child: Center(
                 child: Text(
-                  widget.salon['name']?.substring(0, 1).toUpperCase() ?? 'S',
+                  _salon['name']?.substring(0, 1).toUpperCase() ?? 'B',
                   style: TextStyle(
                     fontSize: isWeb ? 48 : 36,
                     fontWeight: FontWeight.bold,
@@ -2081,9 +2190,10 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
   }
 
   Widget _buildWhatsAppButton() {
-    final phone = widget.salon['phone'];
+    final phone = _salon['phone'];
     final hasPhone = phone != null && phone.toString().isNotEmpty;
-    final enabled = _isUserLoaded && _isUserActive && hasPhone;
+    final enabled =
+        _isUserLoaded && (_isUserActive || _userCheckFailed) && hasPhone;
 
     const whatsappGreen = Color(0xFF25D366);
 
@@ -2116,27 +2226,27 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
   }
 
   Widget _buildFollowButton() {
-    if (!_isUserLoaded || !_isUserActive) {
+    if (!_isUserLoaded) {
+      return const SizedBox(
+        width: 24,
+        height: 24,
+        child: CircularProgressIndicator(strokeWidth: 2),
+      );
+    }
+
+    if (supabase.auth.currentUser == null) {
       return ElevatedButton(
-        onPressed: null,
+        onPressed: () => context.push('/login'),
         style: ElevatedButton.styleFrom(
-          backgroundColor: context.isDarkMode
-              ? Colors.grey[800]
-              : Colors.grey[200],
-          foregroundColor: context.secondaryTextColor,
+          backgroundColor: context.primaryColor,
+          foregroundColor: Colors.white,
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(30),
           ),
           elevation: 0,
         ),
-        child: Text(
-          'Login to Follow',
-          style: context.bodyMedium.copyWith(
-            fontWeight: FontWeight.w600,
-            color: context.secondaryTextColor,
-          ),
-        ),
+        child: const Text('Login to Follow'),
       );
     }
 
@@ -2164,7 +2274,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
   }
 
   Widget _buildCoverImage() {
-    final coverUrl = widget.salon['cover_url'];
+    final coverUrl = _salon['cover_url'];
 
     if (coverUrl != null && coverUrl.toString().isNotEmpty) {
       return Image.network(
@@ -2204,13 +2314,13 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Icon(
-              Icons.content_cut,
+              Icons.storefront,
               size: 60,
               color: Colors.white.withValues(alpha: 0.7),
             ),
             const SizedBox(height: 12),
             Text(
-              widget.salon['name'] ?? 'Salon',
+              _salon['name'] ?? 'Business',
               style: TextStyle(
                 fontSize: 24,
                 fontWeight: FontWeight.bold,
@@ -2249,7 +2359,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
   // ============================================================
   Widget _buildOfferCard(Map<String, dynamic> offer, int index) {
     final color = _getOfferColor(index);
-    final salonToday = offerSalonToday(widget.salon['timezone']?.toString());
+    final salonToday = offerSalonToday(_salon['timezone']?.toString());
     final daysLeft = offerDaysLeft(offer, salonToday) ?? 0;
     final claimBlock = offerClaimBlock(offer, salonToday);
 
@@ -2324,8 +2434,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                       ),
                       child: Center(
                         child: Text(
-                          offer['image_url'] ??
-                              _getOfferIcon(offer['discount_type']),
+                          _offerEmoji(offer),
                           style: const TextStyle(fontSize: 28),
                         ),
                       ),
@@ -2392,7 +2501,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                     ),
                     child: Row(
                       children: [
-                        Icon(Icons.content_cut, size: 11, color: color),
+                        Icon(Icons.miscellaneous_services, size: 11, color: color),
                         const SizedBox(width: 4),
                         Expanded(
                           child: Text(
@@ -2416,7 +2525,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                   offer: offer,
                   color: color,
                   currencySymbol:
-                      widget.salon['currency_symbol']?.toString() ?? '',
+                      _salon['currency_symbol']?.toString() ?? '',
                 ),
                 const SizedBox(height: 12),
                 Row(
@@ -2679,6 +2788,21 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                 }
 
                 final tree = snapshot.data ?? [];
+                if (tree.isEmpty && _menuLoadFailed) {
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    child: Center(
+                      child: TextButton.icon(
+                        onPressed: () => setState(() {
+                          _menuTreeFuture = _loadCategoryTree();
+                        }),
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('Could not load services. Retry'),
+                      ),
+                    ),
+                  );
+                }
+
                 if (tree.isEmpty) {
                   return Padding(
                     padding: const EdgeInsets.symmetric(vertical: 16),
@@ -3138,22 +3262,12 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
         return;
       }
 
-      if (!_isUserLoaded) {
-        await _loadUserStatus();
-      }
-
-      if (!_isUserActive) {
-        _showSnackBar(
-          'Your account is not active. Please contact support.',
-          Colors.red,
-        );
-        return;
-      }
+      if (!await _ensureActiveUser()) return;
 
       if (_selectedBookingItems.isEmpty) return;
       if (!mounted) return;
 
-      final salonWithExtras = Map<String, dynamic>.from(widget.salon);
+      final salonWithExtras = Map<String, dynamic>.from(_salon);
       salonWithExtras['preselected_services'] = _selectedBookingItems.values
           .toList();
       salonWithExtras['skip_to_date'] = true;
@@ -3174,23 +3288,13 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
         return;
       }
 
-      if (!_isUserLoaded) {
-        await _loadUserStatus();
-      }
-
-      if (!_isUserActive) {
-        _showSnackBar(
-          'Your account is not active. Please contact support.',
-          Colors.red,
-        );
-        return;
-      }
+      if (!await _ensureActiveUser()) return;
 
       if (_selectedBookingItems.isEmpty) return;
 
       if (!mounted) return;
 
-      final salonWithExtras = Map<String, dynamic>.from(widget.salon);
+      final salonWithExtras = Map<String, dynamic>.from(_salon);
       salonWithExtras['preselected_services'] = _selectedBookingItems.values
           .toList();
       salonWithExtras['skip_to_date'] = true;
@@ -3224,19 +3328,20 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
 
   Future<List<Map<String, dynamic>>> _loadCategoryTree() async {
     try {
+      _menuLoadFailed = false;
       final categoriesResponse = await supabase
           .from('salon_categories')
           .select(
             'id, display_name, description, icon_name, color, display_order',
           )
-          .eq('salon_id', widget.salon['id'])
+          .eq('salon_id', _salon['id'])
           .eq('is_active', true)
           .order('display_order');
 
       final servicesResponse = await supabase
           .from('services')
           .select('id, name, description, icon_name, category_id')
-          .eq('salon_id', widget.salon['id'])
+          .eq('salon_id', _salon['id'])
           .eq('is_active', true)
           .order('name');
 
@@ -3363,6 +3468,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
       return tree;
     } catch (e) {
       debugPrint('Error loading category tree: $e');
+      _menuLoadFailed = true;
       return [];
     }
   }

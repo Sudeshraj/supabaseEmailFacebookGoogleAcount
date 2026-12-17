@@ -350,7 +350,10 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
       return digits;
     }
 
-    if (digits.startsWith('0')) digits = digits.substring(1);
+    // Italian landlines keep the leading 0 after +39
+    if (digits.startsWith('0') && _phoneIso != 'IT') {
+      digits = digits.substring(1);
+    }
     return digits;
   }
 
@@ -4157,7 +4160,14 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
           if (logoUrl != null) imageUpdate['logo_url'] = logoUrl;
           if (coverUrl != null) imageUpdate['cover_url'] = coverUrl;
           if (licencePath != null) imageUpdate['licence_path'] = licencePath;
-          await supabase.from('salons').update(imageUpdate).eq('id', salonId);
+          // the business already exists: a failure here must not look like
+          // "not created" (that leads to a duplicate on retry)
+          try {
+            await supabase.from('salons').update(imageUpdate).eq('id', salonId);
+          } catch (e) {
+            debugPrint('❌ Saving image links failed: $e');
+            imageUploadFailed = true;
+          }
         }
 
         if (!mounted) return;

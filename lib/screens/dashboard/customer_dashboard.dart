@@ -53,6 +53,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
   bool _isRequestingPermission = false; // ✅ NEW: browser/system prompt open
   bool _isLoading = true;
   bool _isActive = false;
+  bool _statusCheckFailed = false; // network error, NOT inactive
   bool _isCheckingStatus = true;
 
   // Customer Data
@@ -106,8 +107,12 @@ class _CustomerDashboardState extends State<CustomerDashboard>
   final FocusNode _searchFocusNode = FocusNode();
   List<Map<String, dynamic>> _searchResults = [];
   bool _isSearching = false;
-  bool _showSearchResults = false;
   OverlayEntry? _searchOverlay;
+  Timer? _searchDebounce;
+  int _searchSeq = 0; // ignores out-of-date search responses
+  String _lastQuery = '';
+
+  final List<StreamSubscription<dynamic>> _messagingSubs = [];
 
   final LayerLink _searchLayerLink = LayerLink();
   final GlobalKey _searchFieldKey = GlobalKey();
@@ -185,6 +190,10 @@ class _CustomerDashboardState extends State<CustomerDashboard>
   @override
   void dispose() {
     customerdashboardRouteObs.unsubscribe(this);
+    _searchDebounce?.cancel();
+    for (final sub in _messagingSubs) {
+      sub.cancel();
+    }
     _pulseCtrl.dispose();
     _searchController.dispose();
     _searchFocusNode.dispose();
@@ -192,6 +201,15 @@ class _CustomerDashboardState extends State<CustomerDashboard>
     _removeSearchOverlay();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  @override
+  void didPushNext() {
+    // another screen opened on top: close the search dropdown
+    _searchDebounce?.cancel();
+    _searchSeq++;
+    _isSearching = false;
+    _removeSearchOverlay();
   }
 
   @override
@@ -257,6 +275,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
   // ============================================================
   Future<void> _checkCustomerStatus() async {
     try {
+      _statusCheckFailed = false;
       final user = supabase.auth.currentUser;
       if (user == null) {
         if (mounted) setState(() => _isActive = false);
@@ -332,7 +351,8 @@ class _CustomerDashboardState extends State<CustomerDashboard>
       if (mounted) setState(() => _isActive = true);
     } catch (e) {
       debugPrint('❌ Error checking customer status: $e');
-      if (mounted) setState(() => _isActive = false);
+      // keep the current status; an already-active user stays on the dashboard
+      if (mounted) setState(() => _statusCheckFailed = true);
     } finally {
       if (mounted && _isCheckingStatus) {
         setState(() => _isCheckingStatus = false);
@@ -1006,7 +1026,9 @@ class _CustomerDashboardState extends State<CustomerDashboard>
         }
       } catch (e) {
         debugPrint('⚠️ Failed to load loyalty summary: $e');
-        loyaltyPoints = (totalSpent / 10).round();
+        // keep the last known values; never invent points
+        loyaltyPoints = _loyaltyPoints;
+        loyaltySalonCount = _loyaltySalonCount;
       }
 
       await _loadUnreadCount();
@@ -1136,24 +1158,28 @@ class _CustomerDashboardState extends State<CustomerDashboard>
 
   void _setupNotificationListeners() {
     try {
-      FirebaseMessaging.onMessage.listen((RemoteMessage message) {
-        debugPrint('📨 New foreground message received: ${message.data}');
-        _loadUnreadCount();
+      _messagingSubs.add(
+        FirebaseMessaging.onMessage.listen((RemoteMessage message) {
+          debugPrint('📨 New foreground message received: ${message.data}');
+          _loadUnreadCount();
 
-        final type = message.data['type'];
-        if (type == 'booking_confirmed' || type == 'vip_approved') {
-          _loadDashboardData();
-        }
-      });
+          final type = message.data['type'];
+          if (type == 'booking_confirmed' || type == 'vip_approved') {
+            _loadDashboardData();
+          }
+        }),
+      );
 
-      FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
-        debugPrint('📱 App opened from notification tap');
-        _loadUnreadCount();
-        _handleNotificationTap(message);
-      });
+      _messagingSubs.add(
+        FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
+          debugPrint('📱 App opened from notification tap');
+          _loadUnreadCount();
+          _handleNotificationTap(message);
+        }),
+      );
 
       FirebaseMessaging.instance.getInitialMessage().then((message) {
-        if (message != null) {
+        if (message != null && mounted) {
           debugPrint('📱 App launched from terminated state with notification');
           _loadUnreadCount();
           _handleNotificationTap(message);
@@ -1163,9 +1189,11 @@ class _CustomerDashboardState extends State<CustomerDashboard>
       // FID flow: onRegistered replaces the deprecated onTokenRefresh.
       // (Saving the id to Supabase is done by NotificationService - this
       // listener only logs.)
-      FirebaseMessaging.instance.onRegistered.listen((String installationId) {
-        debugPrint('🔄 FCM registration refreshed');
-      });
+      _messagingSubs.add(
+        FirebaseMessaging.instance.onRegistered.listen((String installationId) {
+          debugPrint('🔄 FCM registration refreshed');
+        }),
+      );
     } catch (e) {
       debugPrint('❌ Error setting up notification listeners: $e');
     }
@@ -1382,7 +1410,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
         for (final salon in result) {
           salons.add({
             'id': salon['id'],
-            'name': salon['name'] ?? 'Salon',
+            'name': salon['name'] ?? 'Business',
             'logo_url': salon['logo_url'],
             'address': salon['address'] ?? 'Address not available',
             'phone': salon['phone'] ?? '',
@@ -1548,7 +1576,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
           if (userPoints < pointsRequired) {
             if (mounted) {
               _showSnackBar(
-                'You need $pointsRequired points at this salon to apply',
+                'You need $pointsRequired points at this business to apply',
                 Colors.orange,
               );
             }
@@ -1629,7 +1657,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
                     const SizedBox(width: 8),
                     Flexible(
                       child: Text(
-                        'Requires $pointsRequired points at this salon',
+                        'Requires $pointsRequired points at this business',
                         style: const TextStyle(fontSize: 14),
                         textAlign: TextAlign.center,
                       ),
@@ -1821,23 +1849,32 @@ class _CustomerDashboardState extends State<CustomerDashboard>
 
   void _onSearchTextChanged() {
     final query = _searchController.text.trim();
-    if (query.isNotEmpty) {
-      _searchSalons(query);
-    } else {
+    if (query == _lastQuery) return; // cursor / selection change only
+    _lastQuery = query;
+    if (query.isEmpty) {
       _hideSearchResults();
+    } else {
+      _startSearch(query);
     }
   }
 
-  Future<void> _searchSalons(String query) async {
-    if (query.isEmpty) {
-      _hideSearchResults();
-      return;
-    }
-
+  void _startSearch(String query) {
+    _searchDebounce?.cancel();
+    _searchSeq++;
     setState(() {
       _isSearching = true;
-      _showSearchResults = true;
+      _searchResults = [];
     });
+    _showSearchOverlay();
+    _searchDebounce = Timer(
+      const Duration(milliseconds: 300),
+      () => _searchSalons(query),
+    );
+  }
+
+  Future<void> _searchSalons(String query) async {
+    if (!mounted) return;
+    final seq = _searchSeq;
 
     try {
       final results = await supabase
@@ -1865,7 +1902,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
 
       final blockedSalonIds = await loadBlockedSalonIds();
 
-      if (!mounted) return;
+      if (!mounted || seq != _searchSeq) return;
 
       setState(() {
         _searchResults = List<Map<String, dynamic>>.from(
@@ -1874,14 +1911,12 @@ class _CustomerDashboardState extends State<CustomerDashboard>
         _isSearching = false;
       });
 
-      if (_searchResults.isNotEmpty && _showSearchResults) {
-        _showSearchOverlay();
-      } else {
-        _hideSearchResults();
-      }
+      _showSearchOverlay();
     } catch (e) {
-      debugPrint('Search error: $e');
-      if (mounted) setState(() => _isSearching = false);
+      debugPrint('❌ Search error: $e');
+      if (!mounted || seq != _searchSeq) return;
+      setState(() => _isSearching = false);
+      _showSearchOverlay();
     }
   }
 
@@ -1937,7 +1972,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
                         padding: const EdgeInsets.all(16),
                         child: Center(
                           child: Text(
-                            'No salons found',
+                            'No businesses found',
                             style: TextStyle(color: overlayContext.textColor),
                           ),
                         ),
@@ -1990,7 +2025,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
                         fit: BoxFit.cover,
                         errorBuilder: (context, error, stackTrace) => Center(
                           child: Text(
-                            salon['name']?.substring(0, 1) ?? 'S',
+                            salon['name']?.substring(0, 1) ?? 'B',
                             style: const TextStyle(
                               fontSize: 20,
                               fontWeight: FontWeight.bold,
@@ -2002,7 +2037,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
                     )
                   : Center(
                       child: Text(
-                        salon['name']?.substring(0, 1) ?? 'S',
+                        salon['name']?.substring(0, 1) ?? 'B',
                         style: const TextStyle(
                           fontSize: 20,
                           fontWeight: FontWeight.bold,
@@ -2017,7 +2052,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    salon['name'] ?? 'Salon',
+                    salon['name'] ?? 'Business',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -2093,13 +2128,15 @@ class _CustomerDashboardState extends State<CustomerDashboard>
   }
 
   void _hideSearchResults() {
+    _searchDebounce?.cancel();
+    _searchSeq++;
+    _isSearching = false;
     if (_searchOverlay != null) {
       _searchOverlay!.remove();
       _searchOverlay = null;
     }
     if (mounted) {
       setState(() {
-        _showSearchResults = false;
         _searchResults = [];
       });
     }
@@ -2200,7 +2237,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
               Colors.green,
               _viewLoyaltyProgram,
               subtitle: _loyaltySalonCount > 0
-                  ? '$_loyaltySalonCount salons'
+                  ? '$_loyaltySalonCount businesses'
                   : null,
             ),
             _buildStatCard(
@@ -2247,7 +2284,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
               Colors.green,
               _viewLoyaltyProgram,
               subtitle: _loyaltySalonCount > 0
-                  ? '$_loyaltySalonCount salons'
+                  ? '$_loyaltySalonCount businesses'
                   : null,
             ),
           ),
@@ -2472,7 +2509,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(
-                                Icons.content_cut,
+                                Icons.event_available,
                                 size: 8,
                                 color: Colors.green[700],
                               ),
@@ -2559,7 +2596,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
             ),
             const SizedBox(height: 20),
             Text(
-              'No Followed Salons',
+              'No Followed Businesses',
               style: TextStyle(
                 fontSize: _isTablet ? 20 : 18,
                 fontWeight: FontWeight.bold,
@@ -2568,7 +2605,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
             ),
             const SizedBox(height: 8),
             Text(
-              'Follow your favorite salons to see them here',
+              'Follow your favorite businesses to see them here',
               style: TextStyle(
                 fontSize: _isTablet ? 16 : 14,
                 color: isDark ? Colors.white60 : Colors.grey[500],
@@ -2599,7 +2636,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
               ),
               const SizedBox(width: 8),
               Text(
-                'My Salons',
+                'My Businesses',
                 style: TextStyle(
                   fontSize: _isTablet ? 20 : 18,
                   fontWeight: FontWeight.bold,
@@ -2826,7 +2863,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
                 ),
                 // ✅ FIX #7: Total Spent in tablet view
                 _buildActivityItem(
-                  icon: Icons.currency_rupee,
+                  icon: Icons.payments,
                   label: 'Total Spent',
                   value: _currencyService.format(
                     price: _totalSpent,
@@ -2878,7 +2915,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
                   children: [
                     Expanded(
                       child: _buildActivityItem(
-                        icon: Icons.currency_rupee,
+                        icon: Icons.payments,
                         label: 'Total Spent',
                         value: _currencyService.format(
                           price: _totalSpent,
@@ -3161,7 +3198,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
                 ),
                 child: Row(
                   children: [
-                    Icon(Icons.content_cut, size: 11, color: color),
+                    Icon(Icons.miscellaneous_services, size: 11, color: color),
                     const SizedBox(width: 4),
                     Expanded(
                       child: Text(
@@ -3374,7 +3411,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
       ),
     );
 
-    if (!isClaimed && !isUsed && !isExpired && !isClaiming) {
+    if (!isClaimed && !isUsed && !isExpired && !isClaiming && claimBlock == null) {
       return ScaleTransition(scale: _pulseAnim, child: card);
     }
     return card;
@@ -3408,6 +3445,13 @@ class _CustomerDashboardState extends State<CustomerDashboard>
           title: null,
           actions: _safeActions([_buildProfilePhoto()]),
         ),
+        drawer: SideMenu(
+          userRole: 'customer',
+          userName: _customerName,
+          userEmail: _customerEmail,
+          profileImageUrl: _customerImage,
+          onMenuItemSelected: () {},
+        ),
         body: const Center(
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -3415,6 +3459,39 @@ class _CustomerDashboardState extends State<CustomerDashboard>
               CircularProgressIndicator(color: AppTheme.primary),
               SizedBox(height: 16),
               Text('Loading your dashboard...'),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (!_isActive && _statusCheckFailed) {
+      return Scaffold(
+        key: _scaffoldKey,
+        appBar: AppBar(
+          backgroundColor: AppTheme.primary,
+          foregroundColor: Colors.white,
+          elevation: 0,
+        ),
+        body: Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.wifi_off, size: 64, color: Colors.grey[400]),
+              const SizedBox(height: 16),
+              const Text(
+                'Could not load your dashboard.\nCheck your connection and try again.',
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 16),
+              ElevatedButton(
+                onPressed: _isLoading ? null : _loadDashboardData,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.primary,
+                  foregroundColor: Colors.white,
+                ),
+                child: Text(_isLoading ? 'Loading...' : 'Retry'),
+              ),
             ],
           ),
         ),
@@ -3576,7 +3653,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
                             focusNode: _searchFocusNode,
                             style: TextStyle(color: context.textColor),
                             decoration: InputDecoration(
-                              hintText: '🔍 Search for salons...',
+                              hintText: '🔍 Search for businesses...',
                               hintStyle: TextStyle(
                                 color: context.secondaryTextColor,
                               ),
@@ -3603,9 +3680,9 @@ class _CustomerDashboardState extends State<CustomerDashboard>
                               ),
                             ),
                             onTap: () {
-                              if (_searchController.text.isNotEmpty &&
-                                  _searchResults.isNotEmpty) {
-                                _showSearchOverlay();
+                              final query = _searchController.text.trim();
+                              if (query.isNotEmpty && _searchOverlay == null) {
+                                _startSearch(query);
                               }
                             },
                           ),
@@ -3645,7 +3722,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
                 focusNode: _searchFocusNode,
                 style: TextStyle(color: context.textColor),
                 decoration: InputDecoration(
-                  hintText: '🔍 Search for salons...',
+                  hintText: '🔍 Search for businesses...',
                   hintStyle: TextStyle(color: context.secondaryTextColor),
                   prefixIcon: Icon(
                     Icons.search,
@@ -3667,9 +3744,9 @@ class _CustomerDashboardState extends State<CustomerDashboard>
                   contentPadding: const EdgeInsets.symmetric(vertical: 12),
                 ),
                 onTap: () {
-                  if (_searchController.text.isNotEmpty &&
-                      _searchResults.isNotEmpty) {
-                    _showSearchOverlay();
+                  final query = _searchController.text.trim();
+                  if (query.isNotEmpty && _searchOverlay == null) {
+                    _startSearch(query);
                   }
                 },
               ),
@@ -3682,7 +3759,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
               _searchFocusNode.unfocus();
               _hideSearchResults();
             },
-            child: _isLoading
+            child: _isLoading && _followedSalons.isEmpty && _offers.isEmpty
                 ? const Center(
                     child: CircularProgressIndicator(color: AppTheme.primary),
                   )
@@ -3907,7 +3984,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
                 ),
                 const SizedBox(width: 8),
                 Text(
-                  'Favorite Barbers',
+                  'Favorite Employees',
                   style: TextStyle(
                     fontSize: _isTablet ? 20 : 18,
                     fontWeight: FontWeight.bold,
@@ -3996,7 +4073,7 @@ class _CustomerDashboardState extends State<CustomerDashboard>
                           ),
                           const SizedBox(width: 4),
                           Text(
-                            '(${barber['count']} cuts)',
+                            '(${barber['count']} visits)',
                             style: TextStyle(
                               fontSize: 10,
                               color: isDark ? Colors.white60 : Colors.grey[500],

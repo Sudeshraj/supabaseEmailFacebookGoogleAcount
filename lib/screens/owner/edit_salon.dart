@@ -175,6 +175,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
   bool _isLoading = true;
   bool _isSaving = false;
   bool _isDeleting = false;
+  bool _loadFailed = false;
 
   // ==================== CURRENCY ====================
   String _dbCurrencyCode = 'LKR';
@@ -564,6 +565,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
           _salonTimezone = _kDefaultSalonTimezone;
           _isTimezoneLoaded = true;
           _isLoading = false;
+          _loadFailed = true;
         });
         _showSnackBar('Error loading timezone', Colors.red);
       }
@@ -572,7 +574,10 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
 
   Future<void> _loadAllData() async {
     if (!mounted) return;
-    setState(() => _isLoading = true);
+    setState(() {
+      _isLoading = true;
+      _loadFailed = false;
+    });
 
     try {
       await _loadSalonData();
@@ -588,6 +593,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
     } catch (e) {
       debugPrint('❌ Error loading data: $e');
       if (mounted) {
+        _loadFailed = true;
         _showSnackBar(
           'Error loading data. Please check your connection.',
           Colors.red,
@@ -902,7 +908,10 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
       return digits;
     }
 
-    if (digits.startsWith('0')) digits = digits.substring(1);
+    // Italian landlines keep the leading 0 after +39
+    if (digits.startsWith('0') && _phoneIso != 'IT') {
+      digits = digits.substring(1);
+    }
     return digits;
   }
 
@@ -1363,14 +1372,8 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
     final filePath = 'salons/$userId/${widget.salonId}/logo.jpg';
 
     if (_logoFile == null && _logoWebBytes == null) {
-      if (_logoRemoved) {
-        try {
-          await supabase.storage.from('salon-images').remove([filePath]);
-        } catch (e) {
-          debugPrint('⚠️ Could not delete old logo: $e');
-        }
-        return null;
-      }
+      // the file is deleted after the database update succeeds
+      if (_logoRemoved) return null;
       return _currentLogoUrl;
     }
 
@@ -1420,14 +1423,8 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
     final filePath = 'salons/$userId/${widget.salonId}/cover.jpg';
 
     if (_coverFile == null && _coverWebBytes == null) {
-      if (_coverRemoved) {
-        try {
-          await supabase.storage.from('salon-images').remove([filePath]);
-        } catch (e) {
-          debugPrint('⚠️ Could not delete old cover: $e');
-        }
-        return null;
-      }
+      // the file is deleted after the database update succeeds
+      if (_coverRemoved) return null;
       return _currentCoverUrl;
     }
 
@@ -1680,6 +1677,21 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
           .select('review_status')
           .single();
 
+      // saved: now it is safe to delete the images the owner removed
+      final removedImages = [
+        if (_logoRemoved && logoUrl == null)
+          'salons/$userId/${widget.salonId}/logo.jpg',
+        if (_coverRemoved && coverUrl == null)
+          'salons/$userId/${widget.salonId}/cover.jpg',
+      ];
+      if (removedImages.isNotEmpty) {
+        try {
+          await supabase.storage.from('salon-images').remove(removedImages);
+        } catch (e) {
+          debugPrint('⚠️ Could not delete old images: $e');
+        }
+      }
+
       if (!mounted) return;
 
       final reviewLine = saved['review_status'] == 'pending'
@@ -1860,6 +1872,21 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
 
     setState(() => _isDeleting = true);
     try {
+      // delete the business first; images are removed only if that worked
+      final deleted = await supabase
+          .from('salons')
+          .delete()
+          .eq('id', widget.salonId)
+          .select('id');
+
+      // no error but no row: not allowed (RLS) or already gone
+      if (deleted.isEmpty) {
+        if (mounted) {
+          _showSnackBar('Could not delete this business', Colors.red);
+        }
+        return;
+      }
+
       final userId = supabase.auth.currentUser?.id;
       if (userId != null) {
         try {
@@ -1871,8 +1898,6 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
           debugPrint('⚠️ Could not delete business images: $e');
         }
       }
-
-      await supabase.from('salons').delete().eq('id', widget.salonId);
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -5898,6 +5923,47 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
                 Text('Loading business data...'),
               ],
             ),
+          ),
+        ),
+      );
+    }
+
+    if (_loadFailed) {
+      return Scaffold(
+        backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
+        appBar: AppBar(
+          title: const Text('Business'),
+          backgroundColor: AppTheme.primary,
+          foregroundColor: Colors.white,
+          elevation: 0,
+        ),
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.wifi_off, size: 56, color: Colors.grey[500]),
+              const SizedBox(height: 16),
+              Text(
+                'Could not load the business',
+                style: TextStyle(color: isDark ? Colors.white : Colors.black87),
+              ),
+              const SizedBox(height: 16),
+              ElevatedButton.icon(
+                onPressed: () {
+                  setState(() {
+                    _loadFailed = false;
+                    _isLoading = true;
+                  });
+                  _initializeWithTimezone();
+                },
+                icon: const Icon(Icons.refresh),
+                label: const Text('Retry'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.primary,
+                  foregroundColor: Colors.white,
+                ),
+              ),
+            ],
           ),
         ),
       );
