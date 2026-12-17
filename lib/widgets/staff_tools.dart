@@ -51,7 +51,7 @@ class StaffBookButtons extends StatelessWidget {
 
       if (salon == null) {
         messenger.showSnackBar(
-          const SnackBar(content: Text('Salon not found')),
+          const SnackBar(content: Text('Business not found')),
         );
         return;
       }
@@ -153,9 +153,9 @@ void showStaffUpgradeDialog(
         ],
       ),
       content: Text(
-        'This feature is not included in the salon\'s current '
+        'This feature is not included in the business\'s current '
         '${plan.isEmpty ? '' : '${plan[0].toUpperCase()}${plan.substring(1)} '}'
-        'package.\n\nAsk the salon owner to upgrade the package to unlock it.',
+        'package.\n\nAsk the business owner to upgrade the package to unlock it.',
       ),
       actions: [
         TextButton(
@@ -227,7 +227,7 @@ class _StaffToolsSectionState extends State<StaffToolsSection> {
       _Tile(
         'manage_barbers',
         Icons.person_add,
-        'Add Barber',
+        'Add Employee',
         Colors.purple,
         '/owner/add-barber?salonId=$id',
       ),
@@ -248,14 +248,14 @@ class _StaffToolsSectionState extends State<StaffToolsSection> {
       _Tile(
         'manage_barbers',
         Icons.list,
-        'Barber List',
+        'Employee List',
         Colors.indigo,
         '/owner/barbers?salonId=$id',
       ),
       _Tile(
         'manage_holidays',
         Icons.wb_sunny,
-        'Salon Holidays',
+        'Business Holidays',
         Colors.teal,
         '/owner/salon/holidays?salonId=$id',
       ),

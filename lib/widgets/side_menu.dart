@@ -181,7 +181,7 @@ class _SideMenuState extends State<SideMenu> {
           if (salon != null && salon['is_active'] == true) {
             salons.add({
               'id': salon['id'].toString(),
-              'name': salon['name']?.toString() ?? 'Unknown Salon',
+              'name': salon['name']?.toString() ?? 'Unknown Business',
               'logo_url': salon['logo_url'],
               'address': salon['address'],
               'open_time': salon['open_time'],
@@ -1152,9 +1152,9 @@ class _SideMenuState extends State<SideMenu> {
   String _getRoleDescription(String role) {
     switch (role) {
       case 'owner':
-        return 'Manage your salon';
+        return 'Manage your business';
       case 'barber':
-        return 'Work as a barber';
+        return 'Work as a employee';
       case 'customer':
         return 'Book appointments';
       default:
@@ -1167,7 +1167,7 @@ class _SideMenuState extends State<SideMenu> {
       case 'owner':
         return 'Owner';
       case 'barber':
-        return 'Barber';
+        return 'employee';
       case 'customer':
         return 'Customer';
       default:
@@ -1771,7 +1771,7 @@ class _SideMenuState extends State<SideMenu> {
               ),
               const SizedBox(width: 10),
               Text(
-                'Select Salon',
+                'Select Business',
                 style: TextStyle(
                   fontSize: _isTablet ? 14 : 13,
                   color: isDark ? Colors.white60 : Colors.grey[600],
@@ -1783,7 +1783,7 @@ class _SideMenuState extends State<SideMenu> {
           const SizedBox(height: 8),
           ...salons.map((salon) {
             final isSelected = salon['id'].toString() == selectedId;
-            final salonName = salon['name']?.toString() ?? 'Salon';
+            final salonName = salon['name']?.toString() ?? 'Business';
 
             return Material(
               color: Colors.transparent,
@@ -1852,7 +1852,7 @@ class _SideMenuState extends State<SideMenu> {
   // ============================================================
   Widget _buildSalonInfoItem(Map<String, dynamic> item) {
     final salonId = item['salonId'] as String?;
-    final subtitle = item['subtitle'] as String? ?? 'No salon assigned';
+    final subtitle = item['subtitle'] as String? ?? 'No business assigned';
     final isDark = context.isDarkMode;
 
     return Padding(
@@ -1884,7 +1884,7 @@ class _SideMenuState extends State<SideMenu> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      item['title'] as String? ?? 'Salon',
+                      item['title'] as String? ?? 'Business',
                       style: TextStyle(
                         fontSize: _isTablet ? 14 : 13,
                         fontWeight: FontWeight.w600,
@@ -1957,7 +1957,7 @@ class _SideMenuState extends State<SideMenu> {
       if (_ownerSalons.length > 1)
         {
           'icon': Icons.swap_horiz,
-          'title': 'Switch Salon',
+          'title': 'Switch Business',
           'isSalonSelector': true,
           'salons': _ownerSalons,
           'selectedSalonId': _selectedSalonId,
@@ -1983,7 +1983,7 @@ class _SideMenuState extends State<SideMenu> {
       },
       {
         'icon': Icons.content_cut_outlined,
-        'title': 'Barbers',
+        'title': 'Employees',
         'route': _selectedSalonId != null
             ? '/owner/barbers?salonId=$_selectedSalonId'
             : '/owner/barbers',
@@ -2033,7 +2033,7 @@ class _SideMenuState extends State<SideMenu> {
     if (_barberSalons.length > 1) {
       items.add({
         'icon': Icons.swap_horiz,
-        'title': 'Switch Salon',
+        'title': 'Switch Business',
         'isSalonSelector': true,
         'salons': _barberSalons,
         'selectedSalonId': _selectedSalonId,
@@ -2045,7 +2045,7 @@ class _SideMenuState extends State<SideMenu> {
     else if (_barberSalons.length == 1 && _selectedSalonName != null) {
       items.add({
         'icon': Icons.store_outlined,
-        'title': 'My Salon',
+        'title': 'My Business',
         'subtitle': _selectedSalonName,
         'color': const Color(0xFFFF6B8B),
         'isSalonInfo': true,
@@ -2056,7 +2056,7 @@ class _SideMenuState extends State<SideMenu> {
     else {
       items.add({
         'icon': Icons.store_outlined,
-        'title': 'No Salon Assigned',
+        'title': 'No Business Assigned',
         'subtitle': 'Contact your owner',
         'color': Colors.grey,
         'isSalonInfo': true,
@@ -2130,7 +2130,7 @@ class _SideMenuState extends State<SideMenu> {
       },
       {
         'icon': Icons.favorite_outline,
-        'title': 'My Salons',
+        'title': 'My Business',
         'route': '/customer/my-salons',
         'color': Colors.red,
       },

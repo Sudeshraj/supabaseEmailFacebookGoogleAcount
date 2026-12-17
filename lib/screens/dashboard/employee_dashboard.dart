@@ -77,7 +77,7 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
   // Status check state
   bool _isActive = true;
   bool _isCheckingStatus = true;
-  String _inactiveReason = 'Your barber profile is not active.';
+  String _inactiveReason = 'Your employee profile is not active.';
 
   // Employee Dashboard Data
   int _todaysAppointments = 0;
@@ -85,8 +85,8 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
   int _noShowToday = 0;
   int _onTimePercentage = 0;
   int _totalCustomers = 0;
-  int _todayEarnings = 0;
-  int _monthlyEarnings = 0;
+  double _todayEarnings = 0;
+  double _monthlyEarnings = 0;
   double _rating = 0.0;
   String _employeeName = 'Loading...';
   String _employeeId = '';
@@ -340,7 +340,7 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
         )
         .join(', ');
     final reason = staff.error ??
-        'No staff access received for salon $salonId. '
+        'No staff access received for business $salonId. '
             'Received: [${received.isEmpty ? 'nothing' : received}]';
 
     return Column(
@@ -358,7 +358,7 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                'The salon package could not be checked',
+                'The business package could not be checked',
                 style: TextStyle(fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 8),
@@ -423,8 +423,8 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
               ..showSnackBar(
                 SnackBar(
                   content: Text(
-                    '${_selectedSalonName.isNotEmpty ? _selectedSalonName : 'This salon'}'
-                    ' is on the $planName plan (set by the salon owner).',
+                    '${_selectedSalonName.isNotEmpty ? _selectedSalonName : 'This business'}'
+                    ' is on the $planName plan (set by the business owner).',
                   ),
                   duration: const Duration(seconds: 3),
                 ),
@@ -583,7 +583,7 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
       // Not allowed: returning to the app -> allow the banner again
       _permissionManager.onAppResumed();
       final shouldShow = await _permissionManager.shouldShowPermissionCard(
-        screen: 'owner_dashboard', // <-- change per dashboard
+        screen: 'employee_dashboard',
         action: null,
       );
       if (!mounted) return;
@@ -1006,7 +1006,7 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
       }
 
       if (!isActiveBarber && roleStatus != null) {
-        String message = 'Your barber account is ';
+        String message = 'Your employee account is ';
         switch (roleStatus) {
           case 'inactive':
             message += 'deactivated.';
@@ -1043,7 +1043,7 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
             setState(() {
               _isActive = false;
               _inactiveReason =
-                  'You do not have a barber role. Please contact support.';
+                  'You do not have an employee role. Please contact support.';
             });
           }
           return;
@@ -1086,7 +1086,7 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
             _employeeName =
                 profileResponse['full_name'] ??
                 currentUser.email?.split('@').first ??
-                'Barber';
+                'Employee';
             if (profileResponse['email'] != null &&
                 profileResponse['email'].toString().isNotEmpty) {
               _employeeEmail = profileResponse['email'].toString();
@@ -1452,7 +1452,7 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
       int todayTotal = 0;
       int todayCompleted = 0;
       int todayNoShow = 0;
-      int todayEarnings = 0;
+      double todayEarnings = 0;
       int onTimeCount = 0;
 
       for (var apt in response) {
@@ -1506,7 +1506,7 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
 
           if (status == 'completed') {
             todayCompleted++;
-            todayEarnings += price.toInt();
+            todayEarnings += price;
 
             // ✅ FIX: On-time = delay <= 10 minutes
             //    delay_minutes computed by `adjust_queue_on_appointment_end()`.
@@ -1528,7 +1528,7 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
               'Unknown Customer',
           'customer_phone': customer?['phone'] ?? '',
           'service_name': serviceName,
-          'salon_name': salon?['name'] ?? 'Unknown Salon',
+          'salon_name': salon?['name'] ?? 'Unknown Business',
           'appointment_date': aptDateStr,
           'is_today': isToday,
           'display_date': _formatDateDisplay(aptDateStr),
@@ -1631,7 +1631,7 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
 
       if (!mounted) return;
 
-      int monthlyTotal = 0;
+      double monthlyTotal = 0;
       for (var apt in monthlyResponse) {
         double price = (apt['price'] as num?)?.toDouble() ?? 0.0;
         if (price <= 0) {
@@ -1641,7 +1641,7 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
             (acc, s) => acc + ((s['final_price'] as num?)?.toDouble() ?? 0.0),
           );
         }
-        monthlyTotal += price.toInt();
+        monthlyTotal += price;
       }
 
       // ===== Rating =====
@@ -1900,7 +1900,7 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Select Salon',
+                'Select Business',
                 style: TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
@@ -1909,7 +1909,7 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
               ),
               const SizedBox(height: 8),
               Text(
-                'Choose a salon to view its data',
+                'Choose a business to view its data',
                 style: TextStyle(
                   fontSize: 14,
                   color: isDark ? Colors.white60 : Colors.grey,
@@ -1937,7 +1937,7 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
                         : null,
                   ),
                   title: Text(
-                    salon['name'] ?? 'Unknown Salon',
+                    salon['name'] ?? 'Unknown Business',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -1989,15 +1989,11 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
           mainAxisAlignment: MainAxisAlignment.center,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              Icons.store,
-              size: 16,
-              color: isDark ? Colors.white60 : Colors.grey[600],
-            ),
-            const SizedBox(width: 6),
+            _buildSalonLogo(),
+            const SizedBox(width: 8),
             Flexible(
               child: Text(
-                _selectedSalonName.isNotEmpty ? _selectedSalonName : 'Salon',
+                _selectedSalonName.isNotEmpty ? _selectedSalonName : 'Business',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.center,
@@ -2024,15 +2020,12 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
           child: GestureDetector(
             onTap: _showSalonSelectorDialog,
             child: Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 14,
-                vertical: 8,
-              ),
+              padding: const EdgeInsets.fromLTRB(4, 4, 10, 4),
               decoration: BoxDecoration(
                 color: isDark
                     ? AppTheme.primary.withValues(alpha: 0.15)
                     : AppTheme.primary.withValues(alpha: 0.08),
-                borderRadius: BorderRadius.circular(20),
+                borderRadius: BorderRadius.circular(99),
                 border: Border.all(
                   color: AppTheme.primary.withValues(alpha: 0.3),
                 ),
@@ -2040,17 +2033,13 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(
-                    Icons.store,
-                    size: 16,
-                    color: AppTheme.primary,
-                  ),
-                  const SizedBox(width: 6),
+                  _buildSalonLogo(),
+                  const SizedBox(width: 8),
                   Flexible(
                     child: Text(
                       _selectedSalonName.isNotEmpty
                           ? _selectedSalonName
-                          : 'Salon',
+                          : 'Business',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
@@ -2072,6 +2061,29 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
           ),
         ),
       ),
+    );
+  }
+
+  /// Logo of the selected business, same size as the profile image.
+  /// Shows the store icon when there is no logo or it fails to load.
+  Widget _buildSalonLogo() {
+    final salon = _assignedSalons.firstWhere(
+      (s) => s['id'] == _selectedSalonId,
+      orElse: () => <String, dynamic>{},
+    );
+    final logoUrl = salon['logo_url'] as String?;
+    final hasLogo = logoUrl != null && logoUrl.isNotEmpty;
+
+    return CircleAvatar(
+      radius: 18,
+      backgroundColor: AppTheme.primary.withValues(alpha: 0.12),
+      foregroundImage: hasLogo ? NetworkImage(logoUrl) : null,
+      onForegroundImageError: hasLogo
+          ? (exception, stackTrace) {
+              debugPrint('⚠️ Failed to load business logo: $exception');
+            }
+          : null,
+      child: const Icon(Icons.store, size: 18, color: AppTheme.primary),
     );
   }
 

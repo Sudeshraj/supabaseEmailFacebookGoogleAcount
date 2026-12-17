@@ -9,7 +9,6 @@ import 'package:flutter_application_1/services/permission_manager.dart';
 import 'package:flutter_application_1/services/currency_service.dart';
 import 'package:flutter_application_1/services/timezone_service.dart';
 import 'package:flutter_application_1/widgets/permission_card.dart';
-import 'package:flutter_application_1/widgets/service_menu_editor.dart';
 import 'package:flutter_application_1/widgets/side_menu.dart';
 import 'package:flutter_application_1/widgets/staff_tools.dart';
 import 'package:flutter_application_1/widgets/dashboard_stat_card.dart';
@@ -94,7 +93,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
   String? _selectedSalonName;
 
   // User info
-  String _userName = 'Salon Owner';
+  String _userName = 'Business Owner';
   String? _userEmail;
   String? _profileImageUrl;
 
@@ -126,7 +125,6 @@ class _OwnerDashboardState extends State<OwnerDashboard>
   StreamSubscription<RemoteMessage>? _onOpenedSub;
 
   bool _initialLoadDone = false;
-  int _serviceMenuVersion = 0;
 
   /// ✅ Guard so overlapping refreshes (e.g. dialog pops) don't pile up
   bool _isReloading = false;
@@ -240,7 +238,6 @@ class _OwnerDashboardState extends State<OwnerDashboard>
   void didPopNext() {
     debugPrint('🔄 Dashboard: Returning from child screen, refreshing data');
     if (!mounted) return;
-    setState(() => _serviceMenuVersion++);
     _refreshAllData();
     _refreshSubscription();
     // plan bought on the child screen -> the banner goes away
@@ -396,7 +393,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Could not verify salon limit. Please try again.'),
+            content: Text('Could not verify business limit. Please try again.'),
             backgroundColor: Colors.orange,
           ),
         );
@@ -550,7 +547,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
           onPressed: () {
             if (_selectedSalonId == null) {
               ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('No active salon found')),
+                const SnackBar(content: Text('No active business found')),
               );
               return;
             }
@@ -736,7 +733,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
             const SizedBox(height: 8),
             Text(
               message.notification?.body ??
-                  'You have a new booking assigned to your salon',
+                  'You have a new booking assigned to your business',
               style: TextStyle(
                 fontSize: 13,
                 color: isDark ? Colors.white60 : Colors.grey[500],
@@ -789,15 +786,11 @@ class _OwnerDashboardState extends State<OwnerDashboard>
           mainAxisAlignment: MainAxisAlignment.center,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              Icons.store,
-              size: 16,
-              color: isDark ? Colors.white60 : Colors.grey[600],
-            ),
-            const SizedBox(width: 6),
+            _buildSalonLogo(),
+            const SizedBox(width: 8),
             Flexible(
               child: Text(
-                _selectedSalonName ?? 'Salon',
+                _selectedSalonName ?? 'Business',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.center,
@@ -823,12 +816,12 @@ class _OwnerDashboardState extends State<OwnerDashboard>
           child: GestureDetector(
             onTap: _showSalonSelectorDialog,
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              padding: const EdgeInsets.fromLTRB(4, 4, 10, 4),
               decoration: BoxDecoration(
                 color: isDark
                     ? AppTheme.primary.withValues(alpha: 0.15)
                     : AppTheme.primary.withValues(alpha: 0.08),
-                borderRadius: BorderRadius.circular(20),
+                borderRadius: BorderRadius.circular(99),
                 border: Border.all(
                   color: AppTheme.primary.withValues(alpha: 0.3),
                 ),
@@ -836,11 +829,11 @@ class _OwnerDashboardState extends State<OwnerDashboard>
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.store, size: 16, color: AppTheme.primary),
-                  const SizedBox(width: 6),
+                  _buildSalonLogo(),
+                  const SizedBox(width: 8),
                   Flexible(
                     child: Text(
-                      _selectedSalonName ?? 'Salon',
+                      _selectedSalonName ?? 'Business',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -862,6 +855,29 @@ class _OwnerDashboardState extends State<OwnerDashboard>
           ),
         ),
       ),
+    );
+  }
+
+  /// Logo of the selected salon, same size as the profile image.
+  /// Shows the store icon when there is no logo or it fails to load.
+  Widget _buildSalonLogo() {
+    final salon = _ownerSalons.firstWhere(
+      (s) => s['id'].toString() == _selectedSalonId,
+      orElse: () => <String, dynamic>{},
+    );
+    final logoUrl = salon['logo_url'] as String?;
+    final hasLogo = logoUrl != null && logoUrl.isNotEmpty;
+
+    return CircleAvatar(
+      radius: 18,
+      backgroundColor: AppTheme.primary.withValues(alpha: 0.12),
+      foregroundImage: hasLogo ? NetworkImage(logoUrl) : null,
+      onForegroundImageError: hasLogo
+          ? (exception, stackTrace) {
+              debugPrint('⚠️ Failed to load salon logo: $exception');
+            }
+          : null,
+      child: const Icon(Icons.store, size: 18, color: AppTheme.primary),
     );
   }
 
@@ -887,7 +903,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Select Salon',
+                'Select Business',
                 style: TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
@@ -896,7 +912,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
               ),
               const SizedBox(height: 8),
               Text(
-                'Choose a salon to view its data',
+                'Choose a business to view its data',
                 style: TextStyle(
                   fontSize: 14,
                   color: isDark ? Colors.white60 : Colors.grey,
@@ -931,7 +947,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
                             : null,
                       ),
                       title: Text(
-                        salon['name'] ?? 'Unknown Salon',
+                        salon['name'] ?? 'Unknown Business',
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontWeight: isSelected
@@ -1281,10 +1297,10 @@ class _OwnerDashboardState extends State<OwnerDashboard>
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-        title: const Text('No Salon Selected'),
+        title: const Text('No Business Selected'),
         content: const Text(
-          'Please select a salon first to view this data.\n\n'
-          'You can select a salon from the dropdown above or create a new salon.',
+          'Please select a business first to view this data.\n\n'
+          'You can select a business from the dropdown above or create a new business.',
         ),
         actions: [
           TextButton(
@@ -1300,7 +1316,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
               backgroundColor: AppTheme.primary,
               foregroundColor: Colors.white,
             ),
-            child: const Text('Create Salon'),
+            child: const Text('Create Business'),
           ),
         ],
       ),
@@ -1433,7 +1449,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
       orElse: () => _ownerSalons.first,
     );
     context.push(
-      '/owner/services?salonId=${salon['id']}&salonName=${Uri.encodeComponent(salon['name'] ?? 'Salon')}',
+      '/owner/services?salonId=${salon['id']}&salonName=${Uri.encodeComponent(salon['name'] ?? 'Business')}',
     );
   }
 
@@ -1695,7 +1711,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
           _userName =
               profileResponse['full_name'] ??
               profileResponse['extra_data']?['full_name'] ??
-              'Salon Owner';
+              'Business Owner';
           _userEmail = profileResponse['email'] ?? currentUser.email;
           _profileImageUrl = profileResponse['avatar_url'];
         });
@@ -1758,7 +1774,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
             final firstCreatedSalon = _ownerSalons.last;
             _selectedSalonId = firstCreatedSalon['id'].toString();
             _selectedSalonName =
-                firstCreatedSalon['name']?.toString() ?? 'Salon';
+                firstCreatedSalon['name']?.toString() ?? 'Business';
 
             _salonCurrencyCode =
                 firstCreatedSalon['currency_code'] as String? ?? 'LKR';
@@ -1784,7 +1800,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
               _selectedSalonId = selected['id'].toString();
             }
 
-            _selectedSalonName = selected['name']?.toString() ?? 'Salon';
+            _selectedSalonName = selected['name']?.toString() ?? 'Business';
             _salonCurrencyCode = selected['currency_code'] as String? ?? 'LKR';
             _salonTimezone =
                 selected['timezone'] as String? ?? _kDefaultSalonTimezone;
@@ -1822,7 +1838,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
         // Keep previous data, just show error
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Failed to refresh salons. Showing cached data.'),
+            content: Text('Failed to refresh businesses. Showing cached data.'),
             backgroundColor: Colors.orange,
             duration: Duration(seconds: 2),
           ),
@@ -2082,10 +2098,6 @@ class _OwnerDashboardState extends State<OwnerDashboard>
     }
   }
 
-  Future<void> _onServicesSaved() async {
-    await _checkOnboardingStatus();
-  }
-
   /// ✅ Race-safe salon switch (operation token)
   Future<void> _switchSalon(String salonId) async {
     if (_isSwitchingSalon || salonId == _selectedSalonId) return;
@@ -2297,7 +2309,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
               onTap: _viewAllCustomers,
             ),
             DashboardStatCard(
-              title: 'Barbers',
+              title: 'Employees',
               value: '$_activeBarbers',
               icon: Icons.content_cut,
               color: Colors.green,
@@ -2356,7 +2368,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
             children: [
               Expanded(
                 child: DashboardStatCard(
-                  title: 'Barbers',
+                  title: 'Employees',
                   value: '$_activeBarbers',
                   icon: Icons.content_cut,
                   color: Colors.green,
@@ -2620,28 +2632,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
 
         const SizedBox(height: 8),
 
-        // ✅ BOOK / VIP for a customer who comes in (reuses the customer screens)
-        //    Book and VIP: every plan.
-        if (_ownerSalons.isNotEmpty &&
-            _selectedSalonId != null &&
-            !_isSwitchingSalon) ...[
-          Consumer<SubscriptionProvider>(
-            builder: (context, sub, _) => StaffBookButtons(
-              salonId: int.parse(_selectedSalonId!),
-              showBook: true,
-              showVip: true,
-              vipLocked: false,
-              onVipLocked: () =>
-                  _openPlans(reason: 'vip_booking', requiredPlan: 'Silver'),
-              onBooked: _refreshAllData,
-            ),
-          ),
-          const SizedBox(height: 12),
-        ],
-
         if (_completedSteps < _totalSteps) _buildStepFlow(),
-
-        _buildServiceMenuSection(isDark: isDark),
 
         if (_ownerSalons.isEmpty)
           Container(
@@ -2657,7 +2648,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
                 const Icon(Icons.warning, color: Colors.orange, size: 40),
                 const SizedBox(height: 8),
                 const Text(
-                  'No Salons Found',
+                  'No Businesses Found',
                   style: TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.bold,
@@ -2666,14 +2657,14 @@ class _OwnerDashboardState extends State<OwnerDashboard>
                 ),
                 const SizedBox(height: 8),
                 const Text(
-                  'Create your first salon to get started',
+                  'Create your first business to get started',
                   style: TextStyle(fontSize: 12, color: Colors.grey),
                 ),
                 const SizedBox(height: 12),
                 ElevatedButton.icon(
                   onPressed: _navigateToCreateSalon,
                   icon: const Icon(Icons.add_business, size: 18),
-                  label: const Text('Create Salon'),
+                  label: const Text('Create Business'),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppTheme.primary,
                     foregroundColor: Colors.white,
@@ -2700,147 +2691,29 @@ class _OwnerDashboardState extends State<OwnerDashboard>
 
         const SizedBox(height: 16),
 
+        // ✅ BOOK / VIP for a customer who comes in (reuses the customer screens)
+        //    Book and VIP: every plan.
+        if (_ownerSalons.isNotEmpty &&
+            _selectedSalonId != null &&
+            !_isSwitchingSalon) ...[
+          Consumer<SubscriptionProvider>(
+            builder: (context, sub, _) => StaffBookButtons(
+              salonId: int.parse(_selectedSalonId!),
+              showBook: true,
+              showVip: true,
+              vipLocked: false,
+              onVipLocked: () =>
+                  _openPlans(reason: 'vip_booking', requiredPlan: 'Silver'),
+              onBooked: _refreshAllData,
+            ),
+          ),
+          const SizedBox(height: 8),
+        ],
+
         _buildManagementSection(isDesktop: isDesktop, isDark: isDark),
 
         const SizedBox(height: 80),
       ],
-    );
-  }
-
-  // ============================================================
-  // ✅ SERVICE MENU
-  // ============================================================
-
-  Widget _buildServiceMenuSection({required bool isDark}) {
-    final salonId = int.tryParse(_selectedSalonId ?? '');
-    if (_ownerSalons.isEmpty || salonId == null) {
-      return const SizedBox.shrink();
-    }
-
-    const accent = Colors.green;
-    final paper = isDark ? const Color(0xFF17201A) : const Color(0xFFF6FBF6);
-
-    final horizontalMargin = _isWeb ? 16.0 : 0.0;
-    final horizontalPadding = _isWeb ? 20.0 : 10.0;
-    final cornerRadius = _isWeb ? 20.0 : 0.0;
-
-    return Container(
-      margin: EdgeInsets.symmetric(horizontal: horizontalMargin, vertical: 10),
-      decoration: BoxDecoration(
-        color: paper,
-        borderRadius: BorderRadius.circular(cornerRadius),
-        border: _isWeb
-            ? Border.all(
-                color: accent.withValues(alpha: isDark ? 0.35 : 0.25),
-                width: 1.2,
-              )
-            : Border(
-                top: BorderSide(
-                  color: accent.withValues(alpha: isDark ? 0.3 : 0.2),
-                  width: 1,
-                ),
-                bottom: BorderSide(
-                  color: accent.withValues(alpha: isDark ? 0.3 : 0.2),
-                  width: 1,
-                ),
-              ),
-        boxShadow: _isWeb
-            ? [
-                BoxShadow(
-                  color: accent.withValues(alpha: isDark ? 0.12 : 0.14),
-                  blurRadius: 16.0,
-                  offset: const Offset(0, 4),
-                ),
-              ]
-            : null,
-      ),
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          horizontalPadding,
-          16,
-          horizontalPadding,
-          16,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: accent.withValues(alpha: isDark ? 0.24 : 0.14),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(
-                    Icons.menu_book_rounded,
-                    size: 20,
-                    color: accent,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Flexible(
-                  child: Text(
-                    'Service Menu',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 19,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 0.3,
-                      color: isDark ? Colors.white : Colors.black87,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Categories contain services. Services contain variants.',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 11.5,
-                color: isDark ? Colors.white60 : Colors.grey[600],
-              ),
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: Divider(
-                    color: accent.withValues(alpha: 0.35),
-                    height: 1,
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  child: Icon(
-                    Icons.auto_awesome,
-                    size: 13,
-                    color: accent.withValues(alpha: 0.7),
-                  ),
-                ),
-                Expanded(
-                  child: Divider(
-                    color: accent.withValues(alpha: 0.35),
-                    height: 1,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            ServiceMenuEditor(
-              key: ValueKey('service_menu_${salonId}_$_serviceMenuVersion'),
-              salonId: salonId,
-              showHeader: false,
-              accentColor: accent,
-              onSaved: _onServicesSaved,
-            ),
-          ],
-        ),
-      ),
     );
   }
 
@@ -2854,19 +2727,19 @@ class _OwnerDashboardState extends State<OwnerDashboard>
   }) {
     final categories = <_ManagementCategory>[
       _ManagementCategory(
-        title: 'Salon Management',
+        title: 'Business Management',
         icon: Icons.storefront_rounded,
         color: AppTheme.primary,
         actions: [
           _ManagementAction(
             icon: Icons.add_business,
-            label: 'Create Salon',
+            label: 'Create Business',
             color: AppTheme.primary,
             onTap: _navigateToCreateSalon,
           ),
           _ManagementAction(
             icon: Icons.edit,
-            label: 'Edit Salon',
+            label: 'Edit Business',
             color: Colors.blue,
             onTap: _navigateToEditSalon,
             enabled: _ownerSalons.isNotEmpty,
@@ -2902,13 +2775,13 @@ class _OwnerDashboardState extends State<OwnerDashboard>
         ],
       ),
       _ManagementCategory(
-        title: 'Barber Management',
+        title: 'Employee Management',
         icon: Icons.content_cut_rounded,
         color: Colors.purple,
         actions: [
           _ManagementAction(
             icon: Icons.person_add,
-            label: 'Add Barber',
+            label: 'Add Employee',
             color: Colors.purple,
             onTap: _navigateToAddBarber,
             enabled: _ownerSalons.isNotEmpty,
@@ -2929,7 +2802,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
           ),
           _ManagementAction(
             icon: Icons.list,
-            label: 'Barber List',
+            label: 'Employee List',
             color: Colors.indigo,
             onTap: _navigateToBarberList,
             enabled: _ownerSalons.isNotEmpty,
@@ -3177,9 +3050,9 @@ class _OwnerDashboardState extends State<OwnerDashboard>
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-        title: const Text('Create Salon First'),
+        title: const Text('Create Business First'),
         content: const Text(
-          'You need to create a salon before managing barbers or services.',
+          'You need to create a business before managing employees or services.',
         ),
         actions: [
           TextButton(
@@ -3196,7 +3069,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
               foregroundColor: Colors.white,
               minimumSize: const Size(0, 36),
             ),
-            child: const Text('Create Salon'),
+            child: const Text('Create Business'),
           ),
         ],
       ),
@@ -3209,52 +3082,45 @@ class _OwnerDashboardState extends State<OwnerDashboard>
 
   /// ✅ Shows ONLY the next setup step: the guide (image) + one animated button.
   Widget _buildStepFlow() {
-    final steps =
-        <
-          ({
-            String key,
-            String label,
-            bool done,
-            bool locked,
-            VoidCallback onTap,
-          })
-        >[
-          (
-            key: 'create_salon',
-            label: 'Create Salon',
-            done: _hasSalon,
-            locked: false,
-            onTap: _navigateToCreateSalon,
-          ),
-          (
-            key: 'add_services',
-            label: 'Add Services',
-            done: _hasServices,
-            locked: !_hasSalon,
-            onTap: _navigateToAddService,
-          ),
-          (
-            key: 'add_barbers',
-            label: 'Add Barbers',
-            done: _hasBarbers,
-            locked: !_hasSalon,
-            onTap: _navigateToAddBarber,
-          ),
-          (
-            key: 'set_schedules',
-            label: 'Set Schedules',
-            done: _hasBarberSchedule,
-            locked: !_hasBarbers,
-            onTap: _navigateToBarberSchedule,
-          ),
-          (
-            key: 'set_holidays',
-            label: 'Set Holidays',
-            done: _hasHolidays,
-            locked: !_hasSalon,
-            onTap: _viewSalonHolidays,
-          ),
-        ];
+    final steps = <
+      ({String key, String label, bool done, bool locked, VoidCallback onTap})
+    >[
+      (
+        key: 'create_salon',
+        label: 'Create Business',
+        done: _hasSalon,
+        locked: false,
+        onTap: _navigateToCreateSalon,
+      ),
+      (
+        key: 'add_services',
+        label: 'Add Services',
+        done: _hasServices,
+        locked: !_hasSalon,
+        onTap: _navigateToAddService,
+      ),
+      (
+        key: 'add_barbers',
+        label: 'Add Employees',
+        done: _hasBarbers,
+        locked: !_hasSalon,
+        onTap: _navigateToAddBarber,
+      ),
+      (
+        key: 'set_schedules',
+        label: 'Set Schedules',
+        done: _hasBarberSchedule,
+        locked: !_hasBarbers,
+        onTap: _navigateToBarberSchedule,
+      ),
+      (
+        key: 'set_holidays',
+        label: 'Set Holidays',
+        done: _hasHolidays,
+        locked: !_hasSalon,
+        onTap: _viewSalonHolidays,
+      ),
+    ];
 
     final nextIdx = steps.indexWhere((s) => !s.done && !s.locked);
     if (nextIdx < 0) return const SizedBox.shrink();
@@ -3268,58 +3134,74 @@ class _OwnerDashboardState extends State<OwnerDashboard>
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 440),
-          child: Row(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              // ✅ Guide pointing at the button
-              Image.asset(
-                'assets/images/setup_guide.webp',
-                height: 250,
-                fit: BoxFit.contain,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _buildStepLabel(
-                      number: nextIdx + 1,
-                      hint: 'Click here',
-                      isDark: isDark,
-                    ),
-                    const SizedBox(height: 6),
-                    // ✅ The only animated element
-                    ScaleTransition(
-                      scale: _pulseAnim,
-                      child: _buildStepButton(
-                        text: nextIdx == 0 ? 'START NOW' : step.label,
-                        onTap: step.onTap,
-                      ),
-                    ),
-                    // ✅ Help video for this step (hidden until a link exists)
-                    if (videoUrl != null) ...[
-                      const SizedBox(height: 10),
-                      TextButton.icon(
-                        onPressed: () => _openSetupVideo(videoUrl),
-                        icon: const Icon(
-                          Icons.play_circle_fill,
-                          color: Color(0xFFFF0000),
-                          size: 24,
+              Row(
+                children: [
+                  // ✅ Guide pointing at the button
+                  Image.asset(
+                    'assets/images/setup_guide.webp',
+                    height: 250,
+                    fit: BoxFit.contain,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Follow this step 👇',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            color: isDark
+                                ? Colors.white
+                                : const Color(0xFF1A1A1A),
+                          ),
                         ),
-                        label: const Text('Watch how on YouTube'),
-                        style: TextButton.styleFrom(
-                          foregroundColor: isDark
-                              ? Colors.white
-                              : const Color(0xFF1A1A1A),
+                        const SizedBox(height: 6),
+                        _buildStepLabel(
+                          number: nextIdx + 1,
+                          hint: 'Click here',
+                          isDark: isDark,
                         ),
-                      ),
-                    ],
-                  ],
-                ),
+                        const SizedBox(height: 6),
+                        // ✅ The only animated element
+                        ScaleTransition(
+                          scale: _pulseAnim,
+                          child: _buildStepButton(
+                            text: step.label,
+                            onTap: step.onTap,
+                          ),
+                        ),
+                        // ✅ Help video for this step (hidden until a link exists)
+                        if (videoUrl != null) ...[
+                          const SizedBox(height: 10),
+                          TextButton.icon(
+                            onPressed: () => _openSetupVideo(videoUrl),
+                            icon: const Icon(
+                              Icons.play_circle_fill,
+                              color: Color(0xFFFF0000),
+                              size: 24,
+                            ),
+                            label: const Text('Watch how on YouTube'),
+                            style: TextButton.styleFrom(
+                              foregroundColor: isDark
+                                  ? Colors.white
+                                  : const Color(0xFF1A1A1A),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  // ✅ Vertical progress: fills as steps are completed
+                  _buildStepProgressBar(total: steps.length, isDark: isDark),
+                ],
               ),
-              const SizedBox(width: 10),
-              // ✅ Vertical progress: fills as steps are completed
-              _buildStepProgressBar(total: steps.length, isDark: isDark),
             ],
           ),
         ),

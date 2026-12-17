@@ -417,7 +417,7 @@ class _WelcomeScreenState extends State<WelcomeScreen>
                           Expanded(
                             child: _roleCard(
                               image: 'assets/images/barber.webp',
-                              title: 'Barber',
+                              title: 'Employee',
                               accentColor: _employeeOrange,
                               onTap: () => widget.onNext('barber'),
                             ),
@@ -442,7 +442,7 @@ class _WelcomeScreenState extends State<WelcomeScreen>
                       ),
                       const SizedBox(height: 12),
                       _actionButton(
-                        label: 'Create barber account',
+                        label: 'Create Employee account',
                         color: _employeeOrange,
                         icon: Icons.person_add,
                         onPressed: () => widget.onNext('barber'),
