@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Beautibooker</string>
-    <string name="facebook_app_id">1957218565146104</string>
-    <string name="facebook_client_token">fac153a4848f8ee9a80543c379b01b2f</string>
-    <string name="fb_login_protocol_scheme">fb1957218565146104</string>
+    <string name="facebook_app_id">2028274011428037</string>
+    <string name="facebook_client_token">c98835c310bf3a43440dd8f4b208db81</string>
+    <string name="fb_login_protocol_scheme">fb2028274011428037</string>
     <!-- <string name="admob_app_id">ca-app-pub-3359756080855119~3347511713</string> -->
     <string name="admob_app_id">ca-app-pub-3940256099942544~3347511713</string>
 </resources>
