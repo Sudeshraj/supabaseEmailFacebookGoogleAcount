@@ -298,8 +298,18 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
 
   String _formatDateForDisplay(DateTime date) {
     final months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
     ];
     return '${months[date.month - 1]} ${date.day}, ${date.year}';
   }
@@ -338,8 +348,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
   /// is this leave today or later (salon time)?
   bool _isUpcoming(Map<String, dynamic> leave) {
     try {
-      return !_dateFromDb(leave['leave_date'].toString())
-          .isBefore(_salonToday);
+      return !_dateFromDb(leave['leave_date'].toString()).isBefore(_salonToday);
     } catch (_) {
       return false;
     }
@@ -427,7 +436,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
           _barbers = [];
           _leaves = [];
           _loadError =
-              'Could not load the salon settings (timezone and opening hours).\n\nPlease check your connection and try again.';
+              'Could not load the business settings (timezone and opening hours).\n\nPlease check your connection and try again.';
         });
         return;
       }
@@ -444,7 +453,8 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
         final d = h['holiday_date']?.toString();
         if (d == null || d.isEmpty) continue;
         try {
-          byDate[_dateKey(_dateFromDb(d))] = (h['name'] ?? 'Holiday').toString();
+          byDate[_dateKey(_dateFromDb(d))] = (h['name'] ?? 'Holiday')
+              .toString();
         } catch (_) {}
       }
       _holidayByDate = byDate;
@@ -472,8 +482,9 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
       for (var entry in salonBarbersResponse) {
         final dynamic profileData = entry['profiles'];
         if (profileData != null) {
-          final Map<String, dynamic> profile =
-              Map<String, dynamic>.from(profileData);
+          final Map<String, dynamic> profile = Map<String, dynamic>.from(
+            profileData,
+          );
           allProfiles.add(profile);
         }
       }
@@ -504,10 +515,14 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
       }
     } catch (e) {
       debugPrint('❌ Error loading data: $e');
+      if (_barbers.isEmpty) {
+        _loadError =
+            'Could not load the data.\n\nPlease check your connection and try again.';
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Error: $e'),
+            content: const Text('Something went wrong. Please try again.'),
             backgroundColor: _isDark ? Colors.red[800] : Colors.red,
             behavior: SnackBarBehavior.floating,
           ),
@@ -564,6 +579,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
     } catch (e) {
       debugPrint('❌ Error loading leaves: $e');
       if (mounted) {
+        _showErrorSnack('Could not load leaves. Please try again.');
         setState(() {
           _leaves = [];
         });
@@ -586,6 +602,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
   }
 
   Future<void> _clearFilters() async {
+    if (!mounted) return;
     setState(() {
       _selectedBarberId = null;
       _selectedDate = null;
@@ -626,9 +643,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
         }
       }
 
-      return namesByAppointment.map(
-        (k, v) => MapEntry(k, v.join(', ')),
-      );
+      return namesByAppointment.map((k, v) => MapEntry(k, v.join(', ')));
     } catch (e) {
       debugPrint('❌ Error getting service names: $e');
       return {};
@@ -657,7 +672,11 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
   }
 
   void _showErrorSnack(String message) {
-    _showSnack(message, color: _isDark ? Colors.red[800] : Colors.red, seconds: 4);
+    _showSnack(
+      message,
+      color: _isDark ? Colors.red[800] : Colors.red,
+      seconds: 4,
+    );
   }
 
   void _showLoader() {
@@ -725,7 +744,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
         final id = r['barber_id']?.toString() ?? '';
         if (id.isEmpty || id == excludeBarberId) continue;
         final p = r['profiles'];
-        var name = 'Another barber';
+        var name = 'Another employee';
         if (p is Map && p['full_name'] != null) {
           name = p['full_name'].toString();
         }
@@ -873,7 +892,8 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
         isDark: _isDark,
         leaveText: _leaveWhenText(leave),
         barberName:
-            (_barberProfiles[leave['barber_id']]?['full_name'] ?? 'The barber')
+            (_barberProfiles[leave['barber_id']]?['full_name'] ??
+                    'The employee')
                 .toString(),
         rows: rows,
         reassignCount: impact.plan.length,
@@ -893,7 +913,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
         ),
         content: Text(
           'The customers will be notified that their booking was cancelled '
-          'because of the barber leave.',
+          'because of the employee leave.',
           style: TextStyle(color: _isDark ? Colors.white70 : Colors.black87),
         ),
         actions: [
@@ -980,12 +1000,15 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
 
     // the database cancels, restores offers, keeps queue numbers right and
     // tells the customer (a direct table update is blocked on purpose)
-    final res = await supabase.rpc('cancel_booking_and_reorder', params: {
-      'p_appointment_id': id,
-      'p_cancelled_by': user.id,
-      'p_cancel_reason': reason,
-      'p_role': 'owner',
-    });
+    final res = await supabase.rpc(
+      'cancel_booking_and_reorder',
+      params: {
+        'p_appointment_id': id,
+        'p_cancelled_by': user.id,
+        'p_cancel_reason': reason,
+        'p_role': 'owner',
+      },
+    );
     if (res is! Map || res['success'] != true) {
       debugPrint('⚠️ Cancel failed: ${res is Map ? res['message'] : res}');
       return false;
@@ -1016,8 +1039,10 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
       builder: (dialogContext) => CustomerChoiceDialog(
         customerName: customerName.isEmpty ? 'Customer' : customerName,
         appointmentDate: _formatLeaveDate(date),
-        appointmentTime:
-            _formatApptTime(appointment['start_time']?.toString(), date),
+        appointmentTime: _formatApptTime(
+          appointment['start_time']?.toString(),
+          date,
+        ),
         serviceName: serviceName,
         availableBarber: freeBarber,
         onAcceptNewBarber: () => Navigator.pop(dialogContext, 'accept'),
@@ -1043,7 +1068,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
           return await _cancelOne(
             appointment,
             barberId,
-            'Customer cancelled due to barber leave',
+            'Customer cancelled due to employee leave',
           );
       }
     } catch (e) {
@@ -1089,7 +1114,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
               ok = await _cancelOne(
                 a,
                 barberId,
-                'Cancelled due to barber leave',
+                'Cancelled due to employee leave',
               );
             }
             ok ? done++ : failed++;
@@ -1195,7 +1220,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
       return true;
     } catch (e) {
       debugPrint('❌ Error approving leave: $e');
-      _showErrorSnack('Error: $e');
+      _showErrorSnack('Could not approve the leave. Please try again.');
       return false;
     }
   }
@@ -1245,7 +1270,9 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
         context: context,
         builder: (dialogContext) => AlertDialog(
           backgroundColor: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
           title: Text(
             'Reject Leave',
             style: dialogContext.titleLarge.copyWith(
@@ -1382,7 +1409,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Error: $e'),
+            content: const Text('Something went wrong. Please try again.'),
             backgroundColor: _isDark ? Colors.red[800] : Colors.red,
             behavior: SnackBarBehavior.floating,
           ),
@@ -1457,6 +1484,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
     return SizedBox(
       height: 50,
       child: DropdownButtonFormField<String>(
+        key: ValueKey('barber_$_selectedBarberId'),
         initialValue: _selectedBarberId,
         isExpanded: true,
         decoration: InputDecoration(
@@ -1484,25 +1512,19 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
           filled: true,
         ),
         hint: Text(
-          'All Barbers',
+          'All Employees',
           overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            color: isDark ? Colors.white60 : Colors.grey[600],
-          ),
+          style: TextStyle(color: isDark ? Colors.white60 : Colors.grey[600]),
         ),
         dropdownColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-        style: TextStyle(
-          color: isDark ? Colors.white : Colors.black87,
-        ),
+        style: TextStyle(color: isDark ? Colors.white : Colors.black87),
         items: [
           DropdownMenuItem<String>(
             value: null,
             child: Text(
-              'All Barbers',
+              'All Employees',
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: isDark ? Colors.white : Colors.black87,
-              ),
+              style: TextStyle(color: isDark ? Colors.white : Colors.black87),
             ),
           ),
           ..._barbers.map<DropdownMenuItem<String>>((b) {
@@ -1511,9 +1533,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
               child: Text(
                 b['name'] as String,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: isDark ? Colors.white : Colors.black87,
-                ),
+                style: TextStyle(color: isDark ? Colors.white : Colors.black87),
               ),
             );
           }),
@@ -1545,9 +1565,9 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
           lastDate: last,
           builder: (dateCtx, child) {
             return MediaQuery(
-              data: MediaQuery.of(dateCtx).copyWith(
-                textScaler: const TextScaler.linear(1.0),
-              ),
+              data: MediaQuery.of(
+                dateCtx,
+              ).copyWith(textScaler: const TextScaler.linear(1.0)),
               child: Theme(
                 data: Theme.of(dateCtx).copyWith(
                   colorScheme: ColorScheme(
@@ -1634,6 +1654,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
     return SizedBox(
       height: 50,
       child: DropdownButtonFormField<String>(
+        key: ValueKey('type_$_selectedType'),
         initialValue: _selectedType,
         isExpanded: true,
         decoration: InputDecoration(
@@ -1661,19 +1682,20 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
           filled: true,
         ),
         dropdownColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-        style: TextStyle(
-          color: isDark ? Colors.white : Colors.black87,
-        ),
+        style: TextStyle(color: isDark ? Colors.white : Colors.black87),
         items: const [
           DropdownMenuItem<String>(
-              value: 'all',
-              child: Text('All Types', overflow: TextOverflow.ellipsis)),
+            value: 'all',
+            child: Text('All Types', overflow: TextOverflow.ellipsis),
+          ),
           DropdownMenuItem<String>(
-              value: 'full_day',
-              child: Text('Full Day', overflow: TextOverflow.ellipsis)),
+            value: 'full_day',
+            child: Text('Full Day', overflow: TextOverflow.ellipsis),
+          ),
           DropdownMenuItem<String>(
-              value: 'half_day',
-              child: Text('Half Day', overflow: TextOverflow.ellipsis)),
+            value: 'half_day',
+            child: Text('Half Day', overflow: TextOverflow.ellipsis),
+          ),
           DropdownMenuItem<String>(
             value: 'emergency',
             child: Text('Emergency', overflow: TextOverflow.ellipsis),
@@ -1700,6 +1722,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
     return SizedBox(
       height: 50,
       child: DropdownButtonFormField<String>(
+        key: ValueKey('status_$_selectedStatus'),
         initialValue: _selectedStatus,
         isExpanded: true,
         decoration: InputDecoration(
@@ -1727,22 +1750,24 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
           filled: true,
         ),
         dropdownColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-        style: TextStyle(
-          color: isDark ? Colors.white : Colors.black87,
-        ),
+        style: TextStyle(color: isDark ? Colors.white : Colors.black87),
         items: const [
           DropdownMenuItem<String>(
-              value: 'all',
-              child: Text('All Status', overflow: TextOverflow.ellipsis)),
+            value: 'all',
+            child: Text('All Status', overflow: TextOverflow.ellipsis),
+          ),
           DropdownMenuItem<String>(
-              value: 'pending',
-              child: Text('Pending', overflow: TextOverflow.ellipsis)),
+            value: 'pending',
+            child: Text('Pending', overflow: TextOverflow.ellipsis),
+          ),
           DropdownMenuItem<String>(
-              value: 'approved',
-              child: Text('Approved', overflow: TextOverflow.ellipsis)),
+            value: 'approved',
+            child: Text('Approved', overflow: TextOverflow.ellipsis),
+          ),
           DropdownMenuItem<String>(
-              value: 'rejected',
-              child: Text('Rejected', overflow: TextOverflow.ellipsis)),
+            value: 'rejected',
+            child: Text('Rejected', overflow: TextOverflow.ellipsis),
+          ),
         ],
         onChanged: (String? value) {
           if (mounted) {
@@ -1921,7 +1946,9 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
           setState(() => _isLoading = false);
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('Error updating leave: $e'),
+              content: const Text(
+                'Could not update the leave. Please try again.',
+              ),
               backgroundColor: _isDark ? Colors.red[800] : Colors.red,
               behavior: SnackBarBehavior.floating,
             ),
@@ -1935,7 +1962,9 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
 
   Future<void> _addLeave() async {
     if (widget.salonId == null || !_salonLoaded) {
-      _showErrorSnack('The salon settings are not loaded yet. Please retry.');
+      _showErrorSnack(
+        'The business settings are not loaded yet. Please retry.',
+      );
       return;
     }
 
@@ -1943,7 +1972,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('No barbers to add leave'),
+          content: Text('No employees to add leave'),
           backgroundColor: Colors.orange,
           behavior: SnackBarBehavior.floating,
         ),
@@ -1978,7 +2007,9 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
 
   Future<void> _editLeave(Map<String, dynamic> leave) async {
     if (widget.salonId == null || !_salonLoaded) {
-      _showErrorSnack('The salon settings are not loaded yet. Please retry.');
+      _showErrorSnack(
+        'The business settings are not loaded yet. Please retry.',
+      );
       return;
     }
 
@@ -2084,7 +2115,9 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
           setState(() => _isLoading = false);
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('Error deleting leave: $e'),
+              content: const Text(
+                'Could not delete the leave. Please try again.',
+              ),
               backgroundColor: _isDark ? Colors.red[800] : Colors.red,
               behavior: SnackBarBehavior.floating,
             ),
@@ -2107,12 +2140,9 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
       appBar: AppBar(
         titleSpacing: 0,
         title: const Text(
-          'Barber Leaves',
+          'Employee Leaves',
           overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            color: Colors.white,
-            fontWeight: FontWeight.bold,
-          ),
+          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
         ),
         backgroundColor: AppTheme.primary,
         foregroundColor: Colors.white,
@@ -2194,8 +2224,9 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
                     icon: const Icon(Icons.clear, size: 18),
                     label: const Text('Clear'),
                     style: OutlinedButton.styleFrom(
-                      foregroundColor:
-                          isDark ? Colors.white70 : Colors.grey[700],
+                      foregroundColor: isDark
+                          ? Colors.white70
+                          : Colors.grey[700],
                       side: BorderSide(
                         color: isDark ? Colors.grey[700]! : Colors.grey[400]!,
                       ),
@@ -2263,8 +2294,9 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
                           backgroundColor: isDark
                               ? Colors.grey[800]
                               : Colors.grey[200],
-                          foregroundColor:
-                              isDark ? Colors.white70 : Colors.grey[700],
+                          foregroundColor: isDark
+                              ? Colors.white70
+                              : Colors.grey[700],
                         ),
                       ),
                     ],
@@ -2304,9 +2336,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
               const SizedBox(height: 16),
               Text(
                 'Loading...',
-                style: TextStyle(
-                  color: isDark ? Colors.white60 : Colors.grey,
-                ),
+                style: TextStyle(color: isDark ? Colors.white60 : Colors.grey),
               ),
             ],
           ),
@@ -2367,7 +2397,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
               ),
               const SizedBox(height: 16),
               Text(
-                'No barbers found',
+                'No employees found',
                 style: TextStyle(
                   fontSize: isWeb ? 18 : 16,
                   color: isDark ? Colors.white60 : Colors.grey,
@@ -2375,7 +2405,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Add barbers first to manage leaves',
+                'Add employees first to manage leaves',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: isDark ? Colors.white70 : Colors.grey[600],
@@ -2420,7 +2450,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
               Text(
                 _hasActiveFilters
                     ? 'Try clearing filters or add a new leave'
-                    : 'Use + button to add leave for barbers',
+                    : 'Use + button to add leave for employees',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: isDark ? Colors.white70 : Colors.grey[600],
@@ -2456,9 +2486,9 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
             radius: const Radius.circular(10),
             scrollbarOrientation: ScrollbarOrientation.right,
             child: ScrollConfiguration(
-              behavior: ScrollConfiguration.of(context).copyWith(
-                scrollbars: false,
-              ),
+              behavior: ScrollConfiguration.of(
+                context,
+              ).copyWith(scrollbars: false),
               child: SingleChildScrollView(
                 controller: _scrollController,
                 physics: const AlwaysScrollableScrollPhysics(),
@@ -2522,7 +2552,10 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
               ),
               _buildStatItem(
                 'Pending',
-                _leaves.where((l) => l['status'] == 'pending').length.toString(),
+                _leaves
+                    .where((l) => l['status'] == 'pending')
+                    .length
+                    .toString(),
                 Icons.pending,
                 Colors.orange,
               ),
@@ -2620,7 +2653,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
           Expanded(
             flex: 2,
             child: Text(
-              'Barber',
+              'Employee',
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontWeight: FontWeight.bold,
@@ -3051,8 +3084,9 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontSize: 13,
-                                color:
-                                    isDark ? Colors.white70 : Colors.grey[800],
+                                color: isDark
+                                    ? Colors.white70
+                                    : Colors.grey[800],
                               ),
                             ),
                           ),
@@ -3083,8 +3117,7 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               fontSize: 13,
-                              color:
-                                  isDark ? Colors.white70 : Colors.grey[800],
+                              color: isDark ? Colors.white70 : Colors.grey[800],
                             ),
                           ),
                           const SizedBox(width: 8),
@@ -3112,8 +3145,9 @@ class _BarberLeavesScreenState extends State<BarberLeavesScreen> {
                             style: TextStyle(
                               fontSize: 11,
                               fontStyle: FontStyle.italic,
-                              color:
-                                  isDark ? Colors.blue[300] : Colors.blue[700],
+                              color: isDark
+                                  ? Colors.blue[300]
+                                  : Colors.blue[700],
                             ),
                           ),
                         ),
@@ -3328,7 +3362,7 @@ class _LeaveImpactDialog extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               Text(
-                '$barberName · $leaveText (salon time)',
+                '$barberName · $leaveText (business time)',
                 style: TextStyle(fontSize: 12, color: subColor),
               ),
               const SizedBox(height: 12),
@@ -3384,9 +3418,7 @@ class _LeaveImpactDialog extends StatelessWidget {
                                   ? Icons.check_circle
                                   : Icons.remove_circle_outline,
                               size: 16,
-                              color: r.canReassign
-                                  ? Colors.green
-                                  : Colors.grey,
+                              color: r.canReassign ? Colors.green : Colors.grey,
                             ),
                           ],
                         ),
@@ -3401,7 +3433,7 @@ class _LeaveImpactDialog extends StatelessWidget {
               ),
               const SizedBox(height: 4),
               Text(
-                '✔ another barber is free · ⊖ nobody is free at that time',
+                '✔ another employee is free · ⊖ nobody is free at that time',
                 style: TextStyle(fontSize: 10, color: subColor),
               ),
               const SizedBox(height: 14),
@@ -3417,23 +3449,19 @@ class _LeaveImpactDialog extends StatelessWidget {
               if (reassignCount > 0)
                 action(
                   reassignCount == n
-                      ? 'Reassign to other barbers'
-                      : 'Reassign to other barbers ($reassignCount of $n)',
+                      ? 'Reassign to other employees'
+                      : 'Reassign to other employees ($reassignCount of $n)',
                   'reassign',
                   Icons.swap_horiz,
                   filled: true,
                 ),
               action(
-                'Move to the next free day (same barber)',
+                'Move to the next free day (same employee)',
                 'next_day',
                 Icons.event_available,
               ),
               if (n > 1)
-                action(
-                  'Review one by one',
-                  'one_by_one',
-                  Icons.list_alt,
-                ),
+                action('Review one by one', 'one_by_one', Icons.list_alt),
               action(
                 'Cancel the bookings',
                 'cancel',
@@ -3575,8 +3603,9 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
   // ============================================
 
   String _formatTimeOfDay(TimeOfDay time) {
-    final hour =
-        time.hour == 0 ? 12 : (time.hour > 12 ? time.hour - 12 : time.hour);
+    final hour = time.hour == 0
+        ? 12
+        : (time.hour > 12 ? time.hour - 12 : time.hour);
     final minute = time.minute.toString().padLeft(2, '0');
     final period = time.hour >= 12 ? 'PM' : 'AM';
     return '$hour:$minute $period';
@@ -3676,7 +3705,7 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
       if (_isHoliday && showSnackBar) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('⚠️ $_holidayName - Salon is closed on this day!'),
+            content: Text('⚠️ $_holidayName - Business is closed on this day!'),
             backgroundColor: _isDark ? Colors.orange[800] : Colors.orange,
             duration: const Duration(seconds: 3),
             behavior: SnackBarBehavior.floating,
@@ -3742,20 +3771,14 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
             ? SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _buildDialogHeader(),
-                    body,
-                    _buildDialogActions(),
-                  ],
+                  children: [_buildDialogHeader(), body, _buildDialogActions()],
                 ),
               )
             : Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   _buildDialogHeader(),
-                  Flexible(
-                    child: SingleChildScrollView(child: body),
-                  ),
+                  Flexible(child: SingleChildScrollView(child: body)),
                   _buildDialogActions(),
                 ],
               ),
@@ -3828,7 +3851,7 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Select Barber',
+          'Select Employee',
           style: TextStyle(
             fontWeight: FontWeight.bold,
             color: isDark ? Colors.white : Colors.black87,
@@ -3863,25 +3886,19 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
             ),
           ),
           hint: Text(
-            'Choose barber',
+            'Choose employee',
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: isDark ? Colors.white60 : Colors.grey[600],
-            ),
+            style: TextStyle(color: isDark ? Colors.white60 : Colors.grey[600]),
           ),
           dropdownColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-          style: TextStyle(
-            color: isDark ? Colors.white : Colors.black87,
-          ),
+          style: TextStyle(color: isDark ? Colors.white : Colors.black87),
           items: widget.barbers.map<DropdownMenuItem<String>>((b) {
             return DropdownMenuItem<String>(
               value: b['id'] as String,
               child: Text(
                 b['name'] as String,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: isDark ? Colors.white : Colors.black87,
-                ),
+                style: TextStyle(color: isDark ? Colors.white : Colors.black87),
               ),
             );
           }).toList(),
@@ -3932,33 +3949,33 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
               // own current date stays selectable
               selectableDayPredicate: (d) {
                 final key = _dateKey(d);
-                final isCurrent =
-                    selected != null && _dateKey(selected) == key;
+                final isCurrent = selected != null && _dateKey(selected) == key;
                 return isCurrent || !widget.holidayByDate.containsKey(key);
               },
               builder: (dateCtx, child) {
                 return MediaQuery(
-                  data: MediaQuery.of(dateCtx).copyWith(
-                    textScaler: const TextScaler.linear(1.0),
-                  ),
+                  data: MediaQuery.of(
+                    dateCtx,
+                  ).copyWith(textScaler: const TextScaler.linear(1.0)),
                   child: Theme(
                     data: Theme.of(dateCtx).copyWith(
                       colorScheme: ColorScheme(
-                        brightness:
-                            isDark ? Brightness.dark : Brightness.light,
+                        brightness: isDark ? Brightness.dark : Brightness.light,
                         primary: AppTheme.primary,
                         onPrimary: Colors.white,
                         secondary: AppTheme.primary,
                         onSecondary: Colors.white,
                         error: Colors.red,
                         onError: Colors.white,
-                        surface:
-                            isDark ? const Color(0xFF1E1E1E) : Colors.white,
+                        surface: isDark
+                            ? const Color(0xFF1E1E1E)
+                            : Colors.white,
                         onSurface: isDark ? Colors.white : Colors.black87,
                       ),
                       dialogTheme: DialogThemeData(
-                        backgroundColor:
-                            isDark ? const Color(0xFF1E1E1E) : Colors.white,
+                        backgroundColor: isDark
+                            ? const Color(0xFF1E1E1E)
+                            : Colors.white,
                       ),
                     ),
                     child: _ShortViewportGuard(child: child!),
@@ -3976,8 +3993,7 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
             }
           },
           child: Container(
-            padding:
-                const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
             decoration: BoxDecoration(
               border: Border.all(
                 color: _isHoliday && !_isEditMode
@@ -4015,21 +4031,17 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
                         style: TextStyle(
                           color: _selectedLocalDate != null
                               ? (isDark ? Colors.white : Colors.black)
-                              : (isDark
-                                  ? Colors.white70
-                                  : Colors.grey[500]),
+                              : (isDark ? Colors.white70 : Colors.grey[500]),
                           fontWeight: _isHoliday && !_isEditMode
                               ? FontWeight.w500
                               : FontWeight.normal,
                         ),
                       ),
-                      if (_isHoliday &&
-                          !_isEditMode &&
-                          _holidayName != null)
+                      if (_isHoliday && !_isEditMode && _holidayName != null)
                         Padding(
                           padding: const EdgeInsets.only(top: 4),
                           child: Text(
-                            '⚠️ $_holidayName - Salon closed',
+                            '⚠️ $_holidayName - Business closed',
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
                               fontSize: 11,
@@ -4066,7 +4078,7 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
             SizedBox(width: 8),
             Expanded(
               child: Text(
-                'The salon is closed on this day due to holiday. '
+                'The business is closed on this day due to holiday. '
                 'Leave requests on holidays are not allowed.',
                 style: TextStyle(fontSize: 12, color: Colors.orange),
               ),
@@ -4107,8 +4119,7 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
               Icons.access_time,
               Colors.blue,
             ),
-            _buildTypeChip(
-                'Emergency', 'emergency', Icons.warning, Colors.red),
+            _buildTypeChip('Emergency', 'emergency', Icons.warning, Colors.red),
             _buildTypeChip(
               'Short Leave',
               'short_leave',
@@ -4155,8 +4166,7 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
           _errorMessage = null;
         });
       },
-      backgroundColor:
-          isDark ? const Color(0xFF2A2A2A) : Colors.grey[100],
+      backgroundColor: isDark ? const Color(0xFF2A2A2A) : Colors.grey[100],
       selectedColor: color,
       checkmarkColor: Colors.white,
       showCheckmark: false,
@@ -4277,7 +4287,7 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Salon hours: ${_formatTimeOfDay(_minLocalTime!)} - ${_formatTimeOfDay(_maxLocalTime!)}',
+                  'Business hours: ${_formatTimeOfDay(_minLocalTime!)} - ${_formatTimeOfDay(_maxLocalTime!)}',
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 12, color: Colors.blue),
                 ),
@@ -4319,10 +4329,7 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
           Icon(icon, size: 16, color: color),
           const SizedBox(width: 8),
           Expanded(
-            child: Text(
-              message,
-              style: TextStyle(fontSize: 12, color: color),
-            ),
+            child: Text(message, style: TextStyle(fontSize: 12, color: color)),
           ),
         ],
       ),
@@ -4408,9 +4415,7 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
         TextField(
           controller: _reasonController,
           maxLines: 3,
-          style: TextStyle(
-            color: isDark ? Colors.white : Colors.black87,
-          ),
+          style: TextStyle(color: isDark ? Colors.white : Colors.black87),
           decoration: InputDecoration(
             hintText: 'Enter reason for leave',
             hintStyle: TextStyle(
@@ -4430,8 +4435,7 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
             ),
             focusedBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(8),
-              borderSide:
-                  const BorderSide(color: AppTheme.primary, width: 2),
+              borderSide: const BorderSide(color: AppTheme.primary, width: 2),
             ),
             fillColor: isDark ? const Color(0xFF2A2A2A) : Colors.white,
             filled: true,
@@ -4472,7 +4476,8 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
           ),
           const SizedBox(width: 12),
           ElevatedButton(
-            onPressed: _selectedBarberId != null &&
+            onPressed:
+                _selectedBarberId != null &&
                     _selectedLocalDate != null &&
                     !_isLoading &&
                     (!_isHoliday || _isEditMode)
@@ -4481,8 +4486,7 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
             style: ElevatedButton.styleFrom(
               backgroundColor: AppTheme.primary,
               foregroundColor: Colors.white,
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
             ),
             child: _isLoading
                 ? const SizedBox(
@@ -4510,7 +4514,8 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
     try {
       if (_isHoliday && !_isEditMode) {
         setState(() {
-          _errorMessage = 'Cannot add leave on a holiday. The salon is closed.';
+          _errorMessage =
+              'Cannot add leave on a holiday. The business is closed.';
           _isLoading = false;
         });
         return;
@@ -4526,7 +4531,7 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
           if (startMinutes < minMinutes) {
             setState(() {
               _errorMessage =
-                  'Start time cannot be before salon opening time';
+                  'Start time cannot be before business opening time';
               _isLoading = false;
             });
             return;
@@ -4537,8 +4542,7 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
           final maxMinutes = _minOfDay(_maxLocalTime!, isEnd: true);
           if (endMinutes > maxMinutes) {
             setState(() {
-              _errorMessage =
-                  'End time cannot be after salon closing time';
+              _errorMessage = 'End time cannot be after business closing time';
               _isLoading = false;
             });
             return;
@@ -4574,8 +4578,7 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
           }
           if (durationMinutes < 15) {
             setState(() {
-              _errorMessage =
-                  'Short leave must be at least 15 minutes';
+              _errorMessage = 'Short leave must be at least 15 minutes';
               _isLoading = false;
             });
             return;
@@ -4591,13 +4594,14 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
             .from('barber_leaves')
             .select('id')
             .eq('barber_id', _selectedBarberId!)
+            .eq('salon_id', int.parse(widget.salonId))
             .eq('leave_date', dateStr)
             .limit(1);
 
+        if (!mounted) return;
         if ((existingLeave as List).isNotEmpty) {
           setState(() {
-            _errorMessage =
-                'This barber already has a leave on this date.';
+            _errorMessage = 'This employee already has a leave on this date.';
             _isLoading = false;
           });
           return;
@@ -4656,17 +4660,17 @@ class _AddEditLeaveDialogState extends State<_AddEditLeaveDialog> {
       }
     } catch (e) {
       debugPrint('❌ Error saving leave: $e');
+      if (!mounted) return;
 
       if (e.toString().contains('duplicate key') ||
           e.toString().contains('23505')) {
         setState(() {
-          _errorMessage =
-              'This barber already has a leave on this date.';
+          _errorMessage = 'This employee already has a leave on this date.';
           _isLoading = false;
         });
       } else {
         setState(() {
-          _errorMessage = 'Error saving leave: ${e.toString()}';
+          _errorMessage = 'Could not save the leave. Please try again.';
           _isLoading = false;
         });
       }

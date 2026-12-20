@@ -1,4 +1,4 @@
-//  barber list screen eken edite click kasrama ena screen eka
+//  employee list screen eken edit click karama ena screen eka
 import 'package:flutter/material.dart';
 import 'package:flutter_application_1/theme/app_theme.dart';
 import 'package:flutter_application_1/extensions/context_extensions.dart';
@@ -25,6 +25,7 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
 
   bool _isLoading = true;
   bool _isProcessing = false;
+  String? _loadError;
 
   // Barber details
   Map<String, dynamic> _barber = {};
@@ -77,16 +78,17 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
   // ============================================================
   // ✅ LOAD DATA — Optimized (N+1 fixed + single setState)
   // ============================================================
-  Future<void> _loadData() async {
+  Future<void> _loadData({bool showLoader = true}) async {
     if (!mounted) return;
-    setState(() => _isLoading = true);
+    _loadError = null;
+    if (showLoader) setState(() => _isLoading = true);
 
     try {
       // ✅ FIX: int.tryParse for invalid salon ID
       final salonIdInt = int.tryParse(widget.salonId);
       if (salonIdInt == null) {
         if (mounted) {
-          _showSnackBar('Invalid salon ID', Colors.red);
+          _showSnackBar('Invalid business ID', Colors.red);
           Navigator.pop(context);
         }
         return;
@@ -111,13 +113,13 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
       if (!mounted) return;
 
       if (barberRoleCheck == null) {
-        _showSnackBar('Barber role not found.', Colors.orange);
+        _showSnackBar('Employee role not found.', Colors.orange);
         Navigator.pop(context);
         return;
       }
 
       if (barberRoleCheck['status'] != 'active') {
-        String statusMessage = 'Barber account is ';
+        String statusMessage = 'Employee account is ';
         switch (barberRoleCheck['status']) {
           case 'inactive':
             statusMessage += 'deactivated.';
@@ -149,12 +151,12 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
 
       if (profileCheck != null) {
         if (profileCheck['is_blocked'] == true) {
-          _showSnackBar('Barber account is blocked.', Colors.red);
+          _showSnackBar('Employee account is blocked.', Colors.red);
           Navigator.pop(context);
           return;
         }
         if (profileCheck['is_active'] == false) {
-          _showSnackBar('Barber profile is inactive.', Colors.orange);
+          _showSnackBar('Employee profile is inactive.', Colors.orange);
           Navigator.pop(context);
           return;
         }
@@ -173,7 +175,9 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
       if (!mounted) return;
 
       if (salonBarberResponse == null) {
-        throw Exception('Barber not found in this salon');
+        _showSnackBar('Employee not found in this business.', Colors.orange);
+        Navigator.pop(context);
+        return;
       }
 
       _salonBarberId = salonBarberResponse['id'] as int;
@@ -204,8 +208,7 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
 
       // ✅ FIX: Dynamic currency symbol
       if (salonInfo != null) {
-        _salonCurrencySymbol =
-            salonInfo['currency_symbol'] as String? ?? 'Rs.';
+        _salonCurrencySymbol = salonInfo['currency_symbol'] as String? ?? 'Rs.';
       }
 
       if (profile != null) {
@@ -241,8 +244,10 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
           .eq('salon_id', salonIdInt)
           .eq('is_active', true);
 
-      final genderAgeResults =
-          await Future.wait([gendersFuture, ageCategoriesFuture]);
+      final genderAgeResults = await Future.wait([
+        gendersFuture,
+        ageCategoriesFuture,
+      ]);
 
       if (!mounted) return;
 
@@ -362,13 +367,7 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
         } else {
           final variant = variantInfoMap[variantId];
           if (variant != null) {
-            final genderName =
-                _genderMap[variant['salon_gender_id']] ?? 'Unknown';
-            final ageData =
-                _ageCategoryMap[variant['salon_age_category_id']] ??
-                    {'display_name': 'Unknown', 'min_age': 0, 'max_age': 0};
-            final ageName =
-                '${ageData['display_name']} (${ageData['min_age']}-${ageData['max_age']} yrs)';
+            final names = _variantNames(variant);
 
             variantsByService[serviceId]!.add({
               'id': variant['id'],
@@ -376,9 +375,9 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
               'duration': variant['duration'],
               'gender_id': variant['salon_gender_id'],
               'age_category_id': variant['salon_age_category_id'],
-              'gender_name': genderName,
-              'age_name': ageName,
-              'display_text': '$genderName • $ageName',
+              'gender_name': names['gender'],
+              'age_name': names['age'],
+              'display_text': names['display'],
             });
           }
         }
@@ -442,10 +441,32 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
     } catch (e) {
       debugPrint('❌ Error loading data: $e');
       if (mounted) {
-        setState(() => _isLoading = false);
-        _showSnackBar('Error loading data: ${e.toString()}', Colors.red);
+        setState(() {
+          _isLoading = false;
+          if (_services.isEmpty) {
+            _loadError =
+                'Could not load the services.\n\nPlease check your connection and try again.';
+          }
+        });
+        _showSnackBar(
+          'Could not load data. Check your connection.',
+          Colors.red,
+        );
       }
     }
+  }
+
+  /// gender / age / display text of a variant (nothing "Unknown" is shown)
+  Map<String, String> _variantNames(Map<String, dynamic> variant) {
+    final gId = variant['salon_gender_id'];
+    final aId = variant['salon_age_category_id'];
+    final g = gId == null ? '' : (_genderMap[gId] ?? '');
+    final ad = aId == null ? null : _ageCategoryMap[aId];
+    final a = ad == null
+        ? ''
+        : '${ad['display_name']} (${ad['min_age']}-${ad['max_age']} yrs)';
+    final d = [g, a].where((t) => t.isNotEmpty).join(' • ');
+    return {'gender': g, 'age': a, 'display': d.isEmpty ? 'Standard' : d};
   }
 
   // ============================================================
@@ -456,19 +477,30 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
     if (!mounted) return;
 
     // ✅ FIX: Parallel queries via Future.wait
-    final results = await Future.wait([
-      supabase
-          .from('service_variants')
-          .select(
-              'id, price, duration, salon_gender_id, salon_age_category_id')
-          .eq('service_id', service['id'])
-          .eq('is_active', true),
-      supabase
-          .from('barber_services')
-          .select('variant_id')
-          .eq('salon_barber_id', _salonBarberId!)
-          .eq('service_id', service['id']),
-    ]);
+    final List<dynamic> results;
+    try {
+      results = await Future.wait([
+        supabase
+            .from('service_variants')
+            .select(
+              'id, price, duration, salon_gender_id, salon_age_category_id',
+            )
+            .eq('service_id', service['id'])
+            .eq('is_active', true),
+        supabase
+            .from('barber_services')
+            .select('variant_id')
+            .eq('salon_barber_id', _salonBarberId!)
+            .eq('service_id', service['id']),
+      ]);
+    } catch (e) {
+      debugPrint('❌ Error loading options: $e');
+      _showSnackBar(
+        'Could not load the options. Please try again.',
+        Colors.red,
+      );
+      return;
+    }
 
     if (!mounted) return;
 
@@ -486,12 +518,7 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
     for (var variant in allVariants) {
       if (assignedVariantIds.contains(variant['id'])) continue;
 
-      final genderName = _genderMap[variant['salon_gender_id']] ?? 'Unknown';
-      final ageData =
-          _ageCategoryMap[variant['salon_age_category_id']] ??
-              {'display_name': 'Unknown', 'min_age': 0, 'max_age': 0};
-      final ageName =
-          '${ageData['display_name']} (${ageData['min_age']}-${ageData['max_age']} yrs)';
+      final names = _variantNames(variant);
 
       variantList.add({
         'id': variant['id'],
@@ -499,9 +526,9 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
         'duration': variant['duration'],
         'gender_id': variant['salon_gender_id'],
         'age_category_id': variant['salon_age_category_id'],
-        'gender_name': genderName,
-        'age_name': ageName,
-        'display_text': '$genderName • $ageName',
+        'gender_name': names['gender'],
+        'age_name': names['age'],
+        'display_text': names['display'],
       });
     }
 
@@ -535,7 +562,7 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                'All options for this service are already assigned to this barber.',
+                'All options for this service are already assigned to this employee.',
                 style: TextStyle(
                   color: isDark ? Colors.white70 : Colors.black87,
                 ),
@@ -553,8 +580,7 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
                   child: Text(
                     'Note: This service currently has "Full Service" assigned.',
                     style: TextStyle(
-                      color:
-                          isDark ? Colors.orange[300] : Colors.orange[700],
+                      color: isDark ? Colors.orange[300] : Colors.orange[700],
                     ),
                   ),
                 ),
@@ -663,9 +689,7 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
                         Icon(
                           Icons.check_circle,
                           size: 16,
-                          color: isDark
-                              ? Colors.green[300]
-                              : Colors.green[700],
+                          color: isDark ? Colors.green[300] : Colors.green[700],
                         ),
                         const SizedBox(width: 8),
                         Expanded(
@@ -742,9 +766,7 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
                             onChanged: (value) {
                               setDialogState(() {
                                 if (value == true) {
-                                  selectedVariantIds.add(
-                                    variant['id'] as int,
-                                  );
+                                  selectedVariantIds.add(variant['id'] as int);
                                 } else {
                                   selectedVariantIds.remove(variant['id']);
                                 }
@@ -799,6 +821,7 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
               ),
               ElevatedButton(
                 onPressed: () async {
+                  if (_isProcessing) return; // double-tap guard
                   if (selectedVariantIds.isEmpty) {
                     if (mounted) {
                       _showSnackBar(
@@ -811,6 +834,7 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
 
                   if (!mounted) return;
                   setState(() => _isProcessing = true);
+                  bool removedFull = false;
 
                   try {
                     // ✅ Delete full-service entry if exists
@@ -828,17 +852,22 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
                             .from('barber_services')
                             .delete()
                             .eq('id', fullServiceEntry['id']);
+                        removedFull = true;
                       }
                     }
 
                     // ✅ FIX: Batch insert in ONE query
-                    await supabase.from('barber_services').insert(
+                    await supabase
+                        .from('barber_services')
+                        .insert(
                           selectedVariantIds
-                              .map((variantId) => {
-                                    'salon_barber_id': _salonBarberId!,
-                                    'service_id': service['id'],
-                                    'variant_id': variantId,
-                                  })
+                              .map(
+                                (variantId) => {
+                                  'salon_barber_id': _salonBarberId!,
+                                  'service_id': service['id'],
+                                  'variant_id': variantId,
+                                },
+                              )
                               .toList(),
                         );
 
@@ -871,8 +900,7 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
                                       variantData['age_category_id'],
                                   'gender_name': variantData['gender_name'],
                                   'age_name': variantData['age_name'],
-                                  'display_text':
-                                      variantData['display_text'],
+                                  'display_text': variantData['display_text'],
                                 });
                               }
                             }
@@ -893,6 +921,18 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
                       );
                     }
                   } catch (e) {
+                    debugPrint('❌ Error assigning options: $e');
+                    // the full service was removed but the options failed:
+                    // put it back so nothing is lost
+                    if (removedFull) {
+                      try {
+                        await supabase.from('barber_services').insert({
+                          'salon_barber_id': _salonBarberId!,
+                          'service_id': service['id'],
+                          'variant_id': null,
+                        });
+                      } catch (_) {}
+                    }
                     if (mounted) {
                       if (e.toString().contains('23505') ||
                           e.toString().contains('duplicate key')) {
@@ -902,7 +942,7 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
                         );
                       } else {
                         _showSnackBar(
-                          'Error assigning options: $e',
+                          'Could not assign the options. Please try again.',
                           Colors.red,
                         );
                       }
@@ -941,7 +981,7 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
     final hasVariants = (service['variants'] as List).isNotEmpty;
     final message = hasVariants
         ? "Are you sure you want to remove '${service['name']}' and all its ${(service['variants'] as List).length} options?"
-        : "Are you sure you want to remove '${service['name']}' from this barber?";
+        : "Are you sure you want to remove '${service['name']}' from this employee?";
 
     if (!mounted) return;
     final isDark = context.isDarkMode;
@@ -953,16 +993,17 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: Row(
           children: [
-            const Icon(Icons.warning_amber_rounded,
-                color: Colors.red, size: 28),
+            const Icon(
+              Icons.warning_amber_rounded,
+              color: Colors.red,
+              size: 28,
+            ),
             const SizedBox(width: 12),
             Expanded(
               child: Text(
                 'Remove Service',
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: isDark ? Colors.white : Colors.black87,
-                ),
+                style: TextStyle(color: isDark ? Colors.white : Colors.black87),
               ),
             ),
           ],
@@ -973,9 +1014,7 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
           children: [
             Text(
               message,
-              style: TextStyle(
-                color: isDark ? Colors.white : Colors.black87,
-              ),
+              style: TextStyle(color: isDark ? Colors.white : Colors.black87),
             ),
             const SizedBox(height: 16),
             Container(
@@ -999,9 +1038,7 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
             onPressed: () => Navigator.pop(dialogContext, false),
             child: Text(
               'Cancel',
-              style: TextStyle(
-                color: isDark ? Colors.white60 : Colors.black87,
-              ),
+              style: TextStyle(color: isDark ? Colors.white60 : Colors.black87),
             ),
           ),
           ElevatedButton(
@@ -1039,8 +1076,12 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
         _showSnackBar('Service removed successfully', Colors.green);
       }
     } catch (e) {
+      debugPrint('❌ Error removing service: $e');
       if (mounted) {
-        _showSnackBar('Error removing service: $e', Colors.red);
+        _showSnackBar(
+          'Could not remove the service. Please try again.',
+          Colors.red,
+        );
       }
     } finally {
       if (mounted) setState(() => _isProcessing = false);
@@ -1064,16 +1105,17 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: Row(
           children: [
-            const Icon(Icons.warning_amber_rounded,
-                color: Colors.red, size: 28),
+            const Icon(
+              Icons.warning_amber_rounded,
+              color: Colors.red,
+              size: 28,
+            ),
             const SizedBox(width: 12),
             Expanded(
               child: Text(
                 'Remove Option',
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: isDark ? Colors.white : Colors.black87,
-                ),
+                style: TextStyle(color: isDark ? Colors.white : Colors.black87),
               ),
             ),
           ],
@@ -1084,9 +1126,7 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
           children: [
             Text(
               "Are you sure you want to remove '${variant['display_text']}' from '${service['name']}'?",
-              style: TextStyle(
-                color: isDark ? Colors.white : Colors.black87,
-              ),
+              style: TextStyle(color: isDark ? Colors.white : Colors.black87),
             ),
             const SizedBox(height: 16),
             Container(
@@ -1110,9 +1150,7 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
             onPressed: () => Navigator.pop(dialogContext, false),
             child: Text(
               'Cancel',
-              style: TextStyle(
-                color: isDark ? Colors.white60 : Colors.black87,
-              ),
+              style: TextStyle(color: isDark ? Colors.white60 : Colors.black87),
             ),
           ),
           ElevatedButton(
@@ -1147,8 +1185,9 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
         setState(() {
           for (int i = 0; i < _services.length; i++) {
             if (_services[i]['id'] == service['id']) {
-              (_services[i]['variants'] as List)
-                  .removeWhere((v) => v['id'] == variant['id']);
+              (_services[i]['variants'] as List).removeWhere(
+                (v) => v['id'] == variant['id'],
+              );
               _services[i]['variant_count'] =
                   (_services[i]['variants'] as List).length;
               _services[i]['has_variants'] =
@@ -1156,12 +1195,23 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
               break;
             }
           }
+          // nothing assigned any more: the service leaves the list
+          _services.removeWhere(
+            (s) =>
+                s['id'] == service['id'] &&
+                (s['variants'] as List).isEmpty &&
+                s['has_full_service'] != true,
+          );
         });
         _showSnackBar('Option removed successfully', Colors.green);
       }
     } catch (e) {
+      debugPrint('❌ Error removing option: $e');
       if (mounted) {
-        _showSnackBar('Error removing option: $e', Colors.red);
+        _showSnackBar(
+          'Could not remove the option. Please try again.',
+          Colors.red,
+        );
       }
     } finally {
       if (mounted) setState(() => _isProcessing = false);
@@ -1174,7 +1224,7 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
   Future<void> _addService() async {
     if (_salonBarberId == null) {
       if (mounted) {
-        _showSnackBar('Salon barber ID not found', Colors.red);
+        _showSnackBar('Employee record not found', Colors.red);
       }
       return;
     }
@@ -1191,7 +1241,7 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
     if (result == true && mounted) {
       await _loadData();
       if (mounted) {
-        _showSnackBar('Services added successfully!', Colors.green);
+        _showSnackBar('Saved successfully!', Colors.green);
       }
     }
   }
@@ -1229,9 +1279,9 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
     return _services.where((service) {
       final matchesSearch =
           _searchQuery.isEmpty ||
-          (service['name'] as String)
-              .toLowerCase()
-              .contains(_searchQuery.toLowerCase()) ||
+          (service['name'] as String).toLowerCase().contains(
+            _searchQuery.toLowerCase(),
+          ) ||
           ((service['description'] as String?)?.toLowerCase().contains(
                 _searchQuery.toLowerCase(),
               ) ??
@@ -1290,10 +1340,10 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
   ];
 
   List<String> get _serifFallback => const [
-        'Georgia',
-        'Times New Roman',
-        'serif',
-      ];
+    'Georgia',
+    'Times New Roman',
+    'serif',
+  ];
 
   Color _categoryAccent(dynamic raw, int fallbackIndex) {
     try {
@@ -1304,8 +1354,8 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
         if (hex.length == 8) return Color(int.parse(hex, radix: 16));
       }
     } catch (_) {}
-    return _categoryAccentPalette[
-        fallbackIndex % _categoryAccentPalette.length];
+    return _categoryAccentPalette[fallbackIndex %
+        _categoryAccentPalette.length];
   }
 
   Map<String, List<Map<String, dynamic>>> _groupByCategory(
@@ -1434,8 +1484,9 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
                 height: 30,
                 child: IconButton(
                   icon: const Icon(Icons.delete, color: Colors.red, size: 17),
-                  onPressed:
-                      _isProcessing ? null : () => _removeService(service),
+                  onPressed: _isProcessing
+                      ? null
+                      : () => _removeService(service),
                   padding: EdgeInsets.zero,
                   constraints: const BoxConstraints(),
                 ),
@@ -1485,11 +1536,13 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (hasVariants && isExpanded)
-                  ...variants.map((variant) => _buildVariantRow(
-                        service,
-                        variant as Map<String, dynamic>,
-                        catColor,
-                      ))
+                  ...variants.map(
+                    (variant) => _buildVariantRow(
+                      service,
+                      variant as Map<String, dynamic>,
+                      catColor,
+                    ),
+                  )
                 else if (hasVariants)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 6),
@@ -1524,8 +1577,11 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.add_circle_outline,
-                            size: 14, color: AppTheme.primary),
+                        Icon(
+                          Icons.add_circle_outline,
+                          size: 14,
+                          color: AppTheme.primary,
+                        ),
                         const SizedBox(width: 6),
                         Text(
                           'Assign Options',
@@ -1582,10 +1638,11 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
                     color: textColor,
                   ),
                 ),
-                Text(
-                  '${variant['duration']} mins',
-                  style: TextStyle(fontSize: 11, color: mutedColor),
-                ),
+                if (variant['duration'] != null)
+                  Text(
+                    '${variant['duration']} mins',
+                    style: TextStyle(fontSize: 11, color: mutedColor),
+                  ),
               ],
             ),
           ),
@@ -1608,8 +1665,9 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
                 color: Colors.red,
                 size: 16,
               ),
-              onPressed:
-                  _isProcessing ? null : () => _removeVariant(service, variant),
+              onPressed: _isProcessing
+                  ? null
+                  : () => _removeVariant(service, variant),
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints(),
               splashRadius: 14,
@@ -1658,7 +1716,9 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
                   borderRadius: BorderRadius.circular(12),
                 ),
               ),
-              child: Text(_takesAppointments ? 'Assign New Service' : 'Change role / make barber'),
+              child: Text(
+                _takesAppointments ? 'Assign New Service' : 'Change role',
+              ),
             ),
           ],
         ),
@@ -1672,8 +1732,10 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
     // centering is applied via horizontal padding, so content looks the same.
     return LayoutBuilder(
       builder: (context, constraints) {
-        final double side =
-            ((constraints.maxWidth - 1200) / 2).clamp(0.0, double.infinity);
+        final double side = ((constraints.maxWidth - 1200) / 2).clamp(
+          0.0,
+          double.infinity,
+        );
 
         return Scrollbar(
           controller: _scrollController,
@@ -1747,7 +1809,9 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
                   borderRadius: BorderRadius.circular(12),
                 ),
               ),
-              child: Text(_takesAppointments ? 'Assign New Service' : 'Change role / make barber'),
+              child: Text(
+                _takesAppointments ? 'Assign New Service' : 'Change role',
+              ),
             ),
           ],
         ),
@@ -1764,11 +1828,7 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
       ),
       children: [
         ...List.generate(entries.length, (i) {
-          return _buildCategorySection(
-            entries[i].key,
-            entries[i].value,
-            i,
-          );
+          return _buildCategorySection(entries[i].key, entries[i].value, i);
         }),
       ],
     );
@@ -1787,7 +1847,7 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
       backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
       appBar: AppBar(
         title: Text(
-          '${_barber['full_name'] ?? 'Barber'} - Services',
+          '${_barber['full_name'] ?? 'Employee'} - Services',
           style: const TextStyle(color: Colors.white),
         ),
         backgroundColor: AppTheme.primary,
@@ -1814,12 +1874,50 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
       ),
       body: SafeArea(
         child: _isLoading
-            ? Center(
-                child: CircularProgressIndicator(color: AppTheme.primary),
-              )
+            ? Center(child: CircularProgressIndicator(color: AppTheme.primary))
+            : _loadError != null
+            ? _buildLoadError()
             : isWeb
-                ? _buildWebLayout()
-                : _buildMobileLayout(),
+            ? _buildWebLayout()
+            : _buildMobileLayout(),
+      ),
+    );
+  }
+
+  Widget _buildLoadError() {
+    final isDark = context.isDarkMode;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.cloud_off,
+              size: 64,
+              color: isDark ? Colors.white70 : Colors.grey[400],
+            ),
+            const SizedBox(height: 16),
+            Text(
+              _loadError!,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 15,
+                color: isDark ? Colors.white60 : Colors.grey[700],
+              ),
+            ),
+            const SizedBox(height: 20),
+            ElevatedButton.icon(
+              onPressed: _loadData,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Retry'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppTheme.primary,
+                foregroundColor: Colors.white,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1839,16 +1937,13 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
               constraints: const BoxConstraints(maxWidth: 1200),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
-                children: [
-                  _buildRoleBanner(),
-                  _buildSearchAndFilter(),
-                ],
+                children: [_buildRoleBanner(), _buildSearchAndFilter()],
               ),
             ),
           ),
           Expanded(
             child: RefreshIndicator(
-              onRefresh: _loadData,
+              onRefresh: () => _loadData(showLoader: false),
               color: AppTheme.primary,
               child: _buildWebView(),
             ),
@@ -1865,7 +1960,7 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
         _buildSearchAndFilter(),
         Expanded(
           child: RefreshIndicator(
-            onRefresh: _loadData,
+            onRefresh: () => _loadData(showLoader: false),
             color: AppTheme.primary,
             child: _buildMobileView(),
           ),
@@ -1882,7 +1977,7 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
     final isDark = context.isDarkMode;
     final name = _staffRole == 'admin' ? 'Admin' : 'Cashier';
     final text = _takesAppointments
-        ? 'Role: Barber + $name'
+        ? 'Role: Employee + $name'
         : 'Role: $name (desk only) – not shown to customers, no appointments';
     return Container(
       width: double.infinity,
@@ -1895,9 +1990,11 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
       ),
       child: Row(
         children: [
-          Icon(Icons.badge,
-              size: 18,
-              color: isDark ? Colors.deepPurple[200] : Colors.deepPurple),
+          Icon(
+            Icons.badge,
+            size: 18,
+            color: isDark ? Colors.deepPurple[200] : Colors.deepPurple,
+          ),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -1928,9 +2025,7 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
                 _searchQuery = value;
               });
             },
-            style: TextStyle(
-              color: isDark ? Colors.white : Colors.black87,
-            ),
+            style: TextStyle(color: isDark ? Colors.white : Colors.black87),
             decoration: InputDecoration(
               hintText: 'Search services...',
               hintStyle: TextStyle(
@@ -1960,10 +2055,7 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
               ),
               focusedBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
-                borderSide: const BorderSide(
-                  color: AppTheme.primary,
-                  width: 2,
-                ),
+                borderSide: const BorderSide(color: AppTheme.primary, width: 2),
               ),
               filled: true,
               fillColor: isDark ? const Color(0xFF2A2A2A) : Colors.white,
@@ -1988,12 +2080,12 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
                     ),
                   ),
                   selected: _selectedCategoryId == null,
-                  onSelected: (_) =>
-                      setState(() => _selectedCategoryId = null),
+                  onSelected: (_) => setState(() => _selectedCategoryId = null),
                   selectedColor: AppTheme.primary.withValues(alpha: 0.2),
                   checkmarkColor: AppTheme.primary,
-                  backgroundColor:
-                      isDark ? const Color(0xFF2A2A2A) : Colors.grey[100],
+                  backgroundColor: isDark
+                      ? const Color(0xFF2A2A2A)
+                      : Colors.grey[100],
                 ),
                 const SizedBox(width: 8),
                 ..._categories.map((category) {
@@ -2010,11 +2102,11 @@ class _EditBarberServicesScreenState extends State<EditBarberServicesScreen> {
                       onSelected: (_) => setState(() {
                         _selectedCategoryId = category['id'] as int;
                       }),
-                      selectedColor:
-                          AppTheme.primary.withValues(alpha: 0.2),
+                      selectedColor: AppTheme.primary.withValues(alpha: 0.2),
                       checkmarkColor: AppTheme.primary,
-                      backgroundColor:
-                          isDark ? const Color(0xFF2A2A2A) : Colors.grey[100],
+                      backgroundColor: isDark
+                          ? const Color(0xFF2A2A2A)
+                          : Colors.grey[100],
                     ),
                   );
                 }),

@@ -1,4 +1,4 @@
-// Barber List Screen (owner)
+// Employee List Screen (owner)
 //  - one scroll view: stats row (web) + barber tiles
 //  - web: scrollbar always visible at the far-right edge of the screen
 //  - tiles: 1 per row on phones, up to 3 per row on web, all equal size
@@ -29,6 +29,7 @@ class _BarberListScreenState extends State<BarberListScreen> {
   static const double _kMaxContentWidth = 1300;
 
   bool _isLoading = true;
+  String? _loadError;
   String? _selectedFilter = 'all';
 
   // ✅ Two separate lists: all barbers (for stats) + filtered (for display)
@@ -92,7 +93,7 @@ class _BarberListScreenState extends State<BarberListScreen> {
     final name = role == 'admin' ? 'Admin' : 'Cashier';
     return barber['takes_appointments'] == false
         ? '$name (desk only)'
-        : '$name + Barber';
+        : '$name + Employee';
   }
 
   Widget _buildRoleChip(String label) {
@@ -108,8 +109,11 @@ class _BarberListScreenState extends State<BarberListScreen> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.badge,
-              color: isDark ? Colors.deepPurple[200] : color, size: 12),
+          Icon(
+            Icons.badge,
+            color: isDark ? Colors.deepPurple[200] : color,
+            size: 12,
+          ),
           const SizedBox(width: 4),
           Text(
             label,
@@ -169,7 +173,8 @@ class _BarberListScreenState extends State<BarberListScreen> {
   // ============================================================
   // ✅ LOAD DATA
   // ============================================================
-  Future<void> _loadData() async {
+  Future<void> _loadData({bool showLoader = true}) async {
+    _loadError = null;
     // Guard: no salon id
     if (widget.salonId == null) {
       if (mounted) {
@@ -198,13 +203,14 @@ class _BarberListScreenState extends State<BarberListScreen> {
       await _loadRoleIds();
     }
 
-    if (mounted) setState(() => _isLoading = true);
+    if (showLoader && mounted) setState(() => _isLoading = true);
 
     try {
       final salonBarbersResponse = await supabase
           .from('salon_barbers')
           .select(
-              'id, barber_id, status, joined_at, staff_role, takes_appointments')
+            'id, barber_id, status, joined_at, staff_role, takes_appointments',
+          )
           .eq('salon_id', salonIdInt)
           .order('joined_at', ascending: false);
 
@@ -247,8 +253,9 @@ class _BarberListScreenState extends State<BarberListScreen> {
       }
 
       // ✅ Single query for all service counts (no N+1)
-      final salonBarberIds =
-          salonBarbersResponse.map((sb) => sb['id'] as int).toList();
+      final salonBarberIds = salonBarbersResponse
+          .map((sb) => sb['id'] as int)
+          .toList();
 
       final Map<int, int> countBySalonBarberId = {};
       if (salonBarberIds.isNotEmpty) {
@@ -310,7 +317,14 @@ class _BarberListScreenState extends State<BarberListScreen> {
       }
     } catch (e) {
       debugPrint('❌ Error loading barbers: $e');
-      if (mounted) context.showErrorSnackBar('Error: $e');
+      if (mounted) {
+        if (_allBarbers.isEmpty) {
+          _loadError =
+              'Could not load the employees.\n\nPlease check your connection and try again.';
+        } else {
+          context.showErrorSnackBar('Could not refresh. Please try again.');
+        }
+      }
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -390,20 +404,23 @@ class _BarberListScreenState extends State<BarberListScreen> {
 
       await supabase
           .from('salon_barbers')
-          .update({'status': 'active'}).eq('id', salonBarberId);
+          .update({'status': 'active'})
+          .eq('id', salonBarberId);
 
       _updateLocalBarberStatus(salonBarberId, 'active');
       if (mounted) context.showSuccessSnackBar('✅ $barberName activated');
     } catch (e) {
       debugPrint('❌ Error: $e');
-      if (mounted) context.showErrorSnackBar('Error: $e');
+      if (mounted)
+        context.showErrorSnackBar('Something went wrong. Please try again.');
     }
   }
 
   /// Open bookings of this barber in THIS salon from today on. The database
   /// tells those customers and the owner when the barber is taken off the
   /// salon; the owner then reassigns / moves / cancels them (Appointments).
-  Future<int> _upcomingBookingCount(String barberId) async {
+  /// null = could not check
+  Future<int?> _upcomingBookingCount(String barberId) async {
     final salonId = int.tryParse(widget.salonId ?? '');
     if (salonId == null) return 0;
     try {
@@ -413,8 +430,9 @@ class _BarberListScreenState extends State<BarberListScreen> {
           .eq('id', salonId)
           .maybeSingle();
       final tz = (salon?['timezone'] as String?) ?? 'Asia/Colombo';
-      final today = DateFormat('yyyy-MM-dd')
-          .format(TimezoneService.getNowInTimezone(tz));
+      final today = DateFormat(
+        'yyyy-MM-dd',
+      ).format(TimezoneService.getNowInTimezone(tz));
       final rows = await supabase
           .from('appointments')
           .select('id')
@@ -425,15 +443,17 @@ class _BarberListScreenState extends State<BarberListScreen> {
       return (rows as List).length;
     } catch (e) {
       debugPrint('upcoming bookings: $e');
-      return 0;
+      return null;
     }
   }
 
-  String _bookingWarning(int n) => n == 0
+  String _bookingWarning(int? n) => n == null
+      ? '\n\n⚠️ Could not check this employee\'s upcoming bookings.'
+      : n == 0
       ? ''
-      : '\n\n⚠️ $n upcoming booking(s) of this barber will need attention. '
-          'The customers and the owner are notified automatically; please '
-          'reassign, move or cancel them in Appointments.';
+      : '\n\n⚠️ $n upcoming booking(s) of this employee will need attention. '
+            'The customers and the owner are notified automatically; please '
+            'reassign, move or cancel them in Appointments.';
 
   Future<void> _deactivateBarber(
     int salonBarberId,
@@ -443,7 +463,7 @@ class _BarberListScreenState extends State<BarberListScreen> {
     final open = await _upcomingBookingCount(barberId);
     if (!mounted) return;
     final confirm = await _showConfirmDialog(
-      title: 'Deactivate Barber',
+      title: 'Deactivate Employee',
       message: 'Temporarily deactivate $barberName?${_bookingWarning(open)}',
       confirmText: 'Deactivate',
       confirmColor: AppTheme.warning,
@@ -453,13 +473,15 @@ class _BarberListScreenState extends State<BarberListScreen> {
       try {
         await supabase
             .from('salon_barbers')
-            .update({'status': 'inactive'}).eq('id', salonBarberId);
+            .update({'status': 'inactive'})
+            .eq('id', salonBarberId);
 
         _updateLocalBarberStatus(salonBarberId, 'inactive');
         if (mounted) context.showWarningSnackBar('⏸️ $barberName deactivated');
       } catch (e) {
         debugPrint('❌ Error: $e');
-        if (mounted) context.showErrorSnackBar('Error: $e');
+        if (mounted)
+          context.showErrorSnackBar('Something went wrong. Please try again.');
       }
     }
   }
@@ -472,9 +494,9 @@ class _BarberListScreenState extends State<BarberListScreen> {
     final open = await _upcomingBookingCount(barberId);
     if (!mounted) return;
     final confirm = await _showConfirmDialog(
-      title: 'Delete Barber',
+      title: 'Delete Employee',
       message:
-          'Permanently delete $barberName from this salon?\n\n• They will be hidden from all lists\n• All their data will be kept\n• This action can be reversed${_bookingWarning(open)}',
+          'Permanently delete $barberName from this business?\n\n• They will be hidden from all lists\n• All their data will be kept\n• This action can be reversed${_bookingWarning(open)}',
       confirmText: 'Delete',
       confirmColor: AppTheme.error,
     );
@@ -483,13 +505,15 @@ class _BarberListScreenState extends State<BarberListScreen> {
       try {
         await supabase
             .from('salon_barbers')
-            .update({'status': 'deleted'}).eq('id', salonBarberId);
+            .update({'status': 'deleted'})
+            .eq('id', salonBarberId);
 
         _updateLocalBarberStatus(salonBarberId, 'deleted');
         if (mounted) context.showErrorSnackBar('🗑️ $barberName deleted');
       } catch (e) {
         debugPrint('❌ Error: $e');
-        if (mounted) context.showErrorSnackBar('Error: $e');
+        if (mounted)
+          context.showErrorSnackBar('Something went wrong. Please try again.');
       }
     }
   }
@@ -533,7 +557,7 @@ class _BarberListScreenState extends State<BarberListScreen> {
 
     if (!mounted) return;
     final confirm = await _showConfirmDialog(
-      title: 'Restore Barber',
+      title: 'Restore Employee',
       message: 'Restore $barberName to inactive status?',
       confirmText: 'Restore',
       confirmColor: AppTheme.info,
@@ -543,13 +567,15 @@ class _BarberListScreenState extends State<BarberListScreen> {
       try {
         await supabase
             .from('salon_barbers')
-            .update({'status': 'inactive'}).eq('id', salonBarberId);
+            .update({'status': 'inactive'})
+            .eq('id', salonBarberId);
 
         _updateLocalBarberStatus(salonBarberId, 'inactive');
         if (mounted) context.showSnackBar('🔄 $barberName restored');
       } catch (e) {
         debugPrint('❌ Error: $e');
-        if (mounted) context.showErrorSnackBar('Error: $e');
+        if (mounted)
+          context.showErrorSnackBar('Something went wrong. Please try again.');
       }
     }
   }
@@ -604,20 +630,26 @@ class _BarberListScreenState extends State<BarberListScreen> {
     );
   }
 
+  /// opens a screen and reloads the list when it comes back
+  Future<void> _openAndRefresh(String path) async {
+    await context.push(path);
+    if (mounted) _loadData(showLoader: false);
+  }
+
   void _editBarberServices(Map<String, dynamic> barber) {
-    context.push(
+    _openAndRefresh(
       '/owner/edit-barber-services?barberId=${barber['id']}&salonId=${widget.salonId}',
     );
   }
 
   void _viewSchedule(Map<String, dynamic> barber) {
-    context.push(
+    _openAndRefresh(
       '/owner/barber-schedule?barberId=${barber['id']}&salonId=${widget.salonId}',
     );
   }
 
   void _viewLeaves(Map<String, dynamic> barber) {
-    context.push(
+    _openAndRefresh(
       '/owner/barber-leaves?barberId=${barber['id']}&salonId=${widget.salonId}',
     );
   }
@@ -627,8 +659,18 @@ class _BarberListScreenState extends State<BarberListScreen> {
     try {
       final date = DateTime.parse(dateStr);
       const months = [
-        'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-        'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+        'Jan',
+        'Feb',
+        'Mar',
+        'Apr',
+        'May',
+        'Jun',
+        'Jul',
+        'Aug',
+        'Sep',
+        'Oct',
+        'Nov',
+        'Dec',
       ];
       return '${months[date.month - 1]} ${date.day}, ${date.year}';
     } catch (e) {
@@ -653,8 +695,9 @@ class _BarberListScreenState extends State<BarberListScreen> {
         return status
             .replaceAll('_', ' ')
             .split(' ')
-            .map((w) =>
-                w.isEmpty ? w : '${w[0].toUpperCase()}${w.substring(1)}')
+            .map(
+              (w) => w.isEmpty ? w : '${w[0].toUpperCase()}${w.substring(1)}',
+            )
             .join(' ');
     }
   }
@@ -700,7 +743,7 @@ class _BarberListScreenState extends State<BarberListScreen> {
       backgroundColor: context.backgroundColor,
       appBar: AppBar(
         title: Text(
-          'Barber List',
+          'Employee List',
           style: TextStyle(
             color: Colors.white,
             fontWeight: FontWeight.bold,
@@ -725,17 +768,49 @@ class _BarberListScreenState extends State<BarberListScreen> {
           IconButton(
             icon: const Icon(Icons.person_add, color: Colors.white),
             onPressed: () =>
-                context.push('/owner/add-barber?salonId=${widget.salonId}'),
-            tooltip: 'Add Barber',
+                _openAndRefresh('/owner/add-barber?salonId=${widget.salonId}'),
+            tooltip: 'Add Employee',
           ),
         ],
       ),
       body: SafeArea(
         child: _isLoading
             ? Center(child: CircularProgressIndicator(color: AppTheme.primary))
+            : _loadError != null
+            ? _buildLoadError()
             : _allBarbers.isEmpty
-                ? _buildEmptyState()
-                : _buildList(),
+            ? _buildEmptyState()
+            : _buildList(),
+      ),
+    );
+  }
+
+  Widget _buildLoadError() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.cloud_off, size: 64, color: context.secondaryTextColor),
+            const SizedBox(height: 16),
+            Text(
+              _loadError!,
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 15, color: context.secondaryTextColor),
+            ),
+            const SizedBox(height: 20),
+            ElevatedButton.icon(
+              onPressed: _loadData,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Retry'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppTheme.primary,
+                foregroundColor: Colors.white,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -767,7 +842,7 @@ class _BarberListScreenState extends State<BarberListScreen> {
             ),
             const SizedBox(height: 24),
             Text(
-              'No Barbers Found',
+              'No Employees Found',
               style: TextStyle(
                 fontSize: isWeb ? 22 : 20,
                 fontWeight: FontWeight.bold,
@@ -776,18 +851,16 @@ class _BarberListScreenState extends State<BarberListScreen> {
             ),
             const SizedBox(height: 8),
             Text(
-              'Add barbers to get started',
-              style: TextStyle(
-                fontSize: 14,
-                color: context.secondaryTextColor,
-              ),
+              'Add employees to get started',
+              style: TextStyle(fontSize: 14, color: context.secondaryTextColor),
             ),
             const SizedBox(height: 24),
             ElevatedButton.icon(
-              onPressed: () =>
-                  context.push('/owner/add-barber?salonId=${widget.salonId}'),
+              onPressed: () => _openAndRefresh(
+                '/owner/add-barber?salonId=${widget.salonId}',
+              ),
               icon: const Icon(Icons.person_add),
-              label: const Text('Add First Barber'),
+              label: const Text('Add First Employee'),
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppTheme.primary,
                 foregroundColor: Colors.white,
@@ -814,8 +887,9 @@ class _BarberListScreenState extends State<BarberListScreen> {
       builder: (context, cons) {
         final screenW = cons.maxWidth;
         final isWeb = screenW > 800;
-        final contentW =
-            screenW < _kMaxContentWidth ? screenW : _kMaxContentWidth;
+        final contentW = screenW < _kMaxContentWidth
+            ? screenW
+            : _kMaxContentWidth;
 
         final side = isWeb ? 20.0 : 12.0;
         const gap = 16.0;
@@ -849,11 +923,13 @@ class _BarberListScreenState extends State<BarberListScreen> {
             for (var c = 0; c < cols; c++) {
               if (c > 0) slots.add(const SizedBox(width: gap));
               final idx = i + c;
-              slots.add(Expanded(
-                child: idx < _filteredBarbers.length
-                    ? _buildBarberCard(_filteredBarbers[idx], stretch: true)
-                    : const SizedBox.shrink(),
-              ));
+              slots.add(
+                Expanded(
+                  child: idx < _filteredBarbers.length
+                      ? _buildBarberCard(_filteredBarbers[idx], stretch: true)
+                      : const SizedBox.shrink(),
+                ),
+              );
             }
             rows.add(
               Padding(
@@ -909,7 +985,7 @@ class _BarberListScreenState extends State<BarberListScreen> {
         }
 
         return RefreshIndicator(
-          onRefresh: _loadData,
+          onRefresh: () => _loadData(showLoader: false),
           color: AppTheme.primary,
           child: scroller,
         );
@@ -918,39 +994,64 @@ class _BarberListScreenState extends State<BarberListScreen> {
   }
 
   Widget _buildStatsRow() {
-    final activeCount = _allBarbers.where((b) => b['status'] == 'active').length;
-    final inactiveCount =
-        _allBarbers.where((b) => b['status'] == 'inactive').length;
-    final deletedCount =
-        _allBarbers.where((b) => b['status'] == 'deleted').length;
-    final blockedCount =
-        _allBarbers.where((b) => b['status'] == 'blocked').length;
+    final activeCount = _allBarbers
+        .where((b) => b['status'] == 'active')
+        .length;
+    final inactiveCount = _allBarbers
+        .where((b) => b['status'] == 'inactive')
+        .length;
+    final deletedCount = _allBarbers
+        .where((b) => b['status'] == 'deleted')
+        .length;
+    final blockedCount = _allBarbers
+        .where((b) => b['status'] == 'blocked')
+        .length;
 
     return Row(
       children: [
         Expanded(
-          child: _buildStatCard('Total Barbers', _allBarbers.length.toString(),
-              Icons.people, Colors.blue),
+          child: _buildStatCard(
+            'Total Employees',
+            _allBarbers.length.toString(),
+            Icons.people,
+            Colors.blue,
+          ),
         ),
         const SizedBox(width: 12),
         Expanded(
-          child: _buildStatCard('Active', activeCount.toString(),
-              Icons.check_circle, AppTheme.success),
+          child: _buildStatCard(
+            'Active',
+            activeCount.toString(),
+            Icons.check_circle,
+            AppTheme.success,
+          ),
         ),
         const SizedBox(width: 12),
         Expanded(
-          child: _buildStatCard('Inactive', inactiveCount.toString(),
-              Icons.pause_circle, AppTheme.warning),
+          child: _buildStatCard(
+            'Inactive',
+            inactiveCount.toString(),
+            Icons.pause_circle,
+            AppTheme.warning,
+          ),
         ),
         const SizedBox(width: 12),
         Expanded(
-          child: _buildStatCard('Deleted', deletedCount.toString(),
-              Icons.delete, AppTheme.error),
+          child: _buildStatCard(
+            'Deleted',
+            deletedCount.toString(),
+            Icons.delete,
+            AppTheme.error,
+          ),
         ),
         const SizedBox(width: 12),
         Expanded(
-          child: _buildStatCard('Blocked', blockedCount.toString(),
-              Icons.block, Colors.purple),
+          child: _buildStatCard(
+            'Blocked',
+            blockedCount.toString(),
+            Icons.block,
+            Colors.purple,
+          ),
         ),
       ],
     );
@@ -969,7 +1070,7 @@ class _BarberListScreenState extends State<BarberListScreen> {
         ),
         const SizedBox(width: 10),
         Text(
-          'All Barbers',
+          'All Employees',
           style: TextStyle(
             fontSize: 18,
             fontWeight: FontWeight.bold,
@@ -1010,7 +1111,7 @@ class _BarberListScreenState extends State<BarberListScreen> {
             ),
             const SizedBox(height: 16),
             Text(
-              'No barbers match this filter',
+              'No employees match this filter',
               style: TextStyle(
                 fontSize: 16,
                 fontWeight: FontWeight.w600,
@@ -1020,10 +1121,7 @@ class _BarberListScreenState extends State<BarberListScreen> {
             const SizedBox(height: 8),
             Text(
               'Try a different filter or clear it',
-              style: TextStyle(
-                fontSize: 13,
-                color: context.secondaryTextColor,
-              ),
+              style: TextStyle(fontSize: 13, color: context.secondaryTextColor),
             ),
             const SizedBox(height: 16),
             OutlinedButton.icon(
@@ -1089,8 +1187,9 @@ class _BarberListScreenState extends State<BarberListScreen> {
                           children: [
                             CircleAvatar(
                               radius: 28,
-                              backgroundColor:
-                                  statusColor.withValues(alpha: 0.15),
+                              backgroundColor: statusColor.withValues(
+                                alpha: 0.15,
+                              ),
                               backgroundImage: avatarUrl != null
                                   ? CachedNetworkImageProvider(avatarUrl)
                                   : null,
@@ -1526,7 +1625,7 @@ class _BarberListScreenState extends State<BarberListScreen> {
                 const SizedBox(width: 8),
                 Flexible(
                   child: Text(
-                    'Filter Barbers',
+                    'Filter Employees',
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: dialogContext.textColor,
@@ -1541,7 +1640,7 @@ class _BarberListScreenState extends State<BarberListScreen> {
               children: [
                 _buildFilterOption(
                   dialogContext: dialogContext,
-                  title: 'All Barbers',
+                  title: 'All Employees',
                   value: 'all',
                   currentFilter: tempFilter,
                   icon: Icons.people,
@@ -1598,8 +1697,10 @@ class _BarberListScreenState extends State<BarberListScreen> {
                 onPressed: () {
                   setState(() {
                     _selectedFilter = tempFilter;
-                    _filteredBarbers =
-                        _applyFilterToList(_allBarbers, tempFilter);
+                    _filteredBarbers = _applyFilterToList(
+                      _allBarbers,
+                      tempFilter,
+                    );
                   });
                   Navigator.pop(dialogContext);
                 },
@@ -1639,8 +1740,9 @@ class _BarberListScreenState extends State<BarberListScreen> {
           margin: const EdgeInsets.only(bottom: 4),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           decoration: BoxDecoration(
-            color:
-                isSelected ? color.withValues(alpha: 0.1) : Colors.transparent,
+            color: isSelected
+                ? color.withValues(alpha: 0.1)
+                : Colors.transparent,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
               color: isSelected
@@ -1664,8 +1766,9 @@ class _BarberListScreenState extends State<BarberListScreen> {
                   title,
                   style: TextStyle(
                     fontSize: 14,
-                    fontWeight:
-                        isSelected ? FontWeight.w600 : FontWeight.normal,
+                    fontWeight: isSelected
+                        ? FontWeight.w600
+                        : FontWeight.normal,
                     color: dialogContext.textColor,
                   ),
                 ),

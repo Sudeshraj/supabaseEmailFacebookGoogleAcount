@@ -108,6 +108,9 @@ class _AddBarberScreenState extends State<AddBarberScreen>
 
   // ==================== TIMERS ====================
   Timer? _debounceTimer;
+  bool _isSaving = false; // saving keeps the screen (no full-page loader)
+  int _searchSeq = 0; // ignores out-of-date search responses
+  String _lastQuery = '';
 
   // ==================== SUPABASE CLIENT ====================
   final supabase = Supabase.instance.client;
@@ -146,12 +149,6 @@ class _AddBarberScreenState extends State<AddBarberScreen>
     super.initState();
     _initializeAllData();
     _searchController.addListener(_onSearchChanged);
-
-    if (widget.refresh) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _refreshData();
-      });
-    }
   }
 
   @override
@@ -219,7 +216,7 @@ class _AddBarberScreenState extends State<AddBarberScreen>
           _isLoadingServices = false;
           _isTimezoneLoaded = true;
         });
-        _showSnackBar('Error initializing: ${e.toString()}', Colors.red);
+        _showSnackBar('Something went wrong. Please try again.', Colors.red);
       }
     }
   }
@@ -229,42 +226,31 @@ class _AddBarberScreenState extends State<AddBarberScreen>
   // ============================================================
 
   Future<void> _loadSalonTimezoneAndHours() async {
-    if (_selectedSalonId == null) return;
+    final salonId = _selectedSalonId;
+    if (salonId == null) return;
+
+    // the list already has these; used if the query below fails
+    String? tz = _selectedSalonDetails?['timezone'] as String?;
+    String? currency = _selectedSalonDetails?['currency_code'] as String?;
 
     try {
-      final salonIdInt = int.parse(_selectedSalonId!);
       final response = await supabase
           .from('salons')
-          .select('open_time, close_time, timezone, currency_code')
-          .eq('id', salonIdInt)
+          .select('timezone, currency_code')
+          .eq('id', int.parse(salonId))
           .maybeSingle();
-
-      if (!mounted) return; // ✅ mounted check
-
-      if (response != null) {
-        setState(() {
-          final tz = response['timezone'] as String?;
-          _salonTimezone = (tz != null && tz.isNotEmpty) ? tz : 'Asia/Colombo';
-          _salonCurrencyCode = response['currency_code'] as String? ?? 'LKR';
-        });
-      } else {
-        if (!mounted) return;
-        setState(() {
-          _salonTimezone = 'Asia/Colombo';
-          _salonCurrencyCode = 'LKR';
-        });
-      }
-
-      debugPrint('✅ Loaded salon timezone: $_salonTimezone');
-      debugPrint('✅ Loaded salon currency: $_salonCurrencyCode');
+      tz = response?['timezone'] as String? ?? tz;
+      currency = response?['currency_code'] as String? ?? currency;
     } catch (e) {
-      debugPrint('❌ Error loading salon timezone: $e');
-      if (!mounted) return;
-      setState(() {
-        _salonTimezone = 'Asia/Colombo';
-        _salonCurrencyCode = 'LKR';
-      });
+      debugPrint('❌ Error loading business timezone: $e');
     }
+
+    // another business was picked while loading
+    if (!mounted || salonId != _selectedSalonId) return;
+    setState(() {
+      _salonTimezone = (tz != null && tz.isNotEmpty) ? tz : 'Asia/Colombo';
+      _salonCurrencyCode = currency ?? 'LKR';
+    });
   }
 
   // ============================================================
@@ -289,19 +275,14 @@ class _AddBarberScreenState extends State<AddBarberScreen>
 
   Future<void> _refreshData() async {
     if (!mounted) return;
-    if (mounted) setState(() => _isLoading = true);
+    setState(() => _isLoading = true);
     try {
+      // _loadOwnerSalons also reloads the selected business's services
       await Future.wait([_loadOwnerSalons(), _loadIpAddress()]);
-      if (_selectedSalonId != null && mounted) {
-        await _loadSalonSpecificData();
-      }
     } catch (e) {
       debugPrint('❌ Error refreshing data: $e');
     } finally {
-      if (mounted) {
-        setState(() => _isLoading = false);
-        _showSnackBar('Data refreshed!', context.successColor);
-      }
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -406,7 +387,10 @@ class _AddBarberScreenState extends State<AddBarberScreen>
         _isLoading = false;
         _isLoadingServices = false;
       });
-      _showSnackBar('Error loading salons: ${e.toString()}', Colors.red);
+      _showSnackBar(
+        'Could not load your businesses. Check your connection.',
+        Colors.red,
+      );
     }
   }
 
@@ -414,62 +398,68 @@ class _AddBarberScreenState extends State<AddBarberScreen>
   // LOAD BARBER'S ALREADY-ASSIGNED SERVICES
   // ============================================================
 
-  Future<void> _loadBarberAssignedServices(String barberId) async {
-    if (_selectedSalonId == null) {
-      if (mounted) {
-        setState(() {
-          _barberAssignedVariantIds = {};
-          _barberAssignedServiceIds = {};
-          _existingRole = null;
-          _existingTakes = null;
-        });
-      }
-      return;
-    }
+  /// back to the default role for a new person (call inside setState)
+  void _resetRole() {
+    _existingRole = null;
+    _existingTakes = null;
+    _isBarber = true;
+    _isCashier = false;
+    _isAdmin = false;
+    _cashierBeforeAdmin = false;
+    _isLoadingBarberServices = false;
+  }
 
-    if (mounted) {
-      setState(() {
-        _isLoadingBarberServices = true;
-        _existingRole = null;
-        _existingTakes = null;
-      });
-    }
+  /// forget the selected person (call inside setState)
+  void _clearSelectedPerson() {
+    _selectedBarberId = null;
+    _selectedItems.clear();
+    _barberAssignedVariantIds = {};
+    _barberAssignedServiceIds = {};
+    _resetRole();
+  }
+
+  Future<void> _loadBarberAssignedServices(String barberId) async {
+    final salonId = _selectedSalonId;
+    if (salonId == null || !mounted) return;
+
+    // the user may tap another person / business while this is loading
+    bool isStale() =>
+        !mounted ||
+        _selectedBarberId != barberId ||
+        _selectedSalonId != salonId;
+
+    setState(() {
+      _resetRole();
+      _isLoadingBarberServices = true;
+    });
 
     try {
-      final salonIdInt = int.parse(_selectedSalonId!);
-
       final salonBarberResponse = await supabase
           .from('salon_barbers')
           .select('id, staff_role, takes_appointments')
-          .eq('salon_id', salonIdInt)
+          .eq('salon_id', int.parse(salonId))
           .eq('barber_id', barberId)
           .maybeSingle();
 
+      if (isStale()) return;
+
       if (salonBarberResponse == null) {
-        if (!mounted) return;
         setState(() {
           _barberAssignedVariantIds = {};
           _barberAssignedServiceIds = {};
           _isLoadingBarberServices = false;
-          // new person: default role = Barber
-          _isBarber = true;
-          _isCashier = false;
-          _isAdmin = false;
-          _cashierBeforeAdmin = false;
         });
         return;
       }
 
-      // Already in this salon: show the CURRENT role in the check boxes
+      // Already in this business: show the CURRENT role in the check boxes
       final exRole = (salonBarberResponse['staff_role'] ?? 'barber').toString();
       final exTakes = salonBarberResponse['takes_appointments'] != false;
-
-      final salonBarberId = salonBarberResponse['id'];
 
       final existingServices = await supabase
           .from('barber_services')
           .select('service_id, variant_id')
-          .eq('salon_barber_id', salonBarberId);
+          .eq('salon_barber_id', salonBarberResponse['id']);
 
       final Set<int> variantIds = {};
       final Set<String> fullServiceIds = {};
@@ -482,7 +472,7 @@ class _AddBarberScreenState extends State<AddBarberScreen>
         }
       }
 
-      if (!mounted) return;
+      if (isStale()) return;
       setState(() {
         _barberAssignedVariantIds = variantIds;
         _barberAssignedServiceIds = fullServiceIds;
@@ -491,17 +481,18 @@ class _AddBarberScreenState extends State<AddBarberScreen>
         _existingTakes = exTakes;
         _isBarber = exTakes;
         _isAdmin = exRole == 'admin';
-        _cashierBeforeAdmin = false;
         _isCashier = exRole == 'admin' || exRole == 'cashier';
       });
     } catch (e) {
-      debugPrint('❌ Error loading barber assigned services: $e');
-      if (!mounted) return;
-      setState(() {
-        _barberAssignedVariantIds = {};
-        _barberAssignedServiceIds = {};
-        _isLoadingBarberServices = false;
-      });
+      debugPrint('❌ Error loading assigned services: $e');
+      if (isStale()) return;
+      // unknown current role: never treat this person as new (it could
+      // overwrite their role), so deselect and let the owner tap again
+      setState(_clearSelectedPerson);
+      _showSnackBar(
+        'Could not load this person. Check your connection and tap again.',
+        Colors.orange,
+      );
     }
   }
 
@@ -511,6 +502,9 @@ class _AddBarberScreenState extends State<AddBarberScreen>
 
   void _onSearchChanged() {
     final query = _searchController.text.trim();
+    if (query == _lastQuery) return; // cursor / focus change only
+    _lastQuery = query;
+    _searchSeq++;
     _debounceTimer?.cancel();
 
     if (query.isEmpty) {
@@ -518,10 +512,7 @@ class _AddBarberScreenState extends State<AddBarberScreen>
         setState(() {
           _searchResults = [];
           _isSearching = false;
-          _selectedBarberId = null;
-          _selectedItems.clear();
-          _barberAssignedVariantIds = {};
-          _barberAssignedServiceIds = {};
+          _clearSelectedPerson();
         });
       }
       return;
@@ -533,7 +524,7 @@ class _AddBarberScreenState extends State<AddBarberScreen>
           _searchResults = [];
           _isSearching = false;
         });
-        _showSnackBar('Please select a salon first', Colors.orange);
+        _showSnackBar('Please select a business first', Colors.orange);
       }
       return;
     }
@@ -568,6 +559,7 @@ class _AddBarberScreenState extends State<AddBarberScreen>
       return;
     }
 
+    final seq = _searchSeq;
     try {
       if (mounted) setState(() => _isSearching = true);
       final response = await supabase.rpc(
@@ -575,13 +567,14 @@ class _AddBarberScreenState extends State<AddBarberScreen>
         params: {'search_query': query},
       );
 
+      if (!mounted || seq != _searchSeq) return;
+
       if (response.isEmpty) {
-        if (!mounted) return;
         setState(() {
           _searchResults = [];
           _isSearching = false;
+          _clearSelectedPerson();
         });
-        _showSnackBar('No barbers found matching "$query"', Colors.orange);
         return;
       }
 
@@ -615,19 +608,27 @@ class _AddBarberScreenState extends State<AddBarberScreen>
         return a['already_in_salon'] ? 1 : -1;
       });
 
-      if (!mounted) return;
+      if (!mounted || seq != _searchSeq) return;
       setState(() {
         _searchResults = results;
         _isSearching = false;
+        // never keep a selection that is no longer on screen
+        if (!results.any((r) => r['id'] == _selectedBarberId)) {
+          _clearSelectedPerson();
+        }
       });
     } catch (e) {
       debugPrint('❌ Search error: $e');
-      if (!mounted) return;
+      if (!mounted || seq != _searchSeq) return;
+      _lastQuery = ''; // allow the same text to be searched again
       setState(() {
         _searchResults = [];
         _isSearching = false;
       });
-      _showSnackBar('Error searching barbers: ${e.toString()}', Colors.red);
+      _showSnackBar(
+        'Could not search. Check your connection and try again.',
+        Colors.red,
+      );
     }
   }
 
@@ -654,11 +655,9 @@ class _AddBarberScreenState extends State<AddBarberScreen>
       setState(() {
         _searchController.clear();
         _searchResults = [];
-        _selectedBarberId = null;
         _isSearching = false;
         _selectedCategoryTab = null;
-        _barberAssignedVariantIds = {};
-        _barberAssignedServiceIds = {};
+        _clearSelectedPerson();
       });
     } catch (e) {
       debugPrint('❌ Error loading salon data: $e');
@@ -668,7 +667,10 @@ class _AddBarberScreenState extends State<AddBarberScreen>
         _isLoadingServices = false;
         _isLoading = false;
       });
-      _showSnackBar('Error loading salon data: ${e.toString()}', Colors.red);
+      _showSnackBar(
+        'Could not load business data. Check your connection.',
+        Colors.red,
+      );
     }
   }
 
@@ -688,8 +690,9 @@ class _AddBarberScreenState extends State<AddBarberScreen>
     }
     if (mounted) setState(() => _isLoadingServices = true);
 
+    final requestedSalonId = _selectedSalonId!;
     try {
-      final salonIdInt = int.parse(_selectedSalonId!);
+      final salonIdInt = int.parse(requestedSalonId);
 
       final servicesResponse = await supabase
           .from('services')
@@ -795,8 +798,9 @@ class _AddBarberScreenState extends State<AddBarberScreen>
           'gender_name': genderName,
           'age_category_id': ageId,
           'age_category_name': ageName,
-          'display_text':
-              labelParts.isEmpty ? 'Standard' : labelParts.join(' • '),
+          'display_text': labelParts.isEmpty
+              ? 'Standard'
+              : labelParts.join(' • '),
         });
       }
 
@@ -851,7 +855,7 @@ class _AddBarberScreenState extends State<AddBarberScreen>
         });
       }
 
-      if (!mounted) return;
+      if (!mounted || requestedSalonId != _selectedSalonId) return;
       setState(() {
         _services = processedServices;
         _isLoadingServices = false;
@@ -882,7 +886,10 @@ class _AddBarberScreenState extends State<AddBarberScreen>
         _isLoading = false;
         _services = [];
       });
-      _showSnackBar('Error loading services: ${e.toString()}', Colors.red);
+      _showSnackBar(
+        'Could not load services. Check your connection.',
+        Colors.red,
+      );
     }
   }
 
@@ -905,7 +912,7 @@ class _AddBarberScreenState extends State<AddBarberScreen>
       case 'cleaning_services':
         return Icons.cleaning_services;
       case 'massage':
-        return Icons.message;
+        return Icons.self_improvement;
       case 'health_and_safety':
         return Icons.health_and_safety;
       case 'cut':
@@ -928,6 +935,7 @@ class _AddBarberScreenState extends State<AddBarberScreen>
   // ============================================================
 
   void _toggleSelection(String serviceId, [int? variantId]) {
+    if (_isSaving || _isLoadingBarberServices) return;
     if (variantId != null && _isVariantAssigned(variantId)) return;
     if (variantId == null && _barberAssignedServiceIds.contains(serviceId)) {
       return;
@@ -1014,7 +1022,7 @@ class _AddBarberScreenState extends State<AddBarberScreen>
       (b) => b['id'] == _selectedBarberId,
       orElse: () => {},
     );
-    return barber['full_name'] ?? barber['email'] ?? 'Barber';
+    return barber['full_name'] ?? barber['email'] ?? 'Employee';
   }
 
   List<Widget> _buildSelectedServicesList() {
@@ -1172,13 +1180,7 @@ class _AddBarberScreenState extends State<AddBarberScreen>
 
   void _resetAfterAdd() {
     setState(() {
-      _selectedBarberId = null;
-      _existingRole = null;
-      _existingTakes = null;
-      _isBarber = true;
-      _isCashier = false;
-      _isAdmin = false;
-      _selectedItems.clear();
+      _clearSelectedPerson();
       _expandedServices
         ..clear()
         ..addAll(
@@ -1190,20 +1192,20 @@ class _AddBarberScreenState extends State<AddBarberScreen>
       _searchResults = [];
       _isSearching = false;
       _selectedCategoryTab = null;
-      _barberAssignedVariantIds = {};
-      _barberAssignedServiceIds = {};
     });
   }
 
   Future<void> _addBarber() async {
-    if (_isLoading) return; // double-tap guard
+    // double-tap guard (saving, loading or a dialog already open)
+    if (_isLoading || _isSaving || _isDialogShowing) return;
+    if (_isLoadingBarberServices) return;
 
     if (_selectedBarberId == null) {
-      _showSnackBar('Please select a barber', context.errorColor);
+      _showSnackBar('Please select an employee', context.errorColor);
       return;
     }
     if (_selectedSalonId == null) {
-      _showSnackBar('Please select a salon', context.errorColor);
+      _showSnackBar('Please select a business', context.errorColor);
       return;
     }
     if (_takesAppointments &&
@@ -1220,7 +1222,8 @@ class _AddBarberScreenState extends State<AddBarberScreen>
     await _submitAddBarber();
   }
 
-  Future<int> _countUpcomingAppointments() async {
+  /// null = could not check
+  Future<int?> _countUpcomingAppointments() async {
     try {
       final today = DateTime.now().toIso8601String().substring(0, 10);
       final rows = await supabase
@@ -1231,13 +1234,15 @@ class _AddBarberScreenState extends State<AddBarberScreen>
           .gte('appointment_date', today)
           .inFilter('status', ['pending', 'confirmed', 'in_progress']);
       return (rows as List).length;
-    } catch (_) {
-      return 0;
+    } catch (e) {
+      debugPrint('❌ Error counting appointments: $e');
+      return null;
     }
   }
 
-  Future<bool?> _confirmDeskOnly(int upcoming) {
-    return showDialog<bool>(
+  Future<bool?> _confirmDeskOnly(int upcoming) async {
+    _isDialogShowing = true; // closing it must not refresh the screen
+    final ok = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         scrollable: true,
@@ -1252,7 +1257,7 @@ class _AddBarberScreenState extends State<AddBarberScreen>
         ),
         content: Text(
           'This person has $upcoming upcoming appointment(s).\n\n'
-          '• Customers will no longer see them in the barber list (no new bookings)\n'
+          '• Customers will no longer see them in the employee list (no new bookings)\n'
           '• The existing $upcoming appointment(s) stay with them and must be finished, moved or cancelled as usual',
           style: TextStyle(color: dialogContext.secondaryTextColor),
         ),
@@ -1268,27 +1273,37 @@ class _AddBarberScreenState extends State<AddBarberScreen>
         ],
       ),
     );
+    _isDialogShowing = false;
+    return ok;
   }
 
   Future<void> _submitAddBarber() async {
-    setState(() => _isLoading = true);
+    setState(() => _isSaving = true);
 
     try {
       final barberName = _getBarberName();
 
       // Existing member whose role changed (not desk-only -> barber, that goes
       // through add_barber_to_salon because it needs services + schedule)
-      final bool viaSetRole = _roleChangedForExisting &&
+      final bool viaSetRole =
+          _roleChangedForExisting &&
           !(_existingTakes == false && _takesAppointments);
       if (viaSetRole) {
         // barber -> desk-only with upcoming appointments: warn, don't block
         if (_existingTakes == true && !_takesAppointments) {
           final upcoming = await _countUpcomingAppointments();
+          if (upcoming == null) {
+            _showSnackBar(
+              'Could not check upcoming appointments. Please try again.',
+              Colors.orange,
+            );
+            return;
+          }
           if (upcoming > 0) {
             if (!mounted) return;
             final ok = await _confirmDeskOnly(upcoming);
             if (ok != true) {
-              if (mounted) setState(() => _isLoading = false);
+              if (mounted) setState(() => _isSaving = false);
               return;
             }
           }
@@ -1313,10 +1328,7 @@ class _AddBarberScreenState extends State<AddBarberScreen>
         }
         // role only (no services to add) -> done
         if (!_takesAppointments || _totalSelectedItems == 0) {
-          _showSnackBar(
-            'Role updated: $_roleSummary',
-            context.successColor,
-          );
+          _showSnackBar('Role updated: $_roleSummary', context.successColor);
           _resetAfterAdd();
           return;
         }
@@ -1331,8 +1343,12 @@ class _AddBarberScreenState extends State<AddBarberScreen>
           'p_meta': {
             'barber_name': barberName,
             'device_timezone': _deviceTimezone,
-            'selected_services_count': _takesAppointments ? _totalSelectedItems : 0,
-            'selected_services': _takesAppointments ? _buildSelectedServicesLog() : [],
+            'selected_services_count': _takesAppointments
+                ? _totalSelectedItems
+                : 0,
+            'selected_services': _takesAppointments
+                ? _buildSelectedServicesLog()
+                : [],
           },
           'p_ip': _currentIp,
           'p_takes_appointments': _takesAppointments,
@@ -1346,279 +1362,288 @@ class _AddBarberScreenState extends State<AddBarberScreen>
       if (res['success'] != true) {
         final inactive = res['code'] == 'barber_inactive';
         _showSnackBar(
-          res['message']?.toString() ?? 'Failed to add barber',
+          res['message']?.toString() ?? 'Failed to add employee',
           inactive ? Colors.orange : context.errorColor,
         );
         return;
       }
 
-final services = res['services_added'] ?? 0;
-final variants = res['variants_added'] ?? 0;
+      final services = res['services_added'] ?? 0;
+      final variants = res['variants_added'] ?? 0;
 
-final title = _isExistingMember
-    ? 'Saved!'
-    : (_takesAppointments ? 'Barber added!' : 'Staff added!');
-final detail = _takesAppointments && _createsSchedule
-    ? ' • $services services, $variants variants'
-    : '';
-final role = _canSetStaffRole ? ' • $_roleSummary' : '';
+      final title = _isExistingMember
+          ? 'Saved!'
+          : (_takesAppointments ? 'Employee added!' : 'Staff added!');
+      final detail = _takesAppointments && _createsSchedule
+          ? ' • $services services, $variants variants'
+          : '';
+      final role = _canSetStaffRole ? ' • $_roleSummary' : '';
 
-_showSnackBar('$title$detail$role', context.successColor);
+      _showSnackBar('$title$detail$role', context.successColor);
 
       _resetAfterAdd();
     } on PostgrestException catch (e) {
       debugPrint('❌ Error adding barber (postgrest): ${e.message}');
-      if (mounted) _showSnackBar('Error: ${e.message}', context.errorColor);
+      if (mounted) _showSnackBar(e.message, context.errorColor);
     } catch (e) {
       debugPrint('❌ Error adding barber: $e');
-      if (mounted) _showSnackBar('Error: ${e.toString()}', context.errorColor);
+      if (mounted) {
+        _showSnackBar('Could not save. Please try again.', context.errorColor);
+      }
     } finally {
-      if (mounted) setState(() => _isLoading = false);
+      if (mounted) setState(() => _isSaving = false);
     }
   }
 
-Future<bool> _showConfirmAddBarberDialog() async {
-  final primaryColor = context.primaryColor;
-  final textColor = context.textColor;
-  final secondaryTextColor = context.secondaryTextColor;
+  Future<bool> _showConfirmAddBarberDialog() async {
+    final primaryColor = context.primaryColor;
+    final textColor = context.textColor;
+    final secondaryTextColor = context.secondaryTextColor;
 
-  _isDialogShowing = true;
-  bool? confirm;
-  try {
-    confirm = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogContext) {
-        final screenHeight = MediaQuery.of(dialogContext).size.height;
-        final maxDialogHeight = screenHeight * 0.85;
+    _isDialogShowing = true;
+    bool? confirm;
+    try {
+      confirm = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) {
+          final screenHeight = MediaQuery.of(dialogContext).size.height;
+          final maxDialogHeight = screenHeight * 0.85;
 
-        return Dialog(
-          backgroundColor: context.backgroundColor,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-          ),
-          insetPadding: const EdgeInsets.symmetric(
-            horizontal: 24,
-            vertical: 24,
-          ),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: maxDialogHeight,
-              maxWidth: _isWeb ? 450 : 420,
+          return Dialog(
+            backgroundColor: context.backgroundColor,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                // ✅ Scroll වෙන content (header + body)
-                Flexible(
-                  child: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // ===== HEADER =====
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(24, 24, 24, 0),
-                          child: Row(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.all(8),
-                                decoration: BoxDecoration(
-                                  color: primaryColor,
-                                  shape: BoxShape.circle,
-                                ),
-                                child: const Icon(
-                                  Icons.person_add,
-                                  color: Colors.white,
-                                  size: 24,
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Text(
-                                  'Confirm Add Barber',
-                                  style: TextStyle(
-                                    fontSize: 20,
-                                    fontWeight: FontWeight.bold,
-                                    color: textColor,
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 24,
+              vertical: 24,
+            ),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: maxDialogHeight,
+                maxWidth: _isWeb ? 450 : 420,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // ✅ Scroll වෙන content (header + body)
+                  Flexible(
+                    child: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // ===== HEADER =====
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(24, 24, 24, 0),
+                            child: Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(8),
+                                  decoration: BoxDecoration(
+                                    color: primaryColor,
+                                    shape: BoxShape.circle,
                                   ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                                  child: const Icon(
+                                    Icons.person_add,
+                                    color: Colors.white,
+                                    size: 24,
+                                  ),
                                 ),
-                              ),
-                            ],
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Text(
+                                    _isExistingMember
+                                        ? 'Confirm Changes'
+                                        : 'Confirm Add Employee',
+                                    style: TextStyle(
+                                      fontSize: 20,
+                                      fontWeight: FontWeight.bold,
+                                      color: textColor,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                        // ===== BODY =====
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.all(12),
-                                decoration: BoxDecoration(
-                                  color: primaryColor.withValues(alpha: 0.05),
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                                child: Row(
-                                  children: [
-                                    Icon(
-                                      Icons.person,
-                                      color: primaryColor,
-                                      size: 20,
-                                    ),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: Text(
-                                        '${_isExistingMember ? 'Update' : 'Add'} ${_getBarberName()} ${_isExistingMember ? 'in' : 'to'} ${_selectedSalonDetails?['name'] ?? 'salon'}?',
-                                        style: TextStyle(
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.w500,
-                                          color: textColor,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(height: 16),
-                              if (_createsSchedule) ...[
-                                _buildInfoBox(
-                                  icon: Icons.schedule,
-                                  color: Colors.green,
-                                  title: 'Auto Schedule',
-                                  subtitle:
-                                      'All days (Mon-Sun) will be set as working days with salon hours',
-                                ),
-                                const SizedBox(height: 12),
-                                _buildInfoBox(
-                                  icon: Icons.restaurant,
-                                  color: Colors.orange,
-                                  title: 'Lunch Break',
-                                  subtitle:
-                                      'Loaded from: Special → Regular → Default (12-1 PM)',
-                                ),
-                                const SizedBox(height: 12),
-                                _buildInfoBox(
-                                  icon: Icons.access_time,
-                                  color: Colors.blue,
-                                  title: 'Timezone',
-                                  subtitle:
-                                      'Business hours saved in UTC. Salon: ${_salonTimezone.split('/').last}',
-                                ),
-                              ],
-                              if (_canSetStaffRole &&
-                                  (_isCashier || _isAdmin || !_isBarber)) ...[
-                                if (_createsSchedule) const SizedBox(height: 12),
-                                _buildInfoBox(
-                                  icon: Icons.badge_outlined,
-                                  color: Colors.purple,
-                                  title: _roleSummary,
-                                  subtitle: _roleDescription,
-                                ),
-                              ],
-                              if (_takesAppointments && _totalSelectedItems > 0) ...[
-                                const SizedBox(height: 20),
-                                Text(
-                                  'Selected Services:',
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 16,
-                                    color: textColor,
+                          // ===== BODY =====
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: primaryColor.withValues(alpha: 0.05),
+                                    borderRadius: BorderRadius.circular(12),
                                   ),
-                                ),
-                                const SizedBox(height: 12),
-                                // ✅ Limit to 10 items + "+N more"
-                                Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    ..._buildSelectedServicesList().take(10),
-                                    if (_buildSelectedServicesList().length > 10)
-                                      Padding(
-                                        padding: const EdgeInsets.only(
-                                          left: 8,
-                                          top: 4,
-                                        ),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        Icons.person,
+                                        color: primaryColor,
+                                        size: 20,
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
                                         child: Text(
-                                          '+${_buildSelectedServicesList().length - 10} more services',
+                                          '${_isExistingMember ? 'Update' : 'Add'} ${_getBarberName()} ${_isExistingMember ? 'in' : 'to'} ${_selectedSalonDetails?['name'] ?? 'business'}?',
                                           style: TextStyle(
-                                            fontSize: 12,
-                                            fontStyle: FontStyle.italic,
-                                            color: secondaryTextColor,
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w500,
+                                            color: textColor,
                                           ),
                                         ),
                                       ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
+                                const SizedBox(height: 16),
+                                if (_createsSchedule) ...[
+                                  _buildInfoBox(
+                                    icon: Icons.schedule,
+                                    color: Colors.green,
+                                    title: 'Auto Schedule',
+                                    subtitle:
+                                        'All days (Mon-Sun) will be set as working days with business hours',
+                                  ),
+                                  const SizedBox(height: 12),
+                                  _buildInfoBox(
+                                    icon: Icons.restaurant,
+                                    color: Colors.orange,
+                                    title: 'Lunch Break',
+                                    subtitle:
+                                        'Loaded from: Special → Regular → Default (12-1 PM)',
+                                  ),
+                                  const SizedBox(height: 12),
+                                  _buildInfoBox(
+                                    icon: Icons.access_time,
+                                    color: Colors.blue,
+                                    title: 'Timezone',
+                                    subtitle:
+                                        'Business hours saved in UTC. Business: ${_salonTimezone.split('/').last}',
+                                  ),
+                                ],
+                                if (_canSetStaffRole &&
+                                    (_isCashier || _isAdmin || !_isBarber)) ...[
+                                  if (_createsSchedule)
+                                    const SizedBox(height: 12),
+                                  _buildInfoBox(
+                                    icon: Icons.badge_outlined,
+                                    color: Colors.purple,
+                                    title: _roleSummary,
+                                    subtitle: _roleDescription,
+                                  ),
+                                ],
+                                if (_takesAppointments &&
+                                    _totalSelectedItems > 0) ...[
+                                  const SizedBox(height: 20),
+                                  Text(
+                                    'Selected Services:',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 16,
+                                      color: textColor,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  // ✅ Limit to 10 items + "+N more"
+                                  Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      ..._buildSelectedServicesList().take(10),
+                                      if (_buildSelectedServicesList().length >
+                                          10)
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            left: 8,
+                                            top: 4,
+                                          ),
+                                          child: Text(
+                                            '+${_buildSelectedServicesList().length - 10} more services',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontStyle: FontStyle.italic,
+                                              color: secondaryTextColor,
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ],
+                                const SizedBox(height: 16),
                               ],
-                              const SizedBox(height: 16),
-                            ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  // ✅ FIXED BUTTONS — scroll එකෙන් එළියේ
+                  Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: TextButton(
+                            onPressed: () =>
+                                Navigator.pop(dialogContext, false),
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                            ),
+                            child: Text(
+                              'Cancel',
+                              style: TextStyle(
+                                fontSize: 14,
+                                color: secondaryTextColor,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: ElevatedButton(
+                            onPressed: () => Navigator.pop(dialogContext, true),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: primaryColor,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                            child: Text(
+                              _isExistingMember ? 'Confirm' : 'Confirm Add',
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                         ),
                       ],
                     ),
                   ),
-                ),
-                // ✅ FIXED BUTTONS — scroll එකෙන් එළියේ
-                Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: TextButton(
-                          onPressed: () => Navigator.pop(dialogContext, false),
-                          style: TextButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(vertical: 12),
-                          ),
-                          child: Text(
-                            'Cancel',
-                            style: TextStyle(
-                              fontSize: 14,
-                              color: secondaryTextColor,
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: ElevatedButton(
-                          onPressed: () => Navigator.pop(dialogContext, true),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: primaryColor,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(vertical: 12),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                          ),
-                          child: const Text(
-                            'Confirm Add',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        );
-      },
-    );
-  } finally {
-    _isDialogShowing = false;
+          );
+        },
+      );
+    } finally {
+      _isDialogShowing = false;
+    }
+    return confirm == true;
   }
-  return confirm == true;
-}
 
   void _showSnackBar(String message, Color color) {
     if (!mounted) return;
@@ -1842,8 +1867,9 @@ Future<bool> _showConfirmAddBarberDialog() async {
     final isFullyAssigned =
         _selectedBarberId != null && _isServiceFullyAssigned(service);
     final description = (service['description'] ?? '').toString().trim();
-    final totalSelected =
-        hasVariants ? selectedCount : (_isSelected(serviceId) ? 1 : 0);
+    final totalSelected = hasVariants
+        ? selectedCount
+        : (_isSelected(serviceId) ? 1 : 0);
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 14),
@@ -2000,7 +2026,8 @@ Future<bool> _showConfirmAddBarberDialog() async {
     final dividerColor = context.dividerColor;
 
     final isAssigned =
-        _selectedBarberId != null && _barberAssignedServiceIds.contains(serviceId);
+        _selectedBarberId != null &&
+        _barberAssignedServiceIds.contains(serviceId);
     final isSelected = _isSelected(serviceId);
 
     return Padding(
@@ -2249,7 +2276,7 @@ Future<bool> _showConfirmAddBarberDialog() async {
               ),
               const SizedBox(height: 8),
               Text(
-                'Please add services to this salon first',
+                'Please add services to this business first',
                 style: TextStyle(
                   fontSize: _isWeb ? 14 : 12,
                   color: secondaryTextColor,
@@ -2288,7 +2315,8 @@ Future<bool> _showConfirmAddBarberDialog() async {
     final List<String> categories = groupedServices.keys.toList();
     // Default (and fallback) is "All": nothing chosen yet, or the chosen
     // category no longer exists -> show every category.
-    final bool showAll = _selectedCategoryTab == null ||
+    final bool showAll =
+        _selectedCategoryTab == null ||
         _selectedCategoryTab == _kAllTab ||
         !groupedServices.containsKey(_selectedCategoryTab);
 
@@ -2440,7 +2468,7 @@ Future<bool> _showConfirmAddBarberDialog() async {
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
-                    'Select Salon',
+                    'Select Business',
                     style: TextStyle(
                       fontSize: isWeb ? 20 : 18,
                       fontWeight: FontWeight.bold,
@@ -2466,7 +2494,7 @@ Future<bool> _showConfirmAddBarberDialog() async {
                       ),
                       const SizedBox(height: 12),
                       Text(
-                        'Loading salons...',
+                        'Loading businesses...',
                         style: TextStyle(color: textColor),
                       ),
                     ],
@@ -2519,7 +2547,7 @@ Future<bool> _showConfirmAddBarberDialog() async {
           ),
           const SizedBox(height: 12),
           Text(
-            'No Salons Found',
+            'No Businesses Found',
             style: TextStyle(
               fontSize: _isWeb ? 18 : 16,
               color: textColor,
@@ -2528,7 +2556,7 @@ Future<bool> _showConfirmAddBarberDialog() async {
           ),
           const SizedBox(height: 8),
           Text(
-            'You need to create a salon first before adding barbers.',
+            'You need to create a business first before adding employees.',
             style: TextStyle(
               fontSize: _isWeb ? 14 : 12,
               color: secondaryTextColor,
@@ -2539,7 +2567,7 @@ Future<bool> _showConfirmAddBarberDialog() async {
           ElevatedButton.icon(
             onPressed: () => context.push('/owner/salon/create'),
             icon: const Icon(Icons.add_business),
-            label: const Text('Create Salon'),
+            label: const Text('Create Business'),
             style: ElevatedButton.styleFrom(
               backgroundColor: primaryColor,
               foregroundColor: Colors.white,
@@ -2566,8 +2594,7 @@ Future<bool> _showConfirmAddBarberDialog() async {
           setState(() {
             _selectedSalonId = salon['id'].toString();
             _selectedSalonDetails = salon;
-            _selectedBarberId = null;
-            _selectedItems.clear();
+            _clearSelectedPerson();
             _searchController.clear();
             _searchResults = [];
             _isSearching = false;
@@ -2617,7 +2644,7 @@ Future<bool> _showConfirmAddBarberDialog() async {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    salon['name'] ?? 'Unnamed Salon',
+                    salon['name'] ?? 'Unnamed Business',
                     style: TextStyle(
                       fontWeight: isSelected
                           ? FontWeight.bold
@@ -2680,7 +2707,7 @@ Future<bool> _showConfirmAddBarberDialog() async {
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
-                    'Search Barbers',
+                    'Search Employees',
                     style: TextStyle(
                       fontSize: isWeb ? 20 : 18,
                       fontWeight: FontWeight.bold,
@@ -2700,7 +2727,7 @@ Future<bool> _showConfirmAddBarberDialog() async {
               decoration: InputDecoration(
                 hintText: _selectedSalonId != null
                     ? 'Type name or email to search...'
-                    : 'Select a salon first',
+                    : 'Select a business first',
                 prefixIcon: Icon(Icons.search, color: secondaryTextColor),
                 suffixIcon: _searchController.text.isNotEmpty
                     ? IconButton(
@@ -2710,8 +2737,7 @@ Future<bool> _showConfirmAddBarberDialog() async {
                           setState(() {
                             _searchResults = [];
                             _isSearching = false;
-                            _selectedBarberId = null;
-                            _selectedItems.clear();
+                            _clearSelectedPerson();
                             _barberAssignedVariantIds = {};
                             _barberAssignedServiceIds = {};
                           });
@@ -2737,7 +2763,7 @@ Future<bool> _showConfirmAddBarberDialog() async {
               Padding(
                 padding: const EdgeInsets.only(left: 12, top: 8),
                 child: Text(
-                  '⚠️ Please select a salon first to search barbers',
+                  '⚠️ Please select a business first to search employees',
                   style: TextStyle(
                     fontSize: isWeb ? 13 : 12,
                     color: Colors.orange[700],
@@ -2768,7 +2794,7 @@ Future<bool> _showConfirmAddBarberDialog() async {
                       CircularProgressIndicator(color: primaryColor),
                       const SizedBox(height: 12),
                       Text(
-                        'Searching for barbers...',
+                        'Searching for employees...',
                         style: TextStyle(color: textColor),
                       ),
                     ],
@@ -2805,7 +2831,7 @@ Future<bool> _showConfirmAddBarberDialog() async {
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        'No barbers found',
+                        'No employees found',
                         style: TextStyle(
                           fontSize: isWeb ? 16 : 14,
                           color: secondaryTextColor,
@@ -2850,7 +2876,9 @@ Future<bool> _showConfirmAddBarberDialog() async {
             : null,
         child: barber['avatar_url'] == null
             ? Text(
-                barber['full_name']?[0]?.toUpperCase() ?? '?',
+                (barber['full_name'] ?? '').toString().trim().isEmpty
+                    ? '?'
+                    : barber['full_name'].toString().trim()[0].toUpperCase(),
                 style: TextStyle(
                   color: isSelected ? Colors.white : secondaryTextColor,
                   fontWeight: FontWeight.bold,
@@ -2893,7 +2921,7 @@ Future<bool> _showConfirmAddBarberDialog() async {
                   border: Border.all(color: Colors.blue, width: 0.5),
                 ),
                 child: const Text(
-                  'Already in this salon',
+                  'Already in this business',
                   style: TextStyle(
                     fontSize: 10,
                     color: Colors.blue,
@@ -2941,7 +2969,8 @@ Future<bool> _showConfirmAddBarberDialog() async {
   bool get _takesAppointments => _canSetStaffRole ? _isBarber : true;
 
   /// What is stored: admin > cashier > barber
-  String get _staffRole => _isAdmin ? 'admin' : (_isCashier ? 'cashier' : 'barber');
+  String get _staffRole =>
+      _isAdmin ? 'admin' : (_isCashier ? 'cashier' : 'barber');
 
   bool get _isExistingMember => _existingTakes != null;
 
@@ -2965,6 +2994,7 @@ Future<bool> _showConfirmAddBarberDialog() async {
   /// True when the Add / Save button may be shown.
   bool get _readyToAdd {
     if (_selectedBarberId == null || _selectedSalonId == null) return false;
+    if (_isLoadingBarberServices) return false; // current role not known yet
     final items = _totalSelectedItems;
     if (!_isExistingMember) return !_takesAppointments || items > 0;
     if (_existingTakes == false) {
@@ -2981,20 +3011,21 @@ Future<bool> _showConfirmAddBarberDialog() async {
 
   String get _roleSummary {
     final extra = _isAdmin ? 'Admin' : (_isCashier ? 'Cashier' : '');
-    if (_isBarber && extra.isEmpty) return 'Barber only';
-    if (_isBarber) return 'Barber + $extra';
+    if (_isBarber && extra.isEmpty) return 'Employee only';
+    if (_isBarber) return 'Employee + $extra';
     return '$extra (desk only)';
   }
 
   String get _roleDescription {
     final extra = _isAdmin
-        ? 'Admin: cashier access + services, barbers, offers, holidays, revenue and reports.'
-        : 'Cashier: sees all barbers\' appointments, takes payments, books for walk-in customers.';
-    final plan = ' Extra access works while your salon is on Silver or higher.';
+        ? 'Admin: cashier access + services, employees, offers, holidays, revenue and reports.'
+        : 'Cashier: sees all employees\' appointments, takes payments, books for walk-in customers.';
+    final plan =
+        ' Extra access works while your business is on Silver or higher.';
     if (_isBarber) {
       return 'Also takes his / her own appointments. $extra$plan';
     }
-    return 'Works at the desk only: no services or schedule needed, and customers will not see this person as a barber. $extra$plan';
+    return 'Works at the desk only: no services or schedule needed, and customers will not see this person in the booking list. $extra$plan';
   }
 
   void _toggleRole(String role, bool value) {
@@ -3025,7 +3056,7 @@ Future<bool> _showConfirmAddBarberDialog() async {
             _isCashier = true; // admin includes cashier
           } else {
             _isAdmin = false;
-          _cashierBeforeAdmin = false;
+            _cashierBeforeAdmin = false;
             // back to what was chosen before; a desk-only person keeps
             // Cashier so that a role is always selected
             _isCashier = _cashierBeforeAdmin || !_isBarber;
@@ -3086,7 +3117,7 @@ Future<bool> _showConfirmAddBarberDialog() async {
               Icon(Icons.badge_outlined, color: primaryColor, size: 20),
               const SizedBox(width: 8),
               Text(
-                'Role in this salon',
+                'Role in this business',
                 style: TextStyle(
                   fontWeight: FontWeight.bold,
                   fontSize: 15,
@@ -3098,7 +3129,7 @@ Future<bool> _showConfirmAddBarberDialog() async {
           const SizedBox(height: 4),
           roleBox(
             role: 'barber',
-            title: 'Barber',
+            title: 'Employee',
             subtitle: 'Takes customer appointments (services required)',
             value: _isBarber,
           ),
@@ -3114,7 +3145,7 @@ Future<bool> _showConfirmAddBarberDialog() async {
           roleBox(
             role: 'admin',
             title: 'Admin',
-            subtitle: 'Cashier + services, barbers, offers, revenue, reports',
+            subtitle: 'Cashier + services, employees, offers, revenue, reports',
             value: _isAdmin,
           ),
           const SizedBox(height: 6),
@@ -3156,7 +3187,9 @@ Future<bool> _showConfirmAddBarberDialog() async {
       padding: EdgeInsets.symmetric(horizontal: isWeb ? 0 : 16, vertical: 8),
       alignment: isWeb ? Alignment.centerLeft : null,
       child: ElevatedButton(
-        onPressed: _isLoading ? null : _addBarber,
+        onPressed: _isLoading || _isSaving || _isLoadingBarberServices
+            ? null
+            : _addBarber,
         style: ElevatedButton.styleFrom(
           backgroundColor: primaryColor,
           foregroundColor: Colors.white,
@@ -3170,7 +3203,7 @@ Future<bool> _showConfirmAddBarberDialog() async {
               ? Colors.white.withValues(alpha: 0.1)
               : Colors.black.withValues(alpha: 0.3),
         ),
-        child: _isLoading
+        child: _isSaving
             ? const SizedBox(
                 height: 24,
                 width: 24,
@@ -3189,9 +3222,11 @@ Future<bool> _showConfirmAddBarberDialog() async {
                     child: Text(
                       _isExistingMember
                           ? (_roleChangedForExisting && _totalSelectedItems == 0
-                              ? 'Save Role'
-                              : 'Save Changes')
-                          : (isWeb ? 'Add Barber to Selected Salon' : 'Add Barber'),
+                                ? 'Save Role'
+                                : 'Save Changes')
+                          : (isWeb
+                                ? 'Add Employee to Selected Business'
+                                : 'Add Employee'),
                       style: const TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.bold,
@@ -3230,7 +3265,7 @@ Future<bool> _showConfirmAddBarberDialog() async {
       backgroundColor: backgroundColor,
       appBar: AppBar(
         title: Text(
-          'Add New Barber',
+          'Add New Employee',
           style: TextStyle(
             fontSize: _isWeb ? 20 : 18,
             fontWeight: FontWeight.w600,
@@ -3277,8 +3312,8 @@ Future<bool> _showConfirmAddBarberDialog() async {
           if (_readyToAdd && !isLoading)
             IconButton(
               icon: const Icon(Icons.check, color: Colors.white),
-              onPressed: _isLoading ? null : _addBarber,
-              tooltip: 'Add Barber',
+              onPressed: (_isLoading || _isSaving) ? null : _addBarber,
+              tooltip: 'Add Employee',
               splashRadius: 24,
             ),
         ],
@@ -3293,16 +3328,30 @@ Future<bool> _showConfirmAddBarberDialog() async {
                     const SizedBox(height: 16),
                     Text(
                       _isTimezoneLoaded
-                          ? 'Loading salons...'
-                          : 'Loading timezone...',
+                          ? 'Loading businesses...'
+                          : 'Loading...',
                       style: TextStyle(color: textColor),
                     ),
                   ],
                 ),
               )
-            : _isWeb
-            ? _buildWebLayout()
-            : _buildMobileLayout(),
+            : Stack(
+                children: [
+                  Positioned.fill(
+                    child: AbsorbPointer(
+                      absorbing: _isSaving,
+                      child: _isWeb ? _buildWebLayout() : _buildMobileLayout(),
+                    ),
+                  ),
+                  if (_isSaving)
+                    const Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      child: LinearProgressIndicator(),
+                    ),
+                ],
+              ),
       ),
     );
   }

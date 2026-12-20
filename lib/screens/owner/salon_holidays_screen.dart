@@ -30,6 +30,8 @@ class _SalonHolidaysScreenState extends State<SalonHolidaysScreen> {
   List<Map<String, dynamic>> _holidays = [];
   bool _isLoading = true;
   bool _isDeleting = false;
+  bool _loadError = false;
+  int _loadSeq = 0;
   final Set<int> _selectedForDelete = {};
   bool _isSelectMode = false;
 
@@ -173,11 +175,15 @@ class _SalonHolidaysScreenState extends State<SalonHolidaysScreen> {
 
   // ==================== LOAD HOLIDAYS ====================
 
-  Future<void> _loadHolidays() async {
+  Future<void> _loadHolidays({bool showLoader = true}) async {
     if (!_isTimezoneLoaded) return;
     if (!mounted) return;
 
-    setState(() => _isLoading = true);
+    final seq = ++_loadSeq;
+    setState(() {
+      if (showLoader) _isLoading = true;
+      _loadError = false;
+    });
 
     try {
       final response = await supabase
@@ -186,18 +192,31 @@ class _SalonHolidaysScreenState extends State<SalonHolidaysScreen> {
           .eq('salon_id', widget.salonId)
           .order('holiday_date', ascending: false);
 
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
+      final list = List<Map<String, dynamic>>.from(response);
       setState(() {
-        _holidays = List<Map<String, dynamic>>.from(response);
+        _holidays = list;
         _isLoading = false;
+        // drop selections of holidays that no longer exist
+        final ids = list.map((h) => h['id']).toSet();
+        _selectedForDelete.removeWhere((id) => !ids.contains(id));
+        if (list.isEmpty) _isSelectMode = false;
       });
 
       debugPrint('✅ Loaded ${_holidays.length} holidays');
     } catch (e) {
       debugPrint('❌ Error loading holidays: $e');
-      if (!mounted) return;
-      setState(() => _isLoading = false);
-      _showSnackBar('Error loading holidays', Colors.red);
+      if (!mounted || seq != _loadSeq) return;
+      setState(() {
+        _isLoading = false;
+        _loadError = true;
+      });
+      if (_holidays.isNotEmpty) {
+        _showSnackBar(
+          'Could not refresh holidays. Please try again.',
+          Colors.red,
+        );
+      }
     }
   }
 
@@ -213,7 +232,7 @@ class _SalonHolidaysScreenState extends State<SalonHolidaysScreen> {
     );
 
     if (result != null && result['success'] == true && mounted) {
-      await _loadHolidays();
+      await _loadHolidays(showLoader: false);
       if (mounted) _showSnackBar('Holiday added successfully', Colors.green);
     }
   }
@@ -231,7 +250,7 @@ class _SalonHolidaysScreenState extends State<SalonHolidaysScreen> {
     );
 
     if (result != null && result['success'] == true && mounted) {
-      await _loadHolidays();
+      await _loadHolidays(showLoader: false);
       if (mounted) {
         _showSnackBar('Holiday updated successfully', Colors.green);
       }
@@ -241,7 +260,7 @@ class _SalonHolidaysScreenState extends State<SalonHolidaysScreen> {
   // ==================== DELETE SELECTED HOLIDAYS (BATCH) ====================
 
   Future<void> _deleteSelectedHolidays() async {
-    if (_selectedForDelete.isEmpty) return;
+    if (_selectedForDelete.isEmpty || _isDeleting) return;
 
     final confirm = await showCustomAlert(
       context: context,
@@ -252,37 +271,38 @@ class _SalonHolidaysScreenState extends State<SalonHolidaysScreen> {
       showCancelButton: true,
     );
 
-    if (confirm == true) {
+    if (confirm != true || !mounted || _isDeleting) return;
+    setState(() => _isDeleting = true);
+
+    try {
+      // ✅ Batch delete — single DB call, atomic
+      await supabase
+          .from('salon_holidays')
+          .delete()
+          .eq('salon_id', widget.salonId)
+          .inFilter('id', _selectedForDelete.toList());
+
       if (!mounted) return;
-      setState(() => _isDeleting = true);
-
-      try {
-        // ✅ Batch delete — single DB call, atomic
-        await supabase
-            .from('salon_holidays')
-            .delete()
-            .inFilter('id', _selectedForDelete.toList());
-
-        await _loadHolidays();
-        if (!mounted) return;
-        setState(() {
-          _selectedForDelete.clear();
-          _isSelectMode = false;
-          _isDeleting = false;
-        });
-        _showSnackBar('Holidays deleted successfully', Colors.green);
-      } catch (e) {
-        debugPrint('❌ Error deleting holidays: $e');
-        if (!mounted) return;
-        _showSnackBar('Error deleting holidays', Colors.red);
-        setState(() => _isDeleting = false);
-      }
+      setState(() {
+        _selectedForDelete.clear();
+        _isSelectMode = false;
+        _isDeleting = false;
+      });
+      _showSnackBar('Holidays deleted successfully', Colors.green);
+      await _loadHolidays(showLoader: false);
+    } catch (e) {
+      debugPrint('❌ Error deleting holidays: $e');
+      if (!mounted) return;
+      setState(() => _isDeleting = false);
+      _showSnackBar('Could not delete holidays. Please try again.', Colors.red);
     }
   }
 
   // ==================== DELETE SINGLE HOLIDAY ====================
 
   Future<void> _deleteHoliday(Map<String, dynamic> holiday) async {
+    if (_isDeleting) return;
+
     final confirm = await showCustomAlert(
       context: context,
       title: "Delete Holiday",
@@ -291,20 +311,28 @@ class _SalonHolidaysScreenState extends State<SalonHolidaysScreen> {
       showCancelButton: true,
     );
 
-    if (confirm == true) {
-      try {
-        await supabase
-            .from('salon_holidays')
-            .delete()
-            .eq('id', holiday['id']);
-        await _loadHolidays();
-        if (mounted) {
-          _showSnackBar('Holiday deleted successfully', Colors.green);
-        }
-      } catch (e) {
-        debugPrint('❌ Error deleting holiday: $e');
-        if (mounted) _showSnackBar('Error deleting holiday', Colors.red);
-      }
+    if (confirm != true || !mounted || _isDeleting) return;
+    setState(() => _isDeleting = true);
+
+    try {
+      await supabase
+          .from('salon_holidays')
+          .delete()
+          .eq('id', holiday['id'])
+          .eq('salon_id', widget.salonId);
+
+      if (!mounted) return;
+      setState(() {
+        _selectedForDelete.remove(holiday['id']);
+        _isDeleting = false;
+      });
+      _showSnackBar('Holiday deleted successfully', Colors.green);
+      await _loadHolidays(showLoader: false);
+    } catch (e) {
+      debugPrint('❌ Error deleting holiday: $e');
+      if (!mounted) return;
+      setState(() => _isDeleting = false);
+      _showSnackBar('Could not delete holiday. Please try again.', Colors.red);
     }
   }
 
@@ -439,7 +467,9 @@ class _SalonHolidaysScreenState extends State<SalonHolidaysScreen> {
       body: SafeArea(
         child: _isLoading
             ? Center(child: CircularProgressIndicator(color: AppTheme.primary))
-            : _holidays.isEmpty
+            : (_loadError && _holidays.isEmpty)
+                ? _buildLoadError()
+                : _holidays.isEmpty
                 ? _buildEmptyState(isWeb)
                 : isWeb
                     ? _buildWebLayout()
@@ -616,7 +646,7 @@ class _SalonHolidaysScreenState extends State<SalonHolidaysScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Salon timezone: ${_getSalonTimezoneDisplay()}',
+                  'Business timezone: ${_getSalonTimezoneDisplay()}',
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -1086,6 +1116,46 @@ class _SalonHolidaysScreenState extends State<SalonHolidaysScreen> {
   }
 
   // ============================================================
+  // LOAD ERROR (with retry)
+  // ============================================================
+  Widget _buildLoadError() {
+    final isDark = context.isDarkMode;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.cloud_off,
+              size: 56,
+              color: isDark ? Colors.white30 : Colors.grey[400],
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'Could not load holidays',
+              style: TextStyle(
+                fontSize: 16,
+                color: isDark ? Colors.white70 : Colors.grey[700],
+              ),
+            ),
+            const SizedBox(height: 16),
+            ElevatedButton.icon(
+              onPressed: _loadHolidays,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Retry'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppTheme.primary,
+                foregroundColor: Colors.white,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ============================================================
   // EMPTY STATE
   // ============================================================
   Widget _buildEmptyState(bool isWeb) {
@@ -1123,7 +1193,7 @@ class _SalonHolidaysScreenState extends State<SalonHolidaysScreen> {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'Add holidays to mark days when salon is closed',
+                      'Add holidays to mark days when your business is closed',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 13,
@@ -1173,7 +1243,7 @@ class _AddEditHolidayDialog extends StatefulWidget {
 }
 
 class _AddEditHolidayDialogState extends State<_AddEditHolidayDialog> {
-  // ✅ Default salon timezone fallback
+  // ✅ Default timezone fallback
   static const String _kDefaultSalonTimezone = 'Asia/Colombo';
 
   final supabase = Supabase.instance.client;
@@ -1244,7 +1314,9 @@ class _AddEditHolidayDialogState extends State<_AddEditHolidayDialog> {
     final isDark = context.isDarkMode;
     final isWeb = context.isWeb;
 
-    return Dialog(
+    return PopScope(
+      canPop: !_isLoading,
+      child: Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
       child: Container(
@@ -1590,7 +1662,7 @@ class _AddEditHolidayDialogState extends State<_AddEditHolidayDialog> {
                       mainAxisAlignment: MainAxisAlignment.end,
                       children: [
                         TextButton(
-                          onPressed: () => Navigator.pop(context),
+                          onPressed: _isLoading ? null : () => Navigator.pop(context),
                           child: Text(
                             'Cancel',
                             style: TextStyle(
@@ -1631,6 +1703,7 @@ class _AddEditHolidayDialogState extends State<_AddEditHolidayDialog> {
           ],
         ),
       ),
+    ),
     );
   }
 
@@ -1644,6 +1717,7 @@ class _AddEditHolidayDialogState extends State<_AddEditHolidayDialog> {
       setState(() => _errorMessage = 'Please select a date');
       return;
     }
+    if (_isLoading) return;
 
     setState(() {
       _isLoading = true;
@@ -1666,40 +1740,56 @@ class _AddEditHolidayDialogState extends State<_AddEditHolidayDialog> {
         'is_recurring': _isRecurring,
       };
 
+      // ✅ duplicate-date check for both add and edit (edit ignores itself)
+      var dupQuery = supabase
+          .from('salon_holidays')
+          .select('id')
+          .eq('salon_id', widget.salonId)
+          .eq('holiday_date', dateStr);
+      if (_isEditMode) dupQuery = dupQuery.neq('id', _editId);
+      final existing = await dupQuery.limit(1);
+
+      if (!mounted) return;
+      if (existing.isNotEmpty) {
+        setState(() {
+          _errorMessage = 'A holiday already exists on this date';
+          _isLoading = false;
+        });
+        return;
+      }
+
       if (_isEditMode) {
-        await supabase
+        final updated = await supabase
             .from('salon_holidays')
             .update(holidayData)
-            .eq('id', _editId);
-      } else {
-        final existing = await supabase
-            .from('salon_holidays')
-            .select('id')
+            .eq('id', _editId)
             .eq('salon_id', widget.salonId)
-            .eq('holiday_date', dateStr)
-            .maybeSingle();
+            .select('id');
 
-        if (existing != null) {
-          if (!mounted) return;
+        if (!mounted) return;
+        if (updated.isEmpty) {
           setState(() {
-            _errorMessage = 'A holiday already exists on this date';
+            _errorMessage =
+                'This holiday no longer exists. Please close and refresh.';
             _isLoading = false;
           });
           return;
         }
-
+      } else {
         holidayData['created_by'] = supabase.auth.currentUser?.id;
         await supabase.from('salon_holidays').insert(holidayData);
       }
 
-      if (mounted) {
-        Navigator.pop(context, {'success': true});
-      }
+      if (!mounted) return;
+      Navigator.pop(context, {'success': true});
     } catch (e) {
       debugPrint('❌ Error saving holiday: $e');
       if (!mounted) return;
+      final msg = e.toString();
       setState(() {
-        _errorMessage = 'Error saving holiday: ${e.toString()}';
+        _errorMessage = (msg.contains('23505') || msg.contains('duplicate'))
+            ? 'A holiday already exists on this date'
+            : 'Could not save the holiday. Please try again.';
         _isLoading = false;
       });
     }

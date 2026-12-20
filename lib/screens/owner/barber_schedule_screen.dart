@@ -96,8 +96,9 @@ bool _isEndAfterStart(TimeOfDay start, TimeOfDay end) {
 
 /// "9:30 AM"
 String _formatTod(TimeOfDay time) {
-  final hour =
-      time.hour == 0 ? 12 : (time.hour > 12 ? time.hour - 12 : time.hour);
+  final hour = time.hour == 0
+      ? 12
+      : (time.hour > 12 ? time.hour - 12 : time.hour);
   final minute = time.minute.toString().padLeft(2, '0');
   final period = time.hour >= 12 ? 'PM' : 'AM';
   return '$hour:$minute $period';
@@ -114,9 +115,10 @@ DateTime _dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
 String _dbErrorMessage(Object e, String duplicateMessage) {
   if (e is PostgrestException) {
     if (e.code == '23505') return duplicateMessage;
-    return 'Error: ${e.message}';
+    // a rule raised by the database itself (RAISE EXCEPTION) is readable
+    if (e.code == 'P0001' && e.message.isNotEmpty) return e.message;
   }
-  return 'Error: $e';
+  return 'Could not save. Please check your connection and try again.';
 }
 
 void _showDialogError(BuildContext context, bool isDark, String message) {
@@ -368,7 +370,7 @@ class _ImpactDialog extends StatelessWidget {
   String _reasonText(String? r) {
     switch (r) {
       case 'day_off':
-        return 'Barber off';
+        return 'Employee off';
       case 'outside_hours':
         return 'Outside new hours';
       case 'break_overlap':
@@ -386,9 +388,7 @@ class _ImpactDialog extends StatelessWidget {
 
     final Map<String, List<Map<String, dynamic>>> byDate = {};
     for (final it in shown) {
-      byDate
-          .putIfAbsent(it['appointment_date'].toString(), () => [])
-          .add(it);
+      byDate.putIfAbsent(it['appointment_date'].toString(), () => []).add(it);
     }
     final dates = byDate.keys.toList()..sort();
 
@@ -446,7 +446,7 @@ class _ImpactDialog extends StatelessWidget {
             const SizedBox(height: 4),
             Text(
               'These bookings are NOT moved or cancelled automatically. '
-              'The barber will not be bookable at these times, so contact the '
+              'The employee will not be bookable at these times, so contact the '
               'customers and move or cancel the bookings yourself.',
               style: TextStyle(fontSize: 12, color: subColor),
             ),
@@ -475,7 +475,8 @@ class _ImpactDialog extends StatelessWidget {
                           ),
                         ),
                       ),
-                      for (final it in byDate[d]!) _buildItem(it, textColor, subColor),
+                      for (final it in byDate[d]!)
+                        _buildItem(it, textColor, subColor),
                     ],
                     if (extra > 0)
                       Padding(
@@ -884,7 +885,9 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
       String todayStr;
       try {
         final n = TimezoneService.getNowInTimezone(_effectiveSalonTimezone);
-        todayStr = DateFormat('yyyy-MM-dd').format(DateTime(n.year, n.month, n.day));
+        todayStr = DateFormat(
+          'yyyy-MM-dd',
+        ).format(DateTime(n.year, n.month, n.day));
       } catch (_) {
         todayStr = DateFormat('yyyy-MM-dd').format(DateTime.now());
       }
@@ -933,7 +936,7 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
         setState(() {
           _resetAllData();
           _loadError =
-              'Could not load the salon settings (timezone and opening hours).\n\nPlease check your connection and try again.';
+              'Could not load the business settings (timezone and opening hours).\n\nPlease check your connection and try again.';
         });
         return;
       }
@@ -1012,11 +1015,12 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
       debugPrint('Error loading schedules: $e');
       if (mounted && _barbers.isEmpty) {
         setState(() {
-          _loadError = 'Could not load the schedules.\n\n$e';
+          _loadError =
+              'Could not load the schedules.\n\nPlease check your connection and try again.';
         });
       } else {
         _showSnack(
-          'Error: $e',
+          'Could not refresh. Please check your connection and try again.',
           _isDark ? Colors.red.shade700 : Colors.red,
           seconds: 4,
         );
@@ -1270,7 +1274,9 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
       if (mounted) _showSnack(doneMessage, Colors.orange);
     } catch (e) {
       debugPrint('Error deleting from $table: $e');
-      if (mounted) _showSnack('Error: $e', Colors.red);
+      if (mounted) {
+        _showSnack('Could not delete. Please try again.', Colors.red);
+      }
     }
   }
 
@@ -1407,7 +1413,9 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
       }
     } catch (e) {
       await _updateBarberData(schedule['barber_id']);
-      if (mounted) _showSnack('Error: $e', Colors.red);
+      if (mounted) {
+        _showSnack('Could not update the day. Please try again.', Colors.red);
+      }
     }
   }
 
@@ -1419,7 +1427,7 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
       item: schedule,
       confirmTitle: 'Delete Schedule',
       confirmMessage:
-          'Are you sure you want to delete this schedule?\n\nWithout a schedule the barber works the full salon hours on this day.',
+          'Are you sure you want to delete this schedule?\n\nWithout a schedule the employee works the full business hours on this day.',
       doneMessage: 'Schedule deleted',
     );
   }
@@ -1550,9 +1558,11 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
     return _deleteItem(
       table: 'barber_special_breaks',
       item: breakItem,
-      confirmTitle: isCopy ? 'Back to the normal breaks' : 'Delete Special Break',
+      confirmTitle: isCopy
+          ? 'Back to the normal breaks'
+          : 'Delete Special Break',
       confirmMessage: isCopy
-          ? 'On ${DateFormat('yyyy-MM-dd').format(date)} the barber changed, skipped or started a break. Remove these one-day changes?\n\nThe normal breaks of that weekday apply again on that date.'
+          ? 'On ${DateFormat('yyyy-MM-dd').format(date)} the employee changed, skipped or started a break. Remove these one-day changes?\n\nThe normal breaks of that weekday apply again on that date.'
           : 'Delete special break for ${DateFormat('yyyy-MM-dd').format(date)}?\n\nThe normal breaks of that weekday apply again on that date.',
       doneMessage: isCopy ? 'Normal breaks restored' : 'Special break deleted',
       deleter: !isCopy
@@ -1586,7 +1596,7 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
       backgroundColor: _isDark ? const Color(0xFF121212) : Colors.white,
       appBar: AppBar(
         title: const Text(
-          'Barber Schedules',
+          'Employee Schedules',
           style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
         ),
         backgroundColor: AppTheme.primary,
@@ -1617,14 +1627,10 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
               ),
             )
           : _loadError != null
-              ? _buildErrorState(_loadError!)
-              : _barbers.isEmpty
-                  ? _buildEmptyState(padding)
-                  : SafeArea(
-                      child: _isWeb
-                          ? _buildWebView()
-                          : _buildMobileView(),
-                    ),
+          ? _buildErrorState(_loadError!)
+          : _barbers.isEmpty
+          ? _buildEmptyState(padding)
+          : SafeArea(child: _isWeb ? _buildWebView() : _buildMobileView()),
     );
   }
 
@@ -1689,7 +1695,7 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
                   ),
                   const SizedBox(height: 16),
                   Text(
-                    'No barbers found',
+                    'No employees found',
                     style: TextStyle(
                       fontSize: 18,
                       color: _isDark ? Colors.white60 : Colors.grey,
@@ -1697,7 +1703,7 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Add barbers first to manage schedules',
+                    'Add employees first to manage schedules',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       color: _isDark ? Colors.white70 : Colors.grey[600],
@@ -1744,18 +1750,12 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
               decoration: BoxDecoration(
                 color: Colors.orange.withValues(alpha: 0.08),
                 borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: Colors.orange.withValues(alpha: 0.3),
-                ),
+                border: Border.all(color: Colors.orange.withValues(alpha: 0.3)),
               ),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(
-                    Icons.person,
-                    size: 14,
-                    color: Colors.orange[700],
-                  ),
+                  Icon(Icons.person, size: 14, color: Colors.orange[700]),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Column(
@@ -1771,12 +1771,11 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'Times shown are for salon location',
+                          'Times shown are for business location',
                           style: TextStyle(
                             fontSize: 10,
                             fontStyle: FontStyle.italic,
-                            color:
-                                _isDark ? Colors.white60 : Colors.grey[600],
+                            color: _isDark ? Colors.white60 : Colors.grey[600],
                           ),
                         ),
                       ],
@@ -1792,9 +1791,7 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
                 decoration: BoxDecoration(
                   color: Colors.blue.withValues(alpha: 0.05),
                   borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: Colors.blue.withValues(alpha: 0.2),
-                  ),
+                  border: Border.all(color: Colors.blue.withValues(alpha: 0.2)),
                 ),
                 child: Row(
                   children: [
@@ -1806,7 +1803,7 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Salon hours: ${_formatTimeOfDay(_convertSalonTimeToUserTime(_salonOpenTime!))} - ${_formatTimeOfDay(_convertSalonTimeToUserTime(_salonCloseTime!))} (Your time)',
+                        'Business hours: ${_formatTimeOfDay(_convertSalonTimeToUserTime(_salonOpenTime!))} - ${_formatTimeOfDay(_convertSalonTimeToUserTime(_salonCloseTime!))} (Your time)',
                         style: TextStyle(
                           fontSize: 10,
                           color: _isDark ? Colors.blue[300] : Colors.blue[700],
@@ -1829,16 +1826,16 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
     return LayoutBuilder(
       builder: (context, cons) {
         final screenW = cons.maxWidth;
-        final contentW =
-            screenW < _kMaxContentWidth ? screenW : _kMaxContentWidth;
+        final contentW = screenW < _kMaxContentWidth
+            ? screenW
+            : _kMaxContentWidth;
 
         const side = 20.0;
         const gap = 16.0;
         const minTileWidth = 400.0;
 
         final inner = contentW - side * 2;
-        final cols =
-            ((inner + gap) / (minTileWidth + gap)).floor().clamp(1, 3);
+        final cols = ((inner + gap) / (minTileWidth + gap)).floor().clamp(1, 3);
 
         // rows of [cols] cards: same width (Expanded) and same height
         // (IntrinsicHeight + stretch). The last row keeps the card width.
@@ -1910,10 +1907,15 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
   Widget _buildStatsRow() {
     final breaksCount = _groupedBreaks.values.expand((i) => i).length;
     final items = <List<dynamic>>[
-      [Icons.people, 'Barbers', _barbers.length, AppTheme.primary],
+      [Icons.people, 'Employees', _barbers.length, AppTheme.primary],
       [Icons.schedule, 'Schedules', _schedules.length, Colors.green],
       [Icons.free_breakfast, 'Breaks', breaksCount, Colors.orange],
-      [Icons.event, 'Special Schedules', _specialSchedules.length, Colors.purple],
+      [
+        Icons.event,
+        'Special Schedules',
+        _specialSchedules.length,
+        Colors.purple,
+      ],
       [Icons.event_busy, 'Special Breaks', _specialBreaks.length, Colors.teal],
     ];
 
@@ -2061,7 +2063,8 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
     final id = barber['id'];
     final schedules = _groupedSchedules[id] ?? [];
     final breaks = _groupedBreaks[id] ?? [];
-    final specialCount = (_groupedSpecialSchedules[id] ?? []).length +
+    final specialCount =
+        (_groupedSpecialSchedules[id] ?? []).length +
         (_groupedSpecialBreaks[id] ?? []).length;
     final working = schedules.where((s) => s['is_working'] == true).length;
     final email = (barber['email'] ?? '').toString();
@@ -2181,7 +2184,8 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
     final breaks = _groupedBreaks[id] ?? [];
     final specialSchedules = _groupedSpecialSchedules[id] ?? [];
     final specialBreaks = _groupedSpecialBreaks[id] ?? [];
-    final bool isEmpty = schedules.isEmpty &&
+    final bool isEmpty =
+        schedules.isEmpty &&
         breaks.isEmpty &&
         specialSchedules.isEmpty &&
         specialBreaks.isEmpty;
@@ -2307,7 +2311,11 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
         text,
         maxLines: 2,
         overflow: TextOverflow.ellipsis,
-        style: TextStyle(fontSize: 9, fontWeight: FontWeight.w600, color: color),
+        style: TextStyle(
+          fontSize: 9,
+          fontWeight: FontWeight.w600,
+          color: color,
+        ),
       ),
     );
   }
@@ -2316,7 +2324,7 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
     return Padding(
       padding: const EdgeInsets.only(top: 2),
       child: Text(
-        '🚫 Salon holiday ($holidayName) - not applied',
+        '🚫 Business holiday ($holidayName) - not applied',
         maxLines: 2,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(
@@ -2885,8 +2893,7 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
                               Icons.close,
                               color: isDark ? Colors.white : Colors.grey,
                             ),
-                            onPressed: () =>
-                                Navigator.pop(sheetInnerContext),
+                            onPressed: () => Navigator.pop(sheetInnerContext),
                           ),
                         ],
                       ),
@@ -2988,8 +2995,9 @@ class _BarberScheduleScreenState extends State<BarberScheduleScreen>
                                 child: Text(
                                   'No schedules yet',
                                   style: TextStyle(
-                                    color:
-                                        isDark ? Colors.white54 : Colors.grey,
+                                    color: isDark
+                                        ? Colors.white54
+                                        : Colors.grey,
                                   ),
                                 ),
                               ),
@@ -3056,9 +3064,7 @@ class _DialogShell extends StatelessWidget {
       insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 24),
       child: Container(
         width: isWeb ? 500 : size.width * 0.92,
-        constraints: BoxConstraints(
-          maxHeight: size.height * 0.8,
-        ),
+        constraints: BoxConstraints(maxHeight: size.height * 0.8),
         padding: EdgeInsets.all(isWeb ? 24 : 16),
         child: SingleChildScrollView(
           child: Column(
@@ -3278,14 +3284,15 @@ class _SalonHoursNote extends StatelessWidget {
     final o = _minOfDay(salonOpen!);
     final c = _minOfDay(salonClose!, isEnd: true);
 
-    if (e <= s) return const SizedBox.shrink(); // invalid range: handled on save
+    if (e <= s)
+      return const SizedBox.shrink(); // invalid range: handled on save
     if (s >= o && e <= c) return const SizedBox.shrink(); // inside: fine
 
     final bool completelyOutside = e <= o || s >= c;
     final hours = '${_formatTod(salonOpen!)} - ${_formatTod(salonClose!)}';
     final message = completelyOutside
-        ? 'This time is completely outside the salon hours ($hours). Nothing can be booked in it.'
-        : 'Salon hours are $hours. Only the part inside the salon hours can be booked.';
+        ? 'This time is completely outside the business hours ($hours). Nothing can be booked in it.'
+        : 'Business hours are $hours. Only the part inside the business hours can be booked.';
 
     return Padding(
       padding: const EdgeInsets.only(top: 8),
@@ -3338,11 +3345,11 @@ class _SalonDayNote extends StatelessWidget {
     final Color color;
     if (i.isHoliday) {
       message =
-          'The salon is closed on this date${(i.reason ?? '').isNotEmpty ? ' (${i.reason})' : ''}. This will not be applied.';
+          'The business is closed on this date${(i.reason ?? '').isNotEmpty ? ' (${i.reason})' : ''}. This will not be applied.';
       color = Colors.red;
     } else if (i.hasSpecial && i.open != null && i.close != null) {
       message =
-          'The salon has special hours on this date: ${_formatTod(i.open!)} - ${_formatTod(i.close!)}${(i.reason ?? '').isNotEmpty ? ' (${i.reason})' : ''}.';
+          'The business has special hours on this date: ${_formatTod(i.open!)} - ${_formatTod(i.close!)}${(i.reason ?? '').isNotEmpty ? ' (${i.reason})' : ''}.';
       color = Colors.blue;
     } else {
       return const SizedBox.shrink();
@@ -3414,7 +3421,7 @@ class _HolidayNote extends StatelessWidget {
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                'This date is a salon holiday ($holidayName). The salon is closed, so this is not applied.',
+                'This date is a business holiday ($holidayName). The business is closed, so this is not applied.',
                 style: TextStyle(
                   fontSize: 11,
                   color: isDark ? Colors.red[300] : Colors.red[700],
@@ -3618,7 +3625,7 @@ class _DateField extends StatelessWidget {
           lastDate: last,
           selectableDayPredicate: (d) => !_isHoliday(d),
           helpText: (holidays != null && holidays!.isNotEmpty)
-              ? 'Select date (salon holidays are greyed out)'
+              ? 'Select date (business holidays are greyed out)'
               : null,
         );
         if (picked != null) onPicked(picked);
@@ -3695,8 +3702,9 @@ class _DayChips extends StatelessWidget {
             ),
           ),
           selected: isSelected,
-          onSelected:
-              isAvailable ? (selected) => onSelected(day['id'] as int) : null,
+          onSelected: isAvailable
+              ? (selected) => onSelected(day['id'] as int)
+              : null,
           backgroundColor: isDark ? const Color(0xFF2A2A2A) : Colors.grey[100],
           selectedColor: AppTheme.primary.withValues(alpha: 0.2),
           checkmarkColor: AppTheme.primary,
@@ -3740,8 +3748,7 @@ class _BreakTypeChips extends StatelessWidget {
       alignment: WrapAlignment.start,
       children: types.map((type) {
         final isSelected = selected == type['id'];
-        final bool disabled =
-            disabledTypes.contains(type['id']) && !isSelected;
+        final bool disabled = disabledTypes.contains(type['id']) && !isSelected;
         return FilterChip(
           label: Text(
             type['name'],
@@ -3891,7 +3898,7 @@ class _AddScheduleDialogState extends State<_AddScheduleDialog> {
       isDark: widget.isDark,
       title: 'Add Schedule',
       timezoneHint:
-          'All times in salon timezone (${TimezoneService.getTimezoneNameFor(widget.salonTimezone)})',
+          'All times in business timezone (${TimezoneService.getTimezoneNameFor(widget.salonTimezone)})',
       children: [
         _DialogLabel('Select Day', isDark: widget.isDark),
         _DayChips(
@@ -3960,7 +3967,10 @@ class _AddScheduleDialogState extends State<_AddScheduleDialog> {
   Future<void> _saveSchedule() async {
     if (!_isEndAfterStart(_startTime, _endTime)) {
       _showDialogError(
-          context, widget.isDark, 'End time must be after start time');
+        context,
+        widget.isDark,
+        'End time must be after start time',
+      );
       return;
     }
 
@@ -4071,7 +4081,7 @@ class _EditScheduleDialogState extends State<_EditScheduleDialog> {
       isDark: widget.isDark,
       title: 'Edit Schedule - $dayName',
       timezoneHint:
-          'All times in salon timezone (${TimezoneService.getTimezoneNameFor(widget.salonTimezone)})',
+          'All times in business timezone (${TimezoneService.getTimezoneNameFor(widget.salonTimezone)})',
       children: [
         _TimeRangeRow(
           startTime: _startTime,
@@ -4119,7 +4129,10 @@ class _EditScheduleDialogState extends State<_EditScheduleDialog> {
   Future<void> _updateSchedule() async {
     if (!_isEndAfterStart(_startTime, _endTime)) {
       _showDialogError(
-          context, widget.isDark, 'End time must be after start time');
+        context,
+        widget.isDark,
+        'End time must be after start time',
+      );
       return;
     }
 
@@ -4261,7 +4274,7 @@ class _AddBreakDialogState extends State<_AddBreakDialog> {
       isDark: widget.isDark,
       title: 'Add Break',
       timezoneHint:
-          'All times in salon timezone (${TimezoneService.getTimezoneNameFor(widget.salonTimezone)})',
+          'All times in business timezone (${TimezoneService.getTimezoneNameFor(widget.salonTimezone)})',
       children: [
         _DialogLabel('Break Type', isDark: widget.isDark),
         _BreakTypeChips(
@@ -4316,9 +4329,7 @@ class _AddBreakDialogState extends State<_AddBreakDialog> {
           isDark: widget.isDark,
           confirmLabel: 'Add Break',
           isLoading: _isLoading,
-          onConfirm: (_selectedDay != null && !_isLoading)
-              ? _saveBreak
-              : null,
+          onConfirm: (_selectedDay != null && !_isLoading) ? _saveBreak : null,
         ),
       ],
     );
@@ -4327,7 +4338,10 @@ class _AddBreakDialogState extends State<_AddBreakDialog> {
   Future<void> _saveBreak() async {
     if (!_isEndAfterStart(_startTime, _endTime)) {
       _showDialogError(
-          context, widget.isDark, 'End time must be after start time');
+        context,
+        widget.isDark,
+        'End time must be after start time',
+      );
       return;
     }
 
@@ -4442,7 +4456,7 @@ class _EditBreakDialogState extends State<_EditBreakDialog> {
       isDark: widget.isDark,
       title: 'Edit Break - $dayName',
       timezoneHint:
-          'All times in salon timezone (${TimezoneService.getTimezoneNameFor(widget.salonTimezone)})',
+          'All times in business timezone (${TimezoneService.getTimezoneNameFor(widget.salonTimezone)})',
       children: [
         _DialogLabel('Break Type', isDark: widget.isDark),
         _BreakTypeChips(
@@ -4481,7 +4495,10 @@ class _EditBreakDialogState extends State<_EditBreakDialog> {
   Future<void> _updateBreak() async {
     if (!_isEndAfterStart(_startTime, _endTime)) {
       _showDialogError(
-          context, widget.isDark, 'End time must be after start time');
+        context,
+        widget.isDark,
+        'End time must be after start time',
+      );
       return;
     }
 
@@ -4619,7 +4636,7 @@ class _AddSpecialScheduleDialogState extends State<_AddSpecialScheduleDialog> {
       isDark: widget.isDark,
       title: 'Add Special Schedule',
       timezoneHint:
-          'All times in salon timezone (${TimezoneService.getTimezoneNameFor(widget.salonTimezone)})',
+          'All times in business timezone (${TimezoneService.getTimezoneNameFor(widget.salonTimezone)})',
       children: [
         _DialogLabel('Select Date', isDark: widget.isDark),
         _DateField(
@@ -4682,7 +4699,10 @@ class _AddSpecialScheduleDialogState extends State<_AddSpecialScheduleDialog> {
   Future<void> _saveSpecialSchedule() async {
     if (!_isEndAfterStart(_startTime, _endTime)) {
       _showDialogError(
-          context, widget.isDark, 'End time must be after start time');
+        context,
+        widget.isDark,
+        'End time must be after start time',
+      );
       return;
     }
 
@@ -4731,7 +4751,7 @@ class _AddSpecialScheduleDialogState extends State<_AddSpecialScheduleDialog> {
           widget.isDark,
           _dbErrorMessage(
             e,
-            'This barber already has a special schedule on this date.',
+            'This employee already has a special schedule on this date.',
           ),
         );
         setState(() => _isLoading = false);
@@ -4824,7 +4844,7 @@ class _EditSpecialScheduleDialogState
       isDark: widget.isDark,
       title: 'Edit Special Schedule - ${DateFormat('yyyy-MM-dd').format(date)}',
       timezoneHint:
-          'All times in salon timezone (${TimezoneService.getTimezoneNameFor(widget.salonTimezone)})',
+          'All times in business timezone (${TimezoneService.getTimezoneNameFor(widget.salonTimezone)})',
       children: [
         _HolidayNote(holidayName: holidayName, isDark: widget.isDark),
         _TimeRangeRow(
@@ -4841,7 +4861,8 @@ class _EditSpecialScheduleDialogState
           userTimezone: widget.userTimezone,
           isDark: widget.isDark,
         ),
-        if (holidayName == null) _SalonDayNote(info: _dayInfo, isDark: widget.isDark),
+        if (holidayName == null)
+          _SalonDayNote(info: _dayInfo, isDark: widget.isDark),
         if (_isWorking && holidayName == null)
           _SalonHoursNote(
             start: _startTime,
@@ -4877,7 +4898,10 @@ class _EditSpecialScheduleDialogState
   Future<void> _updateSpecialSchedule() async {
     if (!_isEndAfterStart(_startTime, _endTime)) {
       _showDialogError(
-          context, widget.isDark, 'End time must be after start time');
+        context,
+        widget.isDark,
+        'End time must be after start time',
+      );
       return;
     }
 
@@ -4925,7 +4949,7 @@ class _EditSpecialScheduleDialogState
           widget.isDark,
           _dbErrorMessage(
             e,
-            'This barber already has a special schedule on this date.',
+            'This employee already has a special schedule on this date.',
           ),
         );
         setState(() => _isLoading = false);
@@ -5041,7 +5065,8 @@ class _AddSpecialBreakDialogState extends State<_AddSpecialBreakDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final canSave = _selectedDate != null &&
+    final canSave =
+        _selectedDate != null &&
         !_isLoading &&
         !_isClosedDate &&
         !_usedTypes.contains(_selectedBreakType);
@@ -5050,7 +5075,7 @@ class _AddSpecialBreakDialogState extends State<_AddSpecialBreakDialog> {
       isDark: widget.isDark,
       title: 'Add Special Break',
       timezoneHint:
-          'All times in salon timezone (${TimezoneService.getTimezoneNameFor(widget.salonTimezone)})',
+          'All times in business timezone (${TimezoneService.getTimezoneNameFor(widget.salonTimezone)})',
       children: [
         _DialogLabel('Select Date', isDark: widget.isDark),
         _DateField(
@@ -5074,7 +5099,7 @@ class _AddSpecialBreakDialogState extends State<_AddSpecialBreakDialog> {
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Text(
-              'This barber already has every break type on this date.',
+              'This employee already has every break type on this date.',
               style: TextStyle(
                 color: widget.isDark ? Colors.orange[300] : Colors.orange[700],
                 fontSize: 12,
@@ -5122,7 +5147,10 @@ class _AddSpecialBreakDialogState extends State<_AddSpecialBreakDialog> {
   Future<void> _saveSpecialBreak() async {
     if (!_isEndAfterStart(_startTime, _endTime)) {
       _showDialogError(
-          context, widget.isDark, 'End time must be after start time');
+        context,
+        widget.isDark,
+        'End time must be after start time',
+      );
       return;
     }
 
@@ -5167,7 +5195,7 @@ class _AddSpecialBreakDialogState extends State<_AddSpecialBreakDialog> {
           widget.isDark,
           _dbErrorMessage(
             e,
-            'This barber already has a special break of this type on this date.',
+            'This employee already has a special break of this type on this date.',
           ),
         );
         setState(() => _isLoading = false);
@@ -5243,7 +5271,7 @@ class _EditSpecialBreakDialogState extends State<_EditSpecialBreakDialog> {
       isDark: widget.isDark,
       title: 'Edit Special Break - ${DateFormat('yyyy-MM-dd').format(date)}',
       timezoneHint:
-          'All times in salon timezone (${TimezoneService.getTimezoneNameFor(widget.salonTimezone)})',
+          'All times in business timezone (${TimezoneService.getTimezoneNameFor(widget.salonTimezone)})',
       children: [
         _HolidayNote(holidayName: holidayName, isDark: widget.isDark),
         _DialogLabel('Break Type', isDark: widget.isDark),
@@ -5283,7 +5311,10 @@ class _EditSpecialBreakDialogState extends State<_EditSpecialBreakDialog> {
   Future<void> _updateSpecialBreak() async {
     if (!_isEndAfterStart(_startTime, _endTime)) {
       _showDialogError(
-          context, widget.isDark, 'End time must be after start time');
+        context,
+        widget.isDark,
+        'End time must be after start time',
+      );
       return;
     }
 
@@ -5328,7 +5359,7 @@ class _EditSpecialBreakDialogState extends State<_EditSpecialBreakDialog> {
           widget.isDark,
           _dbErrorMessage(
             e,
-            'This barber already has a special break of this type on this date.',
+            'This employee already has a special break of this type on this date.',
           ),
         );
         setState(() => _isLoading = false);
@@ -5535,9 +5566,7 @@ class _EnhancedTimePickerState extends State<_EnhancedTimePicker> {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: Container(
         width: isMobile ? double.infinity : 320,
-        constraints: BoxConstraints(
-          maxHeight: size.height * 0.9,
-        ),
+        constraints: BoxConstraints(maxHeight: size.height * 0.9),
         padding: const EdgeInsets.all(20),
         child: SingleChildScrollView(
           child: Column(
@@ -5592,8 +5621,9 @@ class _EnhancedTimePickerState extends State<_EnhancedTimePicker> {
                         vertical: 6,
                       ),
                       decoration: BoxDecoration(
-                        color:
-                            widget.isDark ? Colors.grey[800] : Colors.grey[200],
+                        color: widget.isDark
+                            ? Colors.grey[800]
+                            : Colors.grey[200],
                         borderRadius: BorderRadius.circular(20),
                       ),
                       child: Text(
@@ -5644,8 +5674,9 @@ class _EnhancedTimePickerState extends State<_EnhancedTimePicker> {
                       onPressed: _cancelTime,
                       style: TextButton.styleFrom(
                         padding: const EdgeInsets.symmetric(vertical: 12),
-                        foregroundColor:
-                            widget.isDark ? Colors.white60 : Colors.black87,
+                        foregroundColor: widget.isDark
+                            ? Colors.white60
+                            : Colors.black87,
                       ),
                       child: const Text('Cancel'),
                     ),
@@ -5731,13 +5762,14 @@ class _EnhancedTimePickerState extends State<_EnhancedTimePicker> {
                         item.toString(),
                         style: TextStyle(
                           fontSize: 20,
-                          fontWeight:
-                              isSelected ? FontWeight.bold : FontWeight.normal,
+                          fontWeight: isSelected
+                              ? FontWeight.bold
+                              : FontWeight.normal,
                           color: isSelected
                               ? AppTheme.primary
                               : (widget.isDark
-                                  ? Colors.white70
-                                  : Colors.grey[800]),
+                                    ? Colors.white70
+                                    : Colors.grey[800]),
                         ),
                       ),
                     ),
