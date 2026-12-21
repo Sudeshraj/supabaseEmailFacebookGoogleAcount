@@ -52,6 +52,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
   bool _isLoading = true;
   String? _error;
   final Set<int> _cancellingIds = {};
+  final Set<int> _reviewingIds = {};
+  int _loadSeq = 0;
 
   // view mode: all bookings (last 90 days + upcoming) or one selected date
   bool _byDate = false;
@@ -69,7 +71,9 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
   // ============================================================
   DateTime get _salonNow {
     try {
-      return TimezoneService.getNowInTimezone(_kDefaultSalonTimezone);
+      return TimezoneService.getNowInTimezone(
+        _userTimezone.isNotEmpty ? _userTimezone : _kDefaultSalonTimezone,
+      );
     } catch (_) {
       return DateTime.now();
     }
@@ -156,8 +160,13 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
   }
 
   Future<void> _initialize() async {
-    await TimezoneService.initialize();
-    _userTimezone = TimezoneService.getCurrentTimezone();
+    // a timezone failure must not leave the screen loading forever
+    try {
+      await TimezoneService.initialize();
+      _userTimezone = TimezoneService.getCurrentTimezone();
+    } catch (e) {
+      debugPrint('⚠️ Timezone init failed: $e');
+    }
     if (_userTimezone.isEmpty) _userTimezone = _kDefaultSalonTimezone;
 
     try {
@@ -183,29 +192,38 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
     await _loadData();
   }
 
-  Future<void> _loadData() async {
+  Future<void> _loadData({bool showLoader = true}) async {
     if (!mounted) return;
-    setState(() {
-      _isLoading = true;
-      _error = null;
-    });
+    // the newest call wins (mode / date taps, refresh, cancel can overlap)
+    final int seq = ++_loadSeq;
+    // pull-to-refresh / after cancel keeps the cards on screen
+    final bool hadData = !showLoader && _all.isNotEmpty;
+    if (!hadData) {
+      setState(() {
+        _isLoading = true;
+        _error = null;
+      });
+    }
 
     try {
       _userCurrencyCode = await _currencySettings.getUserCurrency();
     } catch (_) {}
+    if (!mounted || seq != _loadSeq) return;
 
-    await _loadBookings();
-    if (mounted) setState(() => _isLoading = false);
+    await _loadBookings(seq, hadData);
+    if (mounted && seq == _loadSeq) setState(() => _isLoading = false);
   }
 
   // ============================================================
   // LOAD BOOKINGS
   // ============================================================
-  Future<void> _loadBookings() async {
+  Future<void> _loadBookings(int seq, bool hadData) async {
     try {
       final user = supabase.auth.currentUser;
       if (user == null) {
-        if (mounted) setState(() => _error = 'Please login to view your bookings');
+        if (mounted && seq == _loadSeq) {
+          setState(() => _error = 'Please login to view your bookings');
+        }
         return;
       }
 
@@ -213,14 +231,19 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
           .from('roles')
           .select('id')
           .eq('name', 'customer')
-          .single();
+          .maybeSingle();
+      if (!mounted || seq != _loadSeq) return;
+      if (roleRow == null) {
+        setState(() => _error = 'Could not load your account. Please try again.');
+        return;
+      }
       final roleCheck = await supabase
           .from('user_roles')
           .select('status')
           .eq('user_id', user.id)
           .eq('role_id', roleRow['id'])
           .maybeSingle();
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
 
       if (roleCheck == null || roleCheck['status'] != 'active') {
         setState(() => _error = 'Your account is not active. Please contact support.');
@@ -255,7 +278,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
           .order('appointment_date', ascending: true)
           .order('start_time', ascending: true)
           .limit(300);
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
 
       // which of these bookings already have a review
       Set<int> reviewed = {};
@@ -268,6 +291,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
               .inFilter('appointment_id', ids);
           reviewed = {for (final x in rv) x['appointment_id'] as int};
         } catch (_) {}
+        if (!mounted || seq != _loadSeq) return;
       }
 
       final list = <Appt>[];
@@ -332,14 +356,14 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
 
         list.add({
           ...b,
-          'salon_name': salon?['name'] ?? 'Salon',
+          'salon_name': salon?['name'] ?? 'Business',
           'salon_address': salon?['address'],
           'timezone': salonTz,
           'currency_code': code,
           'symbol': _currencySymbol(code),
           'exchange_rate_at_booking':
               (b['exchange_rate_at_booking'] as num?)?.toDouble(),
-          'barber_name': barber?['full_name'] ?? 'Barber',
+          'barber_name': barber?['full_name'] ?? 'Employee',
           'customer_name': _customerName,
           'services': services,
           'service_name': services.isEmpty
@@ -370,7 +394,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
         });
       }
 
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _all = list;
         _counts = ApptCounts.from(list);
@@ -378,7 +402,14 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
       });
     } catch (e) {
       debugPrint('❌ Error loading bookings: $e');
-      if (mounted) setState(() => _error = 'Failed to load bookings: $e');
+      if (!mounted || seq != _loadSeq) return;
+      if (hadData) {
+        // refresh failed: keep the old cards, just tell the customer
+        _snack('Could not refresh. Please try again.', Colors.red);
+        return;
+      }
+      setState(() => _error =
+          'Could not load your bookings.\nPlease check your connection and try again.');
     }
   }
 
@@ -508,7 +539,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
                         border: Border.all(color: Colors.orange.withValues(alpha: 0.4)),
                       ),
                       child: Text(
-                        'You already paid ${_formatSalonPrice(paidAmt, cur)}. The booking will be marked REFUNDED and the salon will give your money back.',
+                        'You already paid ${_formatSalonPrice(paidAmt, cur)}. The booking will be marked REFUNDED and the business will give your money back.',
                         style: TextStyle(
                             fontSize: 12,
                             color: dark ? Colors.orange.shade300 : Colors.orange.shade800),
@@ -538,7 +569,10 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
 
     try {
       final user = supabase.auth.currentUser;
-      if (user == null) return;
+      if (user == null) {
+        _snack('Please login again.', Colors.red);
+        return;
+      }
       final r = await supabase.rpc('cancel_booking_and_reorder', params: {
         'p_appointment_id': id,
         'p_cancelled_by': user.id,
@@ -546,18 +580,26 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
         'p_role': 'customer',
       });
       if (!mounted) return;
-      if (r['success'] == true) {
+      if (r is Map && r['success'] == true) {
         _snack(
             wasPaid
-                ? 'Booking cancelled. The salon will refund your payment.'
+                ? 'Booking cancelled. The business will refund your payment.'
                 : 'Booking cancelled successfully',
             const Color(0xFF4CAF50));
-        await _loadData();
+        await _loadData(showLoader: false);
       } else {
-        throw Exception(r['message'] ?? 'Cancellation failed');
+        final msg = r is Map ? (r['message']?.toString() ?? '') : '';
+        _snack(
+            msg.isNotEmpty
+                ? msg
+                : 'Could not cancel the booking. Please try again.',
+            Colors.red);
       }
     } catch (e) {
-      _snack('Failed to cancel: $e', Colors.red);
+      debugPrint('❌ Cancel failed: $e');
+      _snack(
+          'Could not cancel the booking. Please check your connection and try again.',
+          Colors.red);
     } finally {
       if (mounted) setState(() => _cancellingIds.remove(id));
     }
@@ -606,20 +648,29 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
     required int rating,
     required String review,
   }) async {
+    if (_reviewingIds.contains(bookingId)) return;
+    _reviewingIds.add(bookingId);
     try {
       final user = supabase.auth.currentUser;
-      if (user == null) return;
+      if (user == null) {
+        _snack('Please login again.', Colors.red);
+        return;
+      }
 
       final apt = await supabase
           .from('appointments')
           .select('barber_id, salon_id')
           .eq('id', bookingId)
-          .single();
+          .maybeSingle();
       if (!mounted) return;
+      if (apt == null) {
+        _snack('Could not find this booking.', Colors.orange);
+        return;
+      }
 
       final barberId = apt['barber_id'] as String?;
       if (barberId == null) {
-        _snack('Cannot review: barber no longer available', Colors.orange);
+        _snack('Cannot review: this employee is no longer available', Colors.orange);
         return;
       }
 
@@ -631,6 +682,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
       if (!mounted) return;
       if (existing != null) {
         _snack('You already reviewed this appointment', Colors.orange);
+        await _loadData(showLoader: false);
         return;
       }
 
@@ -644,9 +696,20 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
       });
 
       _snack('Thank you for your review!', Colors.green);
-      await _loadData();
+      await _loadData(showLoader: false);
+    } on PostgrestException catch (e) {
+      debugPrint('❌ Review failed: $e');
+      if (e.code == '23505') {
+        _snack('You already reviewed this appointment', Colors.orange);
+        if (mounted) await _loadData(showLoader: false);
+      } else {
+        _snack('Could not submit your review. Please try again.', Colors.red);
+      }
     } catch (e) {
-      _snack('Failed to submit review: $e', Colors.red);
+      debugPrint('❌ Review failed: $e');
+      _snack('Could not submit your review. Please check your connection and try again.', Colors.red);
+    } finally {
+      _reviewingIds.remove(bookingId);
     }
   }
 
@@ -728,11 +791,11 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
       ]);
     }
     if (pay == 'refunded') {
-      return row('Refund from salon', money(paid), Colors.red.shade600, bold: true);
+      return row('Refund from business', money(paid), Colors.red.shade600, bold: true);
     }
     if (pay == 'paid' && note.contains('Overpaid')) return hint(note);
     if (status == 'completed' && pay == 'unpaid') {
-      return hint('Pay at the salon to earn your loyalty points.');
+      return hint('Pay at the business to earn your loyalty points.');
     }
     return const SizedBox.shrink();
   }
@@ -856,7 +919,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
                                 Icon(Icons.person_outline, size: 12, color: mu),
                                 const SizedBox(width: 4),
                                 Expanded(
-                                  child: Text('Barber: ${b['barber_name']}',
+                                  child: Text('Employee: ${b['barber_name']}',
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(fontSize: 12, color: mu)),
                                 ),
@@ -1308,9 +1371,9 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
                 ],
               ),
               const SizedBox(height: 18),
-              _detailRow('Salon', '${b['salon_name']}'),
+              _detailRow('Business', '${b['salon_name']}'),
               _detailRow('Address', '${b['salon_address'] ?? 'N/A'}'),
-              _detailRow('Barber', '${b['barber_name']}'),
+              _detailRow('Employee', '${b['barber_name']}'),
               if (apptTimeNote(b) != null)
                 _detailRow('Time update', apptTimeNote(b)!),
               if (userTime.isNotEmpty) _detailRow('Your time', userTime),
@@ -1498,11 +1561,17 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
   // ============================================================
   Future<void> _pickDate() async {
     final now = DateTime.now();
+    final first = now.subtract(const Duration(days: 365));
+    final last = now.add(const Duration(days: 365));
+    // initialDate must be inside the range (the arrows can go outside it)
+    var initial = _selectedDate;
+    if (initial.isBefore(first)) initial = first;
+    if (initial.isAfter(last)) initial = last;
     final picked = await showDatePicker(
       context: context,
-      initialDate: _selectedDate,
-      firstDate: now.subtract(const Duration(days: 365)),
-      lastDate: now.add(const Duration(days: 365)),
+      initialDate: initial,
+      firstDate: first,
+      lastDate: last,
     );
     if (picked != null && mounted) {
       setState(() {
@@ -1683,7 +1752,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
       maxContentWidth: _kMaxContentWidth,
       items: _bookingsFor(tab),
       isDark: dark,
-      onRefresh: _loadData,
+      onRefresh: () => _loadData(showLoader: false),
       emptyText: empty[tab],
       emptySub: _byDate ? 'for $_selectedDateDisplay' : 'in the last 90 days & upcoming',
       cardBuilder: (a) => _buildBookingCard(a, tab == 0),
@@ -1721,7 +1790,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
                   message: _error!,
                   isDark: dark,
                   buttonText: 'TRY AGAIN',
-                  onPressed: _loadData,
+                  onPressed: () => _loadData(),
                 )
               : _content(dark, isWeb),
     );
@@ -1791,7 +1860,7 @@ class _ReviewDialogState extends State<_ReviewDialog> {
                         style: TextStyle(
                             fontSize: 16, fontWeight: FontWeight.bold, color: fg)),
                     const SizedBox(height: 4),
-                    Text('Barber: ${b['barber_name']}',
+                    Text('Employee: ${b['barber_name']}',
                         style: TextStyle(fontSize: 13, color: mu)),
                     Text('Services: ${b['service_name']}',
                         style: TextStyle(fontSize: 13, color: mu)),

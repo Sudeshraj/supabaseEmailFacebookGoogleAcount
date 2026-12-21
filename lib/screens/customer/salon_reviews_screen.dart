@@ -34,6 +34,7 @@ class _SalonReviewsScreenState extends State<SalonReviewsScreen> {
   bool _isLoading = true;
   bool _hasMore = false;
   String? _error;
+  int _loadSeq = 0;
 
   @override
   void initState() {
@@ -43,6 +44,9 @@ class _SalonReviewsScreenState extends State<SalonReviewsScreen> {
 
   Future<void> _load({bool reset = false}) async {
     if (!mounted) return;
+    // load-more taps while a load runs are ignored; a refresh always wins
+    if (_isLoading && !reset) return;
+    final int seq = ++_loadSeq;
     setState(() {
       _isLoading = true;
       _error = null;
@@ -57,8 +61,15 @@ class _SalonReviewsScreenState extends State<SalonReviewsScreen> {
           'p_offset': reset ? 0 : _reviews.length,
         },
       );
-      final rows = List<Map<String, dynamic>>.from(page as List);
+      final rows = page is List
+          ? page
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList()
+          : <Map<String, dynamic>>[];
 
+      int? total;
+      double? average;
       if (reset) {
         final ratings = await supabase
             .from('reviews')
@@ -67,24 +78,28 @@ class _SalonReviewsScreenState extends State<SalonReviewsScreen> {
             .eq('status', 'published');
         var sum = 0.0;
         for (final r in ratings) {
-          sum += (r['overall_rating'] as num).toDouble();
+          sum += (r['overall_rating'] as num?)?.toDouble() ?? 0.0;
         }
-        _total = ratings.length;
-        _average = ratings.isEmpty ? 0 : sum / ratings.length;
+        total = ratings.length;
+        average = ratings.isEmpty ? 0 : sum / ratings.length;
       }
 
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
-        if (reset) _reviews.clear();
+        if (reset) {
+          _reviews.clear();
+          _total = total ?? 0;
+          _average = average ?? 0;
+        }
         _reviews.addAll(rows);
         _hasMore = rows.length == _pageSize;
         _isLoading = false;
       });
     } catch (e) {
       debugPrint('❌ Error loading salon reviews: $e');
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
-        _error = 'Could not load reviews.';
+        _error = 'Could not load reviews. Please check your connection and try again.';
         _isLoading = false;
       });
     }
@@ -145,9 +160,11 @@ class _SalonReviewsScreenState extends State<SalonReviewsScreen> {
                 CircleAvatar(
                   radius: 18,
                   backgroundImage: avatar.isNotEmpty
-                      ? CachedNetworkImageProvider(avatar)
+                      ? CachedNetworkImageProvider(avatar, errorListener: (_) {})
                       : null,
-                  child: avatar.isEmpty ? Text(name[0].toUpperCase()) : null,
+                  child: avatar.isEmpty
+                      ? Text(name.trim().isEmpty ? '?' : name.trim()[0].toUpperCase())
+                      : null,
                 ),
                 const SizedBox(width: 10),
                 Expanded(
@@ -167,12 +184,13 @@ class _SalonReviewsScreenState extends State<SalonReviewsScreen> {
                   ),
                 ),
                 _stars((r['overall_rating'] as num?)?.toInt() ?? 0),
-                ReviewMenu(
-                  reviewId: r['id'] as int,
-                  userId: r['customer_id'] as String,
-                  userName: name,
-                  onBlocked: () => _load(reset: true),
-                ),
+                if (r['id'] is num && r['customer_id'] != null)
+                  ReviewMenu(
+                    reviewId: (r['id'] as num).toInt(),
+                    userId: r['customer_id'].toString(),
+                    userName: name,
+                    onBlocked: () => _load(reset: true),
+                  ),
               ],
             ),
             if (r['barber_name'] != null)
@@ -188,7 +206,7 @@ class _SalonReviewsScreenState extends State<SalonReviewsScreen> {
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(comment),
               ),
-            if (barberReply.isNotEmpty) _reply('Barber reply', barberReply),
+            if (barberReply.isNotEmpty) _reply('Employee reply', barberReply),
             if (ownerReply.isNotEmpty) _reply('Business reply', ownerReply),
           ],
         ),
@@ -242,19 +260,37 @@ class _SalonReviewsScreenState extends State<SalonReviewsScreen> {
                         const SizedBox(width: 12),
                         _stars(_average.round()),
                         const SizedBox(width: 8),
-                        Text('$_total reviews'),
+                        Text('$_total ${_total == 1 ? 'review' : 'reviews'}'),
                       ],
                     ),
                   ),
                 const Padding(
                   padding: EdgeInsets.only(bottom: 12),
                   child: Text(
-                    'You can rate your barber from My Bookings after a '
+                    'You can rate your employee from My Bookings after a '
                     'completed appointment.',
                     style: TextStyle(fontSize: 12),
                   ),
                 ),
-                if (_error != null) Center(child: Text(_error!)),
+                if (_error != null)
+                  Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      children: [
+                        Text(_error!, textAlign: TextAlign.center),
+                        const SizedBox(height: 12),
+                        ElevatedButton.icon(
+                          onPressed: () => _load(reset: _reviews.isEmpty),
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Retry'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppTheme.primary,
+                            foregroundColor: Colors.white,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 for (final r in _reviews) _card(r),
                 if (_isLoading)
                   const Padding(
@@ -266,8 +302,11 @@ class _SalonReviewsScreenState extends State<SalonReviewsScreen> {
                     padding: EdgeInsets.all(24),
                     child: Center(child: Text('No reviews yet.')),
                   ),
-                if (!_isLoading && _hasMore)
-                  TextButton(onPressed: _load, child: const Text('Load more')),
+                if (!_isLoading && _hasMore && _error == null)
+                  TextButton(
+                    onPressed: () => _load(),
+                    child: const Text('Load more'),
+                  ),
               ],
             ),
           ),

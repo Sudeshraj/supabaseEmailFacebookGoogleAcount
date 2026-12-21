@@ -54,9 +54,21 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
   // ✅ SALON TIMEZONE / CURRENCY
   // ============================================
   static const String _kDefaultSalonTimezone = 'Asia/Colombo';
-  String _salonTimezone = _kDefaultSalonTimezone;
+  // timezone / currency of EVERY business in the list (one query)
+  final Map<int, String> _salonTzById = {};
+  final Map<int, String> _salonCurById = {};
   String _userTimezone = '';
-  String _salonCurrencyCode = 'LKR';
+  int _loadSeq = 0;
+
+  int? get _selectedId =>
+      (_selectedSalonLoyalty?['salon_id'] as num?)?.toInt();
+
+  /// timezone of the selected business
+  String get _salonTimezone =>
+      _salonTzById[_selectedId] ?? _kDefaultSalonTimezone;
+
+  /// currency of the selected business
+  String get _salonCurrencyCode => _salonCurById[_selectedId] ?? 'LKR';
 
   bool _isTimezoneLoaded = false;
 
@@ -85,11 +97,15 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
   }
 
   Future<void> _initialize() async {
-    await TimezoneService.initialize();
-
-    final prefs = await SharedPreferences.getInstance();
-    _userTimezone = prefs.getString(TimezoneService.kUserTimezone) ??
-        TimezoneService.getCurrentTimezone();
+    // a failure here must not leave the screen loading forever
+    try {
+      await TimezoneService.initialize();
+      final prefs = await SharedPreferences.getInstance();
+      _userTimezone = prefs.getString(TimezoneService.kUserTimezone) ??
+          TimezoneService.getCurrentTimezone();
+    } catch (e) {
+      debugPrint('⚠️ Timezone init failed: $e');
+    }
     if (_userTimezone.isEmpty) {
       _userTimezone = _kDefaultSalonTimezone;
     }
@@ -148,12 +164,13 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
   }
 
   /// ✅ Convert UTC timestamp to SALON local time
-  String _formatUtcToSalonTime(String? utcTime) {
+  String _formatUtcToSalonTime(String? utcTime, [String? tzOverride]) {
     if (utcTime == null || utcTime.isEmpty) return '';
     try {
       final dt = DateTime.parse(utcTime);
-      final tz =
-          _salonTimezone.isNotEmpty ? _salonTimezone : _kDefaultSalonTimezone;
+      final tz = (tzOverride != null && tzOverride.isNotEmpty)
+          ? tzOverride
+          : _salonTimezone;
       final local = TimezoneService.utcToLocalDateTimeForDateWithTimezone(
         '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}:00',
         dt,
@@ -172,9 +189,12 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
   }
 
   /// ✅ Convert UTC timestamp to USER local time (reference only)
-  String _formatUtcToUserTime(String? utcTime) {
+  String _formatUtcToUserTime(String? utcTime, [String? salonTz]) {
     if (utcTime == null || utcTime.isEmpty) return '';
-    if (!_isDifferentTimezone) return '';
+    final tz = (salonTz != null && salonTz.isNotEmpty)
+        ? salonTz
+        : _salonTimezone;
+    if (_userTimezone.isEmpty || tz == _userTimezone) return '';
     try {
       final dt = DateTime.parse(utcTime);
       final local = TimezoneService.utcToLocalDateTimeForDateWithTimezone(
@@ -198,7 +218,7 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
     }
     try {
       return _salonLoyalties.firstWhere(
-        (l) => l['salon_id'] == _selectedSalonId,
+        (l) => (l['salon_id'] as num?)?.toInt() == _selectedSalonId,
       );
     } catch (e) {
       return _salonLoyalties.isNotEmpty ? _salonLoyalties.first : null;
@@ -209,7 +229,7 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
       (_selectedSalonLoyalty?['lifetime_points'] as num?)?.toInt() ?? 0;
   String get _tier => _selectedSalonLoyalty?['tier']?.toString() ?? 'Bronze';
   String get _selectedSalonName =>
-      _selectedSalonLoyalty?['salon_name']?.toString() ?? 'Select a salon';
+      _selectedSalonLoyalty?['salon_name']?.toString() ?? 'Select a business';
 
   // ============================================
   // TIER HELPERS
@@ -267,7 +287,7 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
         return 'Faster service and bonus points';
       case 'Bronze':
       default:
-        return 'Start your loyalty journey at this salon!';
+        return 'Start your loyalty journey at this business!';
     }
   }
 
@@ -431,8 +451,15 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
   // ✅ LOAD DATA (Salon-Specific via RPC)
   // ============================================
 
-  Future<void> _loadLoyaltyData() async {
-    if (mounted) {
+  Future<void> _loadLoyaltyData({bool showLoader = true}) async {
+    if (!mounted) return;
+    // the newest call wins
+    final int seq = ++_loadSeq;
+    bool stale() => !mounted || seq != _loadSeq;
+    // pull-to-refresh keeps the tabs on screen
+    final bool hadData = !showLoader && _salonLoyalties.isNotEmpty;
+
+    if (!hadData) {
       setState(() {
         _isLoading = true;
         _hasError = false;
@@ -455,13 +482,12 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
 
       final user = supabase.auth.currentUser;
       if (user == null) {
-        if (mounted) {
-          setState(() {
-            _hasError = true;
-            _errorMessage = 'Please login to view your loyalty program';
-            _isLoading = false;
-          });
-        }
+        if (stale()) return;
+        setState(() {
+          _hasError = true;
+          _errorMessage = 'Please login to view your loyalty program';
+          _isLoading = false;
+        });
         return;
       }
 
@@ -499,7 +525,7 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
         earnedBadgesFuture,
       ]);
 
-      if (!mounted) return;
+      if (stale()) return;
 
       final globalSummary = results[0];
       final salonLoyaltiesResult = results[1];
@@ -510,19 +536,34 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
       final salonLoyalties = List<Map<String, dynamic>>.from(
         salonLoyaltiesResult is List ? salonLoyaltiesResult : [],
       );
+      final txList = List<Map<String, dynamic>>.from(
+        transactions is List ? transactions : [],
+      );
 
-      // ✅ Load salon TZ/currency for currently selected salon
-      if (salonLoyalties.isNotEmpty) {
-        final salonToLoad = _selectedSalonId ??
-            (salonLoyalties.first['salon_id'] as int?);
-        if (salonToLoad != null) {
-          await _loadSalonInfo(salonToLoad);
-        }
+      // ids as plain ints everywhere (the database can send int or num)
+      for (final l in salonLoyalties) {
+        l['salon_id'] = (l['salon_id'] as num?)?.toInt();
       }
+      for (final t in txList) {
+        t['salon_id'] = (t['salon_id'] as num?)?.toInt();
+      }
+      salonLoyalties.removeWhere((l) => l['salon_id'] == null);
+
+      // ✅ timezone + currency of ALL businesses (one query)
+      await _loadSalonInfos([
+        for (final l in salonLoyalties) l['salon_id'] as int,
+      ]);
+      if (stale()) return;
 
       setState(() {
-        if (_selectedSalonId == null && salonLoyalties.isNotEmpty) {
-          _selectedSalonId = salonLoyalties.first['salon_id'] as int?;
+        // keep the selection only when that business is still in the list
+        final ids = salonLoyalties.map((l) => l['salon_id'] as int).toSet();
+        if (_selectedSalonId == null || !ids.contains(_selectedSalonId)) {
+          _selectedSalonId =
+              salonLoyalties.isNotEmpty ? salonLoyalties.first['salon_id'] as int : null;
+        }
+        if (_historySalonFilter != null && !ids.contains(_historySalonFilter)) {
+          _historySalonFilter = null;
         }
 
         _globalSummary = globalSummary is Map
@@ -534,55 +575,55 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
                 'best_tier': 'Bronze',
               };
         _salonLoyalties = salonLoyalties;
-        _transactions = List<Map<String, dynamic>>.from(
-          transactions is List ? transactions : [],
-        );
+        _transactions = txList;
         _badges = List<Map<String, dynamic>>.from(allBadges);
         _earnedBadges = List<Map<String, dynamic>>.from(earnedBadges);
+        _hasError = false;
         _isLoading = false;
       });
     } catch (e) {
       debugPrint('Error loading loyalty data: $e');
-      if (mounted) {
-        setState(() {
-          _hasError = true;
-          _errorMessage = 'Failed to load loyalty data. Please try again.';
-          _isLoading = false;
-        });
+      if (stale()) return;
+      if (hadData) {
+        // refresh failed: keep the old data, just tell the customer
+        setState(() => _isLoading = false);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not refresh. Please try again.'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+        return;
       }
+      setState(() {
+        _hasError = true;
+        _errorMessage =
+            'Failed to load loyalty data. Please check your connection and try again.';
+        _isLoading = false;
+      });
     }
   }
 
-  /// ✅ Load salon timezone + currency (with setState)
-  Future<void> _loadSalonInfo(int? salonId) async {
-    if (salonId == null) return;
-
+  /// timezone + currency of every business in the list (no setState: the
+  /// caller rebuilds). A failure keeps the defaults.
+  Future<void> _loadSalonInfos(List<int> ids) async {
+    if (ids.isEmpty) return;
     try {
-      final response = await supabase
+      final rows = await supabase
           .from('salons')
-          .select('timezone, currency_code')
-          .eq('id', salonId)
-          .maybeSingle();
-
-      if (response != null && mounted) {
-        setState(() {
-          final tz = response['timezone'] as String?;
-          if (tz != null && tz.isNotEmpty) {
-            _salonTimezone = tz;
-          }
-          final curr = response['currency_code'] as String?;
-          if (curr != null && curr.isNotEmpty) {
-            _salonCurrencyCode = curr;
-          }
-        });
-
-        debugPrint(
-          '✅ Salon $salonId info loaded: TZ=$_salonTimezone, '
-          'Currency=$_salonCurrencyCode',
-        );
+          .select('id, timezone, currency_code')
+          .inFilter('id', ids);
+      for (final r in rows) {
+        final id = (r['id'] as num?)?.toInt();
+        if (id == null) continue;
+        final tz = r['timezone']?.toString() ?? '';
+        final cur = r['currency_code']?.toString() ?? '';
+        if (tz.isNotEmpty) _salonTzById[id] = tz;
+        if (cur.isNotEmpty) _salonCurById[id] = cur;
       }
     } catch (e) {
-      debugPrint('❌ Error loading salon info: $e');
+      debugPrint('❌ Error loading business info: $e');
     }
   }
 
@@ -678,7 +719,7 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
   List<Map<String, dynamic>> get _filteredTransactions {
     if (_historySalonFilter == null) return _transactions;
     return _transactions
-        .where((t) => t['salon_id'] == _historySalonFilter)
+        .where((t) => (t['salon_id'] as num?)?.toInt() == _historySalonFilter)
         .toList();
   }
 
@@ -905,7 +946,7 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
             ),
             const SizedBox(height: 24),
             ElevatedButton(
-              onPressed: _loadLoyaltyData,
+              onPressed: () => _loadLoyaltyData(),
               style: ElevatedButton.styleFrom(
                 backgroundColor: context.primaryColor,
                 foregroundColor: Colors.white,
@@ -945,7 +986,7 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
             ),
             const SizedBox(height: 8),
             Text(
-              'Book a service at any salon to start earning loyalty points!',
+              'Book a service at any business to start earning loyalty points!',
               style: context.bodySmall.copyWith(
                 color: context.secondaryTextColor,
               ),
@@ -955,7 +996,7 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
             ElevatedButton.icon(
               onPressed: () => Navigator.pop(context),
               icon: const Icon(Icons.store),
-              label: const Text('Browse Salons'),
+              label: const Text('Browse Businesses'),
               style: ElevatedButton.styleFrom(
                 backgroundColor: context.primaryColor,
                 foregroundColor: Colors.white,
@@ -980,7 +1021,7 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
 
   Widget _buildOverviewTab() {
     return RefreshIndicator(
-      onRefresh: _loadLoyaltyData,
+      onRefresh: () => _loadLoyaltyData(showLoader: false),
       color: context.primaryColor,
       child: SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
@@ -1027,7 +1068,7 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  '⏰ Salon times: ${_getSalonTimezoneDisplay()}',
+                  '⏰ Business times: ${_getSalonTimezoneDisplay()}',
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -1071,7 +1112,7 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'Transaction times shown are for salon location',
+                          'Transaction times shown are for the business location',
                           style: TextStyle(
                             fontSize: 10,
                             fontStyle: FontStyle.italic,
@@ -1158,7 +1199,7 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      'Across $salonCount ${salonCount == 1 ? 'salon' : 'salons'}',
+                      'Across $salonCount ${salonCount == 1 ? 'business' : 'businesses'}',
                       style: context.bodyMedium.copyWith(
                         color: secondaryTextColor,
                       ),
@@ -1276,7 +1317,7 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
             ),
             const SizedBox(width: 8),
             Text(
-              'Your Salons',
+              'Your Businesses',
               style: context.titleMedium.copyWith(
                 fontWeight: FontWeight.bold,
                 color: textColor,
@@ -1294,7 +1335,7 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
         ),
         const SizedBox(height: 4),
         Text(
-          'Points you\'ve earned at each salon',
+          'Points you\'ve earned at each business',
           style: context.bodySmall.copyWith(color: secondaryTextColor),
         ),
         const SizedBox(height: 12),
@@ -1308,8 +1349,8 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
     final textColor = context.textColor;
     final secondaryTextColor = context.secondaryTextColor;
 
-    final salonId = loyalty['salon_id'] as int?;
-    final salonName = loyalty['salon_name']?.toString() ?? 'Salon';
+    final salonId = (loyalty['salon_id'] as num?)?.toInt();
+    final salonName = loyalty['salon_name']?.toString() ?? 'Business';
     final salonLogo = loyalty['salon_logo']?.toString();
     final currentPoints = (loyalty['current_points'] as num?)?.toInt() ?? 0;
     final lifetimePoints = (loyalty['lifetime_points'] as num?)?.toInt() ?? 0;
@@ -1347,11 +1388,10 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
         ),
       ),
       child: InkWell(
-        onTap: () async {
+        onTap: () {
           if (salonId == null) return;
           setState(() => _selectedSalonId = salonId);
-          await _loadSalonInfo(salonId);
-          if (mounted) _tabController.animateTo(1);
+          _tabController.animateTo(1);
         },
         borderRadius: BorderRadius.circular(16),
         child: Padding(
@@ -1371,6 +1411,7 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
                           ? DecorationImage(
                               image: NetworkImage(salonLogo),
                               fit: BoxFit.cover,
+                              onError: (_, _) {},
                             )
                           : null,
                     ),
@@ -1580,7 +1621,7 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
           ),
           const SizedBox(height: 4),
           Text(
-            'Points are salon-specific — earn at each salon separately',
+            'Points are business-specific — earn at each business separately',
             style: context.bodySmall.copyWith(color: secondaryTextColor),
           ),
           const SizedBox(height: 16),
@@ -1671,7 +1712,7 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
 
   Widget _buildTierDetailsTab() {
     return RefreshIndicator(
-      onRefresh: _loadLoyaltyData,
+      onRefresh: () => _loadLoyaltyData(showLoader: false),
       color: context.primaryColor,
       child: SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
@@ -1727,15 +1768,17 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
                   fontWeight: FontWeight.w600,
                 ),
                 hint: Text(
-                  'Select a salon',
+                  'Select a business',
                   style: context.bodyMedium.copyWith(
                     color: context.secondaryTextColor,
                   ),
                 ),
-                items: _salonLoyalties.map((loyalty) {
-                  final salonId = loyalty['salon_id'] as int?;
+                items: _salonLoyalties
+                    .where((l) => l['salon_id'] != null)
+                    .map((loyalty) {
+                  final salonId = (loyalty['salon_id'] as num?)?.toInt();
                   final salonName =
-                      loyalty['salon_name']?.toString() ?? 'Salon';
+                      loyalty['salon_name']?.toString() ?? 'Business';
                   final points =
                       (loyalty['current_points'] as num?)?.toInt() ?? 0;
                   return DropdownMenuItem<int>(
@@ -1760,10 +1803,9 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
                     ),
                   );
                 }).toList(),
-                onChanged: (value) async {
+                onChanged: (value) {
                   if (value == null) return;
                   setState(() => _selectedSalonId = value);
-                  await _loadSalonInfo(value);
                 },
               ),
             ),
@@ -1844,8 +1886,8 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
                 Expanded(
                   child: Text(
                     _tier == 'Platinum'
-                        ? 'You have reached the highest tier at this salon!'
-                        : 'Earn $_nextTierMinPoints lifetime points at this salon to reach $_nextTierName.',
+                        ? 'You have reached the highest tier at this business!'
+                        : 'Earn $_nextTierMinPoints lifetime points at this business to reach $_nextTierName.',
                     style: context.bodySmall.copyWith(
                       color: textColor,
                       fontWeight: FontWeight.w500,
@@ -2199,7 +2241,7 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
           ),
           const SizedBox(height: 8),
           Text(
-            'You need ${_nextTierMinPoints - _lifetimePoints} more points at $_selectedSalonName to reach $_nextTierName!',
+            'You need ${(_nextTierMinPoints - _lifetimePoints).clamp(0, 1 << 30)} more points at $_selectedSalonName to reach $_nextTierName!',
             style: context.bodyMedium.copyWith(
               color: _tierColor(_nextTierName),
               fontWeight: FontWeight.w600,
@@ -2322,7 +2364,7 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
     final filtered = _filteredTransactions;
 
     return RefreshIndicator(
-      onRefresh: _loadLoyaltyData,
+      onRefresh: () => _loadLoyaltyData(showLoader: false),
       color: context.primaryColor,
       child: Column(
         children: [
@@ -2333,7 +2375,7 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
                     child: Padding(
                       padding: const EdgeInsets.all(24),
                       child: Text(
-                        'No transactions for this salon',
+                        'No transactions for this business',
                         style: context.bodyMedium.copyWith(
                           color: secondaryTextColor,
                         ),
@@ -2387,15 +2429,17 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
                   DropdownMenuItem<int?>(
                     value: null,
                     child: Text(
-                      'All Salons (${_transactions.length})',
+                      'All Businesses (${_transactions.length})',
                     ),
                   ),
                   ..._salonLoyalties.map((loyalty) {
-                    final salonId = loyalty['salon_id'] as int?;
+                    final salonId = (loyalty['salon_id'] as num?)?.toInt();
                     final salonName =
-                        loyalty['salon_name']?.toString() ?? 'Salon';
+                        loyalty['salon_name']?.toString() ?? 'Business';
                     final count = _transactions
-                        .where((t) => t['salon_id'] == salonId)
+                        .where(
+                          (t) => (t['salon_id'] as num?)?.toInt() == salonId,
+                        )
                         .length;
                     return DropdownMenuItem<int?>(
                       value: salonId,
@@ -2406,11 +2450,8 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
                     );
                   }),
                 ],
-                onChanged: (value) async {
+                onChanged: (value) {
                   setState(() => _historySalonFilter = value);
-                  if (value != null) {
-                    await _loadSalonInfo(value);
-                  }
                 },
               ),
             ),
@@ -2432,10 +2473,13 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
     final salonName = tx['salon_name']?.toString();
     final createdAtRaw = tx['created_at']?.toString();
 
+    // each transaction uses the timezone of ITS OWN business
+    final txSalonId = (tx['salon_id'] as num?)?.toInt();
+    final txTz = txSalonId != null ? _salonTzById[txSalonId] : null;
     final salonTime =
-        createdAtRaw != null ? _formatUtcToSalonTime(createdAtRaw) : '';
+        createdAtRaw != null ? _formatUtcToSalonTime(createdAtRaw, txTz) : '';
     final userTime =
-        createdAtRaw != null ? _formatUtcToUserTime(createdAtRaw) : '';
+        createdAtRaw != null ? _formatUtcToUserTime(createdAtRaw, txTz) : '';
 
     final color = _txColor(type);
     final isPositive = points > 0;
@@ -2643,7 +2687,7 @@ class _LoyaltyScreenState extends State<LoyaltyScreen>
     final locked = _badges.where((b) => !_isBadgeEarned(b['id'])).toList();
 
     return RefreshIndicator(
-      onRefresh: _loadLoyaltyData,
+      onRefresh: () => _loadLoyaltyData(showLoader: false),
       color: context.primaryColor,
       child: SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),

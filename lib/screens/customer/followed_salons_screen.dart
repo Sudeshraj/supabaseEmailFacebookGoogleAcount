@@ -23,6 +23,9 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
   bool _isLoading = true;
   String? _errorMessage;
   String _searchQuery = '';
+  final TextEditingController _searchCtrl = TextEditingController();
+  int _loadSeq = 0;
+  final Set<int> _unfollowing = {};
 
   // Filter options
   String _selectedFilter = 'All'; // All, Most Popular, Newest
@@ -46,6 +49,7 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
   @override
   void dispose() {
     _scrollController.dispose();
+    _searchCtrl.dispose();
     _searchFocusNode.dispose();
     super.dispose();
   }
@@ -54,10 +58,13 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
   // ✅ TIMEZONE INITIALIZATION
   // ============================================
   Future<void> _initializeTimezone() async {
-    await TimezoneService.initialize();
-
-    // ✅ Capture user timezone
-    _userTimezone = TimezoneService.getCurrentTimezone();
+    // a timezone failure must not leave the screen loading forever
+    try {
+      await TimezoneService.initialize();
+      _userTimezone = TimezoneService.getCurrentTimezone();
+    } catch (e) {
+      debugPrint('⚠️ Timezone init failed: $e');
+    }
     if (_userTimezone.isEmpty) {
       _userTimezone = _kDefaultSalonTimezone;
     }
@@ -162,21 +169,28 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
   // ============================================================
   // LOAD FOLLOWED SALONS
   // ============================================================
-  Future<void> _loadFollowedSalons() async {
+  Future<void> _loadFollowedSalons({bool showLoader = true}) async {
     if (!_isTimezoneLoaded) return;
     if (!mounted) return;
 
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
+    final int seq = ++_loadSeq;
+    bool stale() => !mounted || seq != _loadSeq;
+    // pull-to-refresh / coming back keeps the list on screen
+    final bool hadData = !showLoader && _followedSalons.isNotEmpty;
+
+    if (!hadData) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    }
 
     try {
       final currentUser = supabase.auth.currentUser;
       if (currentUser == null) {
-        if (!mounted) return;
+        if (stale()) return;
         setState(() {
-          _errorMessage = 'Please login to view your followed salons';
+          _errorMessage = 'Please login to view your followed businesses';
           _isLoading = false;
         });
         return;
@@ -187,26 +201,38 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
         params: {'p_customer_id': currentUser.id},
       );
 
-      if (!mounted) return;
+      if (stale()) return;
 
-      if (response != null && response.isNotEmpty) {
-        setState(() {
-          _followedSalons = List<Map<String, dynamic>>.from(response);
-          _isLoading = false;
-        });
-        debugPrint('✅ Loaded ${_followedSalons.length} followed salons');
-      } else {
-        setState(() {
-          _followedSalons = [];
-          _isLoading = false;
-        });
-        debugPrint('ℹ️ No followed salons found');
-      }
+      final list = response is List
+          ? response
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList()
+          : <Map<String, dynamic>>[];
+
+      setState(() {
+        _followedSalons = list;
+        _errorMessage = null;
+        _isLoading = false;
+      });
+      debugPrint('✅ Loaded ${list.length} followed salons');
     } catch (e) {
       debugPrint('❌ Error loading followed salons: $e');
-      if (!mounted) return;
+      if (stale()) return;
+      if (hadData) {
+        setState(() => _isLoading = false);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not refresh. Please try again.'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+        return;
+      }
       setState(() {
-        _errorMessage = 'Error loading your followed salons: ${e.toString()}';
+        _errorMessage =
+            'Could not load your followed businesses.\nPlease check your connection and try again.';
         _isLoading = false;
       });
     }
@@ -218,11 +244,11 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
   List<Map<String, dynamic>> get _filteredSalons {
     var filtered = List<Map<String, dynamic>>.from(_followedSalons);
 
-    if (_searchQuery.isNotEmpty) {
+    if (_searchQuery.trim().isNotEmpty) {
       filtered = filtered.where((salon) {
         final name = (salon['name'] as String?)?.toLowerCase() ?? '';
         final address = (salon['address'] as String?)?.toLowerCase() ?? '';
-        final query = _searchQuery.toLowerCase();
+        final query = _searchQuery.trim().toLowerCase();
         return name.contains(query) || address.contains(query);
       }).toList();
     }
@@ -230,14 +256,16 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
     switch (_selectedFilter) {
       case 'Most Popular':
         filtered.sort(
-          (a, b) => (b['follower_count'] as int? ?? 0).compareTo(
-            a['follower_count'] as int? ?? 0,
+          (a, b) => ((b['follower_count'] as num?)?.toInt() ?? 0).compareTo(
+            (a['follower_count'] as num?)?.toInt() ?? 0,
           ),
         );
         break;
       case 'Newest':
         filtered.sort(
-          (a, b) => (b['id'] as int? ?? 0).compareTo(a['id'] as int? ?? 0),
+          (a, b) => ((b['id'] as num?)?.toInt() ?? 0).compareTo(
+            (a['id'] as num?)?.toInt() ?? 0,
+          ),
         );
         break;
       default:
@@ -256,6 +284,7 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
   // UNFOLLOW SALON
   // ============================================================
   Future<void> _unfollowSalon(int salonId, String salonName) async {
+    if (_unfollowing.contains(salonId)) return;
     final isDark = context.isDarkMode;
 
     final confirm = await showDialog<bool>(
@@ -264,12 +293,12 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
         backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Text(
-          'Unfollow Salon',
+          'Unfollow Business',
           style: TextStyle(color: isDark ? Colors.white : Colors.black87),
         ),
         content: Text(
           'Are you sure you want to unfollow "$salonName"?\n\n'
-          'You will no longer receive updates from this salon.',
+          'You will no longer receive updates from this business.',
           style: TextStyle(color: isDark ? Colors.white70 : Colors.black87),
         ),
         actions: [
@@ -296,9 +325,13 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
 
     if (confirm != true || !mounted) return;
 
+    _unfollowing.add(salonId);
     try {
       final currentUser = supabase.auth.currentUser;
-      if (currentUser == null) return;
+      if (currentUser == null) {
+        _showSnack('Please login again.', Colors.red);
+        return;
+      }
 
       await supabase
           .from('salon_followers')
@@ -308,36 +341,42 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
 
       if (!mounted) return;
       setState(() {
-        _followedSalons.removeWhere((s) => s['id'] == salonId);
+        _followedSalons.removeWhere(
+          (s) => (s['id'] as num?)?.toInt() == salonId,
+        );
       });
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Unfollowed "$salonName"'),
-          backgroundColor: Colors.green,
-        ),
-      );
+      _showSnack('Unfollowed "$salonName"', Colors.green);
     } catch (e) {
       debugPrint('❌ Error unfollowing salon: $e');
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Error unfollowing salon: ${e.toString()}'),
-          backgroundColor: Colors.red,
-        ),
+      _showSnack(
+        'Could not unfollow. Please check your connection and try again.',
+        Colors.red,
       );
+    } finally {
+      _unfollowing.remove(salonId);
     }
+  }
+
+  void _showSnack(String msg, Color color) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(msg), backgroundColor: color),
+    );
   }
 
   // ============================================================
   // NAVIGATION
   // ============================================================
-  void _viewSalonDetails(Map<String, dynamic> salon) {
-    context.push('/customer/salon-profile', extra: salon);
+  // the customer may follow / unfollow on the next screen: reload on return
+  Future<void> _viewSalonDetails(Map<String, dynamic> salon) async {
+    await context.push('/customer/salon-profile', extra: salon);
+    if (mounted) _loadFollowedSalons(showLoader: false);
   }
 
-  void _bookAppointment(Map<String, dynamic> salon) {
-    context.push('/customer/booking-flow', extra: salon);
+  Future<void> _bookAppointment(Map<String, dynamic> salon) async {
+    await context.push('/customer/booking-flow', extra: salon);
+    if (mounted) _loadFollowedSalons(showLoader: false);
   }
 
   // ============================================================
@@ -357,7 +396,7 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
             : const Color(0xFFF8F9FA),
         appBar: AppBar(
           title: const Text(
-            'My Salons',
+            'My Businesses',
             style: TextStyle(
               fontSize: 18,
               fontWeight: FontWeight.bold,
@@ -392,7 +431,7 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
           : const Color(0xFFF8F9FA),
       appBar: AppBar(
         title: const Text(
-          'My Salons',
+          'My Businesses',
           style: TextStyle(
             fontSize: 18,
             fontWeight: FontWeight.bold,
@@ -417,7 +456,7 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
                     CircularProgressIndicator(color: AppTheme.primary),
                     const SizedBox(height: 16),
                     Text(
-                      'Loading your salons...',
+                      'Loading your businesses...',
                       style: TextStyle(
                         color: isDark ? Colors.white60 : Colors.black87,
                       ),
@@ -458,7 +497,7 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
           ),
           const SizedBox(height: 24),
           ElevatedButton(
-            onPressed: _loadFollowedSalons,
+            onPressed: () => _loadFollowedSalons(),
             style: ElevatedButton.styleFrom(
               backgroundColor: AppTheme.primary,
               foregroundColor: Colors.white,
@@ -543,6 +582,7 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
                               scrollbarOrientation: ScrollbarOrientation.right,
                               child: ListView.builder(
                                 controller: _scrollController,
+                                physics: const AlwaysScrollableScrollPhysics(),
                                 padding: EdgeInsets.symmetric(
                                   horizontal: side + 32,
                                   vertical: 16,
@@ -580,13 +620,18 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
           Expanded(
             child: filteredSalons.isEmpty
                 ? _buildEmptyState()
-                : ListView.builder(
-                    padding: const EdgeInsets.all(16),
-                    itemCount: filteredSalons.length,
-                    itemBuilder: (context, index) {
-                      final salon = filteredSalons[index];
-                      return _buildSalonCard(salon);
-                    },
+                : RefreshIndicator(
+                    color: AppTheme.primary,
+                    onRefresh: () => _loadFollowedSalons(showLoader: false),
+                    child: ListView.builder(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: const EdgeInsets.all(16),
+                      itemCount: filteredSalons.length,
+                      itemBuilder: (context, index) {
+                        final salon = filteredSalons[index];
+                        return _buildSalonCard(salon);
+                      },
+                    ),
                   ),
           ),
         ],
@@ -616,6 +661,7 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
         ),
       ),
       child: TextField(
+        controller: _searchCtrl,
         focusNode: _searchFocusNode,
         onChanged: (value) {
           setState(() {
@@ -627,7 +673,7 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
           fontSize: 14,
         ),
         decoration: InputDecoration(
-          hintText: '🔍 Search your followed salons...',
+          hintText: '🔍 Search your followed businesses...',
           hintStyle: TextStyle(
             color: isDark ? Colors.white70 : Colors.grey[400],
             fontSize: 13,
@@ -645,6 +691,7 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
                     color: isDark ? Colors.white70 : Colors.grey,
                   ),
                   onPressed: () {
+                    _searchCtrl.clear();
                     setState(() {
                       _searchQuery = '';
                     });
@@ -730,7 +777,7 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
       child: Row(
         children: [
           Text(
-            '${filteredSalons.length} salon${filteredSalons.length > 1 ? 's' : ''}',
+            '${filteredSalons.length} ${filteredSalons.length > 1 ? 'businesses' : 'business'}',
             style: TextStyle(
               fontSize: 13,
               color: isDark ? Colors.white60 : Colors.grey[600],
@@ -773,8 +820,8 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
             const SizedBox(height: 16),
             Text(
               _searchQuery.isNotEmpty
-                  ? 'No salons found matching "$_searchQuery"'
-                  : 'You haven\'t followed any salons yet',
+                  ? 'No businesses found matching "$_searchQuery"'
+                  : 'You haven\'t followed any businesses yet',
               style: TextStyle(
                 fontSize: 16,
                 color: isDark ? Colors.white60 : Colors.grey[600],
@@ -783,7 +830,7 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
             ),
             const SizedBox(height: 8),
             Text(
-              'Follow salons to get updates and book appointments',
+              'Follow businesses to get updates and book appointments',
               style: TextStyle(
                 fontSize: 14,
                 color: isDark ? Colors.white70 : Colors.grey[400],
@@ -792,11 +839,12 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
             ),
             const SizedBox(height: 24),
             ElevatedButton.icon(
-              onPressed: () {
-                context.push('/customer/search-salons');
+              onPressed: () async {
+                await context.push('/customer/search-salons');
+                if (mounted) _loadFollowedSalons(showLoader: false);
               },
               icon: const Icon(Icons.search),
-              label: const Text('Find Salons to Follow'),
+              label: const Text('Find Businesses to Follow'),
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppTheme.primary,
                 foregroundColor: Colors.white,
@@ -812,6 +860,7 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
             if (_searchQuery.isNotEmpty)
               TextButton(
                 onPressed: () {
+                  _searchCtrl.clear();
                   setState(() {
                     _searchQuery = '';
                   });
@@ -835,15 +884,15 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
   // ============================================================
   Widget _buildSalonCard(Map<String, dynamic> salon) {
     final isDark = context.isDarkMode;
-    final name = salon['name']?.toString() ?? 'Salon';
+    final name = salon['name']?.toString() ?? 'Business';
     final address = salon['address']?.toString() ?? '';
     final logoUrl = salon['logo_url']?.toString();
-    final followerCount = salon['follower_count'] as int? ?? 0;
-    final bookingCount = salon['booking_count'] as int? ?? 0;
+    final followerCount = (salon['follower_count'] as num?)?.toInt() ?? 0;
+    final bookingCount = (salon['booking_count'] as num?)?.toInt() ?? 0;
 
     // ✅ Null-safe salonId
-    final salonId = salon['id'];
-    if (salonId is! int) {
+    final int? salonId = (salon['id'] as num?)?.toInt();
+    if (salonId == null) {
       return const SizedBox.shrink();
     }
 
@@ -901,7 +950,10 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
                     borderRadius: BorderRadius.circular(16),
                     image: logoUrl != null && logoUrl.isNotEmpty
                         ? DecorationImage(
-                            image: CachedNetworkImageProvider(logoUrl),
+                            image: CachedNetworkImageProvider(
+                              logoUrl,
+                              errorListener: (_) {},
+                            ),
                             fit: BoxFit.cover,
                           )
                         : null,
@@ -965,6 +1017,7 @@ class _FollowedSalonsScreenState extends State<FollowedSalonsScreen> {
                       const SizedBox(height: 4),
 
                       // ✅ Salon hours (salon timezone) + flag
+                      if (openTimeSalon != '--:--' || closeTimeSalon != '--:--')
                       Row(
                         children: [
                           Icon(

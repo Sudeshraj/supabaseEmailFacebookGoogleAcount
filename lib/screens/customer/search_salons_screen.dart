@@ -31,7 +31,8 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
   // Search state
   String _searchQuery = '';
   bool _isLoading = false;
-  bool _isSearching = false;
+  bool _isSearching = false; // true = showing the search results
+  bool _searchError = false;
 
   // Results
   List<Map<String, dynamic>> _searchResults = [];
@@ -51,7 +52,13 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
 
   /// after coming back from a profile / blocked list
   Future<void> _refreshBlocked() async {
-    final ids = await loadBlockedSalonIds();
+    Set<int> ids;
+    try {
+      ids = await loadBlockedSalonIds();
+    } catch (e) {
+      debugPrint('⚠️ Could not refresh the blocked list: $e');
+      return;
+    }
     if (!mounted) return;
     final unblocked = _blockedSalonIds.difference(ids).isNotEmpty;
     _blockedSalonIds = ids;
@@ -78,6 +85,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
 
   // Debounce timer
   Timer? _debounceTimer;
+  Timer? _suggestionTimer;
 
   // ✅ Race condition protection — latest request ID
   int _searchRequestId = 0;
@@ -91,7 +99,12 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
 
   Future<void> _initialize() async {
     await _loadRecentSearches();
-    _blockedSalonIds = await loadBlockedSalonIds();
+    try {
+      _blockedSalonIds = await loadBlockedSalonIds();
+    } catch (e) {
+      debugPrint('⚠️ Could not load the blocked list: $e');
+    }
+    if (!mounted) return;
     await _loadRecentSalons();
   }
 
@@ -102,6 +115,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
     _scrollController.dispose();
     _suggestionsScrollController.dispose();
     _debounceTimer?.cancel();
+    _suggestionTimer?.cancel();
     super.dispose();
   }
 
@@ -168,24 +182,32 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
   Future<void> _searchSalons(String query, {bool addToRecent = false}) async {
     final trimmedQuery = query.trim();
 
+    // ✅ every call (also an empty one) makes older answers stale
+    final requestId = ++_searchRequestId;
+
     if (trimmedQuery.isEmpty) {
       if (!mounted) return;
       setState(() {
         _searchResults = [];
         _isSearching = false;
         _isLoading = false;
+        _searchError = false;
       });
       return;
     }
-
-    // ✅ Increment request ID
-    final requestId = ++_searchRequestId;
 
     if (!mounted) return;
     setState(() {
       _isSearching = true;
       _isLoading = true;
+      _searchError = false;
     });
+
+    // % and _ typed by the customer must not act as wildcards
+    final escaped = trimmedQuery
+        .replaceAll('\\', '\\\\')
+        .replaceAll('%', '\\%')
+        .replaceAll('_', '\\_');
 
     try {
       final response = await supabase
@@ -207,7 +229,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
           ''')
           .eq('is_active', true)
           .eq('review_status', 'approved')
-          .ilike('name', '%$trimmedQuery%')
+          .ilike('name', '%$escaped%')
           .order('name')
           .limit(20);
 
@@ -234,13 +256,13 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
         // Build a count map
         final Map<int, int> followerCounts = {};
         for (final row in followerRows) {
-          final sid = row['salon_id'] as int?;
+          final sid = (row['salon_id'] as num?)?.toInt();
           if (sid == null) continue;
           followerCounts[sid] = (followerCounts[sid] ?? 0) + 1;
         }
 
         for (var salon in results) {
-          final sid = salon['id'] as int?;
+          final sid = (salon['id'] as num?)?.toInt();
           salon['follower_count'] = sid != null
               ? (followerCounts[sid] ?? 0)
               : 0;
@@ -252,7 +274,8 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
       setState(() {
         _searchResults = results;
         _isLoading = false;
-        _isSearching = false;
+        _isSearching = true; // show the results
+        _searchError = false;
       });
 
       // ✅ Only add to recent when explicitly requested
@@ -266,7 +289,9 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
 
       setState(() {
         _isLoading = false;
-        _isSearching = false;
+        _isSearching = true;
+        _searchError = true;
+        _searchResults = [];
       });
     }
   }
@@ -314,6 +339,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
     final trimmedQuery = query.trim();
 
     if (trimmedQuery.isEmpty) {
+      _suggestionRequestId++;
       if (!mounted) return;
       setState(() {
         _suggestions = _recentSalons;
@@ -322,6 +348,10 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
     }
 
     final requestId = ++_suggestionRequestId;
+    final escaped = trimmedQuery
+        .replaceAll('\\', '\\\\')
+        .replaceAll('%', '\\%')
+        .replaceAll('_', '\\_');
 
     try {
       final response = await supabase
@@ -329,7 +359,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
           .select('id, name, logo_url, address')
           .eq('is_active', true)
           .eq('review_status', 'approved')
-          .ilike('name', '%$trimmedQuery%')
+          .ilike('name', '%$escaped%')
           .order('name')
           .limit(5);
 
@@ -360,7 +390,13 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
   // ============================================================
   void _clearSearch() {
     if (!mounted) return;
+    // a pending / running search must not come back after clearing
+    _debounceTimer?.cancel();
+    _suggestionTimer?.cancel();
+    _searchRequestId++;
+    _suggestionRequestId++;
     setState(() {
+      _searchError = false;
       _searchQuery = '';
       _searchController.clear();
       _searchResults = [];
@@ -377,8 +413,13 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
   // ============================================================
   void _onSearchChanged(String value) {
     if (!mounted) return;
+    // typing: back to the suggestions, an older search answer is dropped
+    _searchRequestId++;
     setState(() {
       _searchQuery = value;
+      _isSearching = false;
+      _isLoading = false;
+      _searchError = false;
     });
 
     _debounceTimer?.cancel();
@@ -387,10 +428,13 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
       _searchSalons(value);
     });
 
+    _suggestionTimer?.cancel();
     if (value.trim().isNotEmpty) {
-      _getSuggestions(value);
+      _suggestionTimer = Timer(const Duration(milliseconds: 250), () {
+        if (mounted) _getSuggestions(value);
+      });
     } else {
-      if (!mounted) return;
+      _suggestionRequestId++;
       setState(() {
         _suggestions = _recentSalons;
       });
@@ -405,6 +449,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
     if (trimmed.isEmpty) return;
 
     _debounceTimer?.cancel();
+    _suggestionTimer?.cancel();
     _searchSalons(trimmed, addToRecent: true);
     _searchFocusNode.unfocus();
   }
@@ -425,6 +470,8 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
   // ============================================================
   void _onRecentSearchTap(String query) {
     if (!mounted) return;
+    _debounceTimer?.cancel();
+    _suggestionTimer?.cancel();
     setState(() {
       _searchQuery = query;
       _searchController.text = query;
@@ -449,7 +496,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
           : const Color(0xFFF8F9FA),
       appBar: AppBar(
         title: const Text(
-          'Find Salons',
+          'Find Businesses',
           style: TextStyle(
             fontSize: 18,
             fontWeight: FontWeight.bold,
@@ -609,7 +656,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
                   fontSize: isWeb ? 16 : 14,
                 ),
                 decoration: InputDecoration(
-                  hintText: 'Search for salons...',
+                  hintText: 'Search for businesses...',
                   hintStyle: TextStyle(
                     color: isDark ? Colors.white70 : Colors.grey[400],
                     fontSize: isWeb ? 15 : 13,
@@ -664,7 +711,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
             ),
             const SizedBox(height: 16),
             Text(
-              'No salons found',
+              'No businesses found',
               style: TextStyle(
                 fontSize: 16,
                 color: isDark ? Colors.white60 : Colors.grey[600],
@@ -787,7 +834,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
           child: Text(
-            _searchQuery.isNotEmpty ? 'Suggestions' : 'Recent Salons',
+            _searchQuery.isNotEmpty ? 'Suggestions' : 'Recent Businesses',
             style: TextStyle(
               fontSize: 14,
               fontWeight: FontWeight.w600,
@@ -803,7 +850,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
   // ✅ SUGGESTION TILE
   Widget _buildSuggestionTile(Map<String, dynamic> salon) {
     final isDark = context.isDarkMode;
-    final name = salon['name']?.toString() ?? 'Salon';
+    final name = salon['name']?.toString() ?? 'Business';
     final address = salon['address']?.toString() ?? '';
     final logoUrl = salon['logo_url']?.toString();
 
@@ -901,8 +948,48 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
           children: [
             CircularProgressIndicator(color: AppTheme.primary),
             SizedBox(height: 16),
-            Text('Searching salons...'),
+            Text('Searching businesses...'),
           ],
+        ),
+      );
+    }
+
+    if (_searchError) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                Icons.cloud_off,
+                size: 64,
+                color: isDark ? Colors.white70 : Colors.grey[400],
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'Could not search. Please check your connection and try again.',
+                style: TextStyle(
+                  fontSize: 16,
+                  color: isDark ? Colors.white60 : Colors.grey[600],
+                ),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 16),
+              ElevatedButton.icon(
+                onPressed: () => _searchSalons(_searchQuery),
+                icon: const Icon(Icons.refresh),
+                label: const Text('Retry'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.primary,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       );
     }
@@ -921,7 +1008,7 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
               ),
               const SizedBox(height: 16),
               Text(
-                'No salons found for "$_searchQuery"',
+                'No businesses found for "$_searchQuery"',
                 style: TextStyle(
                   fontSize: 16,
                   color: isDark ? Colors.white60 : Colors.grey[600],
@@ -979,12 +1066,12 @@ class _SearchSalonsScreenState extends State<SearchSalonsScreen> {
   // ✅ SALON RESULT CARD
   Widget _buildSalonResultCard(Map<String, dynamic> salon) {
     final isDark = context.isDarkMode;
-    final name = salon['name']?.toString() ?? 'Salon';
+    final name = salon['name']?.toString() ?? 'Business';
     final address = salon['address']?.toString() ?? '';
     final logoUrl = salon['logo_url']?.toString();
     final coverUrl = salon['cover_url']?.toString();
     final description = salon['description']?.toString() ?? '';
-    final followerCount = salon['follower_count'] as int? ?? 0;
+    final followerCount = (salon['follower_count'] as num?)?.toInt() ?? 0;
     final isWeb = MediaQuery.sizeOf(context).width > 800;
 
     // ✅ Safe initials

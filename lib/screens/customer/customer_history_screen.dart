@@ -57,33 +57,32 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
 
   // ✅ double (was int — precision loss)
   double _totalSpent = 0.0;
+  // completed bookings that could not be added to the total (no rate)
+  int _spentSkipped = 0;
+
+  // newest load wins (period taps / pull-to-refresh can overlap)
+  int _loadSeq = 0;
 
   // ✅ User currency for display conversion
   String _userCurrencyCode = _kDefaultCurrency;
 
   // ✅ Salon timezone (for date/time conversions)
-  String _salonTimezone = _kDefaultSalonTimezone;
+  final String _salonTimezone = _kDefaultSalonTimezone;
 
   // Scroll controller of the Stats tab (the History tab's is inside ApptList)
   final ScrollController _statsScroll = ScrollController();
 
-  // ============================================================
-  // ✅ SALON "NOW" — consistent timezone reference
-  // ============================================================
-  DateTime get _salonNow {
-    final tz =
-        _salonTimezone.isNotEmpty ? _salonTimezone : _kDefaultSalonTimezone;
+  /// "Today" in a given business timezone (each booking uses its own).
+  DateTime _todayIn(String tz) {
     try {
-      return TimezoneService.getNowInTimezone(tz);
-    } catch (e) {
-      debugPrint('❌ Error getting salon now: $e');
-      return DateTime.now();
+      final now = TimezoneService.getNowInTimezone(
+        tz.isNotEmpty ? tz : _kDefaultSalonTimezone,
+      );
+      return DateTime(now.year, now.month, now.day);
+    } catch (_) {
+      final now = DateTime.now();
+      return DateTime(now.year, now.month, now.day);
     }
-  }
-
-  DateTime get _salonToday {
-    final now = _salonNow;
-    return DateTime(now.year, now.month, now.day);
   }
 
   // ============================================================
@@ -99,8 +98,8 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
       final tz = (overrideTimezone != null && overrideTimezone.isNotEmpty)
           ? overrideTimezone
           : (_salonTimezone.isNotEmpty
-              ? _salonTimezone
-              : _kDefaultSalonTimezone);
+                ? _salonTimezone
+                : _kDefaultSalonTimezone);
 
       if (appointmentDate != null) {
         return TimezoneService.utcToLocalTimeForDateWithTimezone(
@@ -165,17 +164,23 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
   // ============================================================
   // ✅ LOAD HISTORY
   // ============================================================
-  Future<void> _loadHistory() async {
+  Future<void> _loadHistory({bool showLoader = true}) async {
     if (!mounted) return;
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
+    final int seq = ++_loadSeq;
+    bool stale() => !mounted || seq != _loadSeq;
+    // pull-to-refresh keeps the list on screen
+    final bool hadData = !showLoader && _history.isNotEmpty;
+    if (showLoader || !hadData) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    }
 
     try {
       final currentUser = supabase.auth.currentUser;
       if (currentUser == null) {
-        if (!mounted) return;
+        if (stale()) return;
         setState(() {
           _errorMessage = 'Please login to view your history';
           _isLoading = false;
@@ -190,15 +195,22 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
         _userCurrencyCode = _kDefaultCurrency;
       }
 
-      if (!mounted) return;
+      if (stale()) return;
 
       final roleResponse = await supabase
           .from('roles')
           .select('id')
           .eq('name', 'customer')
-          .single();
+          .maybeSingle();
 
-      if (!mounted) return;
+      if (stale()) return;
+      if (roleResponse == null) {
+        setState(() {
+          _errorMessage = 'Could not load your account. Please try again.';
+          _isLoading = false;
+        });
+        return;
+      }
 
       final customerRoleId = roleResponse['id'];
 
@@ -209,7 +221,7 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
           .eq('role_id', customerRoleId)
           .maybeSingle();
 
-      if (!mounted) return;
+      if (stale()) return;
 
       if (roleCheck == null || roleCheck['status'] != 'active') {
         setState(() {
@@ -221,20 +233,23 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
 
       // ✅ Build date filter using SALON timezone
       String? startDate;
-      final salonNow = _salonNow;
+      final salonNow = DateTime.now(); // the customer's own calendar
 
       switch (_selectedPeriod) {
         case 'This Month':
-          startDate = DateFormat('yyyy-MM-dd')
-              .format(DateTime(salonNow.year, salonNow.month, 1));
+          startDate = DateFormat(
+            'yyyy-MM-dd',
+          ).format(DateTime(salonNow.year, salonNow.month, 1));
           break;
         case 'Last 3 Months':
-          startDate = DateFormat('yyyy-MM-dd')
-              .format(salonNow.subtract(const Duration(days: 90)));
+          startDate = DateFormat(
+            'yyyy-MM-dd',
+          ).format(salonNow.subtract(const Duration(days: 90)));
           break;
         case 'This Year':
-          startDate =
-              DateFormat('yyyy-MM-dd').format(DateTime(salonNow.year, 1, 1));
+          startDate = DateFormat(
+            'yyyy-MM-dd',
+          ).format(DateTime(salonNow.year, 1, 1));
           break;
         default:
           startDate = null;
@@ -292,7 +307,7 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
 
       final response = await query.order('appointment_date', ascending: false);
 
-      if (!mounted) return;
+      if (stale()) return;
 
       final List<Map<String, dynamic>> historyList = [];
 
@@ -301,21 +316,19 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
       int cancelledCount = 0;
       int noShowCount = 0;
       double totalSpent = 0.0;
+      int spentSkipped = 0;
 
       for (var item in response) {
         final salon = item['salons'] as Map?;
         final barber = item['profiles'] as Map?;
 
         final status = item['status'] as String? ?? 'pending';
-        final dateStr = item['appointment_date'] as String;
+        final dateStr = item['appointment_date']?.toString() ?? '';
 
         final salonTz = salon?['timezone']?.toString();
         final effectiveTz = (salonTz != null && salonTz.isNotEmpty)
             ? salonTz
             : _salonTimezone;
-        if (effectiveTz.isNotEmpty && effectiveTz != _salonTimezone) {
-          _salonTimezone = effectiveTz;
-        }
 
         double price = (item['price'] as num?)?.toDouble() ?? 0.0;
         final servicesList = (item['appointment_services'] as List?) ?? [];
@@ -326,12 +339,13 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
           );
         }
 
-        final aptCurrencyCode = item['currency_code']?.toString() ??
+        final aptCurrencyCode =
+            item['currency_code']?.toString() ??
             salon?['currency_code']?.toString() ??
             _kDefaultCurrency;
 
-        final exchangeRate =
-            (item['exchange_rate_at_booking'] as num?)?.toDouble();
+        final exchangeRate = (item['exchange_rate_at_booking'] as num?)
+            ?.toDouble();
 
         String serviceName = 'Unknown Service';
         int totalDuration = 30;
@@ -364,19 +378,20 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
           overrideTimezone: effectiveTz,
         );
 
-        final isPast = aptDate != null && aptDate.isBefore(_salonToday);
+        final isPast =
+            aptDate != null && aptDate.isBefore(_todayIn(effectiveTz));
 
         historyList.add({
           'id': item['id'],
           'booking_number': item['booking_number'],
           'service_name': serviceName,
           'services': servicesList,
-          'salon_name': salon?['name']?.toString() ?? 'Unknown Salon',
+          'salon_name': salon?['name']?.toString() ?? 'Unknown Business',
           'salon_logo': salon?['logo_url']?.toString(),
           'currency_code': aptCurrencyCode,
           'exchange_rate_at_booking': exchangeRate,
           'salon_timezone': effectiveTz,
-          'barber_name': barber?['full_name']?.toString() ?? 'Unknown Barber',
+          'barber_name': barber?['full_name']?.toString() ?? 'Unknown Employee',
           'appointment_date': dateStr,
           'start_time': localStart,
           'end_time': localEnd,
@@ -390,7 +405,7 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
           'cancel_reason': item['cancel_reason'],
           'created_at': item['created_at'],
           'updated_at': item['updated_at'],
-          'display_date': _formatDisplayDate(dateStr),
+          'display_date': _formatDisplayDate(dateStr, effectiveTz),
           'is_past': isPast,
         });
 
@@ -403,6 +418,7 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
           } else if (exchangeRate != null && exchangeRate > 0) {
             totalSpent += price * exchangeRate;
           } else {
+            spentSkipped++;
             debugPrint(
               '⚠️ Skipping booking ${item['id']} in totalSpent: '
               '$aptCurrencyCode → $_userCurrencyCode, no rate',
@@ -423,8 +439,9 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
         }
       }
 
-      if (!mounted) return;
+      if (stale()) return;
       setState(() {
+        _spentSkipped = spentSkipped;
         _history = historyList;
         _totalBookings = totalBookings;
         _completedCount = completedCount;
@@ -440,9 +457,22 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
       );
     } catch (e) {
       debugPrint('❌ Error loading history: $e');
-      if (!mounted) return;
+      if (stale()) return;
+      if (hadData) {
+        // refresh failed: keep the old list, just tell the customer
+        setState(() => _isLoading = false);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not refresh. Please try again.'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+        return;
+      }
       setState(() {
-        _errorMessage = 'Error loading history: ${e.toString()}';
+        _errorMessage =
+            'Could not load your history.\nPlease check your connection and try again.';
         _isLoading = false;
       });
     }
@@ -451,10 +481,10 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
   // ============================================================
   // ✅ FORMAT DISPLAY DATE — uses SALON today
   // ============================================================
-  String _formatDisplayDate(String dateStr) {
+  String _formatDisplayDate(String dateStr, String tz) {
     try {
       final date = DateTime.parse(dateStr);
-      final salonToday = _salonToday;
+      final salonToday = _todayIn(tz);
 
       if (date.year == salonToday.year &&
           date.month == salonToday.month &&
@@ -489,7 +519,7 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
         final barberName =
             (item['barber_name'] as String?)?.toLowerCase() ?? '';
         final bookingNumber =
-            (item['booking_number'] as String?)?.toLowerCase() ?? '';
+            item['booking_number']?.toString().toLowerCase() ?? '';
         final query = _searchQuery.toLowerCase();
         return serviceName.contains(query) ||
             salonName.contains(query) ||
@@ -576,16 +606,16 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
               ),
             )
           : _errorMessage != null
-              ? ApptMessageView(
-                  icon: Icons.error_outline,
-                  message: _errorMessage!,
-                  isDark: isDark,
-                  buttonText: 'Retry',
-                  onPressed: _loadHistory,
-                )
-              : (_tabController.index == 0
-                  ? _historyView(isDark, isWeb)
-                  : _statsView(isDark, isWeb)),
+          ? ApptMessageView(
+              icon: Icons.error_outline,
+              message: _errorMessage!,
+              isDark: isDark,
+              buttonText: 'Retry',
+              onPressed: () => _loadHistory(),
+            )
+          : (_tabController.index == 0
+                ? _historyView(isDark, isWeb)
+                : _statsView(isDark, isWeb)),
     );
   }
 
@@ -618,20 +648,26 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
       child: Row(
         children: [
           const SizedBox(width: 12),
-          Icon(Icons.search,
-              size: 20, color: dark ? Colors.grey[400] : Colors.grey[500]),
+          Icon(
+            Icons.search,
+            size: 20,
+            color: dark ? Colors.grey[400] : Colors.grey[500],
+          ),
           const SizedBox(width: 8),
           Expanded(
             child: TextField(
               controller: _searchCtrl,
               onChanged: (v) => setState(() => _searchQuery = v.trim()),
               style: TextStyle(
-                  fontSize: 14, color: dark ? Colors.white : Colors.black87),
+                fontSize: 14,
+                color: dark ? Colors.white : Colors.black87,
+              ),
               decoration: InputDecoration(
-                hintText: 'Search by service, salon, barber...',
+                hintText: 'Search by service, business, employee...',
                 hintStyle: TextStyle(
-                    fontSize: 14,
-                    color: dark ? Colors.grey[500] : Colors.grey[400]),
+                  fontSize: 14,
+                  color: dark ? Colors.grey[500] : Colors.grey[400],
+                ),
                 border: InputBorder.none,
                 isDense: true,
                 contentPadding: const EdgeInsets.symmetric(vertical: 14),
@@ -640,8 +676,11 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
           ),
           if (_searchQuery.isNotEmpty)
             IconButton(
-              icon: Icon(Icons.close,
-                  size: 18, color: dark ? Colors.grey[400] : Colors.grey[500]),
+              icon: Icon(
+                Icons.close,
+                size: 18,
+                color: dark ? Colors.grey[400] : Colors.grey[500],
+              ),
               onPressed: () {
                 _searchCtrl.clear();
                 setState(() => _searchQuery = '');
@@ -669,27 +708,35 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
     ];
 
     Widget label(String t, IconData i) => Padding(
-          padding: const EdgeInsets.only(bottom: 6),
-          child: Row(
-            children: [
-              Icon(i, size: 14, color: AppTheme.primary),
-              const SizedBox(width: 6),
-              Text(t,
-                  style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: dark ? Colors.white70 : Colors.grey[800])),
-            ],
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Row(
+        children: [
+          Icon(i, size: 14, color: AppTheme.primary),
+          const SizedBox(width: 6),
+          Text(
+            t,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: dark ? Colors.white70 : Colors.grey[800],
+            ),
           ),
-        );
+        ],
+      ),
+    );
 
-    Widget pillRow(List<(String, String, IconData)> opts, String selected,
-        void Function(String) onPick) {
+    Widget pillRow(
+      List<(String, String, IconData)> opts,
+      String selected,
+      void Function(String) onPick,
+    ) {
       final children = <Widget>[];
       for (var i = 0; i < opts.length; i++) {
         if (i > 0) children.add(const SizedBox(width: 8));
         final o = opts[i];
-        children.add(_pill(o.$3, o.$2, selected == o.$1, dark, () => onPick(o.$1)));
+        children.add(
+          _pill(o.$3, o.$2, selected == o.$1, dark, () => onPick(o.$1)),
+        );
       }
       return Row(children: children);
     }
@@ -727,8 +774,13 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
     );
   }
 
-  Widget _pill(IconData icon, String text, bool sel, bool dark,
-      VoidCallback onTap) {
+  Widget _pill(
+    IconData icon,
+    String text,
+    bool sel,
+    bool dark,
+    VoidCallback onTap,
+  ) {
     return Expanded(
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
@@ -741,28 +793,34 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
                 : (dark ? const Color(0xFF2A2A2A) : Colors.white),
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
-                color: sel
-                    ? AppTheme.primary
-                    : (dark ? Colors.grey[800]! : Colors.grey[300]!)),
+              color: sel
+                  ? AppTheme.primary
+                  : (dark ? Colors.grey[800]! : Colors.grey[300]!),
+            ),
           ),
           child: FittedBox(
             fit: BoxFit.scaleDown,
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(icon,
-                    size: 15,
+                Icon(
+                  icon,
+                  size: 15,
+                  color: sel
+                      ? Colors.white
+                      : (dark ? Colors.white70 : Colors.grey[700]),
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  text,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: sel ? FontWeight.w600 : FontWeight.w500,
                     color: sel
                         ? Colors.white
-                        : (dark ? Colors.white70 : Colors.grey[700])),
-                const SizedBox(width: 5),
-                Text(text,
-                    style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: sel ? FontWeight.w600 : FontWeight.w500,
-                        color: sel
-                            ? Colors.white
-                            : (dark ? Colors.white70 : Colors.grey[700]))),
+                        : (dark ? Colors.white70 : Colors.grey[700]),
+                  ),
+                ),
               ],
             ),
           ),
@@ -773,11 +831,11 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
 
   Widget _tabBar(bool dark) {
     Tab t(IconData i, String s) => Tab(
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [Icon(i, size: 16), const SizedBox(width: 6), Text(s)],
-          ),
-        );
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [Icon(i, size: 16), const SizedBox(width: 6), Text(s)],
+      ),
+    );
     return Container(
       decoration: BoxDecoration(
         color: dark ? const Color(0xFF1E1E1E) : Colors.white,
@@ -790,8 +848,10 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
         indicatorColor: AppTheme.primary,
         indicatorWeight: 3,
         labelStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-        unselectedLabelStyle:
-            const TextStyle(fontSize: 13, fontWeight: FontWeight.normal),
+        unselectedLabelStyle: const TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.normal,
+        ),
         tabs: [
           t(Icons.history, 'History (${_filteredHistory.length})'),
           t(Icons.bar_chart_rounded, 'Stats'),
@@ -809,7 +869,7 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
       maxContentWidth: _kMaxContentWidth,
       items: _filteredHistory,
       isDark: dark,
-      onRefresh: _loadHistory,
+      onRefresh: () => _loadHistory(showLoader: false),
       emptyText: _searchQuery.isNotEmpty
           ? 'No history found matching "$_searchQuery"'
           : 'No booking history yet',
@@ -852,16 +912,16 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
 
     final serviceName =
         booking['service_name']?.toString() ?? 'Unknown Service';
-    final salonName = booking['salon_name']?.toString() ?? 'Unknown Salon';
-    final barberName = booking['barber_name']?.toString() ?? 'Unknown Barber';
+    final salonName = booking['salon_name']?.toString() ?? 'Unknown Business';
+    final barberName = booking['barber_name']?.toString() ?? 'Unknown Employee';
     final displayDate = booking['display_date']?.toString() ?? '';
     final price = booking['price'] as double? ?? 0;
     final duration = booking['duration'] as int? ?? 30;
     final bookingNumber = booking['booking_number']?.toString() ?? '';
     final currencyCode =
         booking['currency_code']?.toString() ?? _kDefaultCurrency;
-    final exchangeRate =
-        (booking['exchange_rate_at_booking'] as num?)?.toDouble();
+    final exchangeRate = (booking['exchange_rate_at_booking'] as num?)
+        ?.toDouble();
 
     final showApprox = _showApprox(currencyCode, exchangeRate);
     final userAmount = showApprox ? price * exchangeRate! : null;
@@ -873,7 +933,10 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: statusColor.withValues(alpha: 0.55), width: 1.4),
+        side: BorderSide(
+          color: statusColor.withValues(alpha: 0.55),
+          width: 1.4,
+        ),
       ),
       child: InkWell(
         onTap: () => _viewBookingDetails(booking),
@@ -891,7 +954,9 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
                     children: [
                       Container(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 4),
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
                         decoration: BoxDecoration(
                           color: statusColor.withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(12),
@@ -935,8 +1000,11 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
                           borderRadius: BorderRadius.circular(12),
                           image: booking['salon_logo'] != null
                               ? DecorationImage(
-                                  image: NetworkImage(booking['salon_logo']),
+                                  image: NetworkImage(
+                                    booking['salon_logo'].toString(),
+                                  ),
                                   fit: BoxFit.cover,
+                                  onError: (_, _) {},
                                 )
                               : null,
                         ),
@@ -974,8 +1042,9 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
                               salonName,
                               style: TextStyle(
                                 fontSize: 13,
-                                color:
-                                    isDark ? Colors.white60 : Colors.grey[600],
+                                color: isDark
+                                    ? Colors.white60
+                                    : Colors.grey[600],
                               ),
                               overflow: TextOverflow.ellipsis,
                               maxLines: 1,
@@ -1017,7 +1086,9 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
                     children: [
                       Container(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 4),
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
                         decoration: BoxDecoration(
                           color: Colors.green.withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(12),
@@ -1025,8 +1096,11 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Icon(Icons.attach_money,
-                                size: 14, color: Colors.green),
+                            const Icon(
+                              Icons.attach_money,
+                              size: 14,
+                              color: Colors.green,
+                            ),
                             const SizedBox(width: 4),
                             Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1058,7 +1132,9 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
                       const SizedBox(width: 8),
                       Container(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 4),
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
                         decoration: BoxDecoration(
                           color: Colors.blue.withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(12),
@@ -1066,8 +1142,11 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Icon(Icons.timer,
-                                size: 14, color: Colors.blue),
+                            const Icon(
+                              Icons.timer,
+                              size: 14,
+                              color: Colors.blue,
+                            ),
                             const SizedBox(width: 4),
                             Text(
                               '$duration min',
@@ -1143,7 +1222,7 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
     }
 
     return RefreshIndicator(
-      onRefresh: _loadHistory,
+      onRefresh: () => _loadHistory(showLoader: false),
       color: AppTheme.primary,
       child: scroller,
     );
@@ -1168,9 +1247,11 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
             value: _formatUserPrice(_totalSpent),
             icon: Icons.attach_money,
             color: Colors.green,
-            subtitle: _userCurrencyCode != _kDefaultCurrency
-                ? 'in $_userCurrencyCode'
-                : null,
+            subtitle: _spentSkipped > 0
+                ? 'in $_userCurrencyCode • excludes $_spentSkipped without a rate'
+                : (_userCurrencyCode != _kDefaultCurrency
+                      ? 'in $_userCurrencyCode'
+                      : null),
           ),
         ),
       ],
@@ -1336,8 +1417,9 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
                               date,
                               style: TextStyle(
                                 fontSize: 12,
-                                color:
-                                    isDark ? Colors.white60 : Colors.grey[500],
+                                color: isDark
+                                    ? Colors.white60
+                                    : Colors.grey[500],
                               ),
                             ),
                           ],
@@ -1345,7 +1427,9 @@ class _CustomerHistoryScreenState extends State<CustomerHistoryScreen>
                       ),
                       Container(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 2),
+                          horizontal: 8,
+                          vertical: 2,
+                        ),
                         decoration: BoxDecoration(
                           color: statusColor.withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(12),
@@ -1516,18 +1600,16 @@ class _BookingDetailsSheet extends StatelessWidget {
         (booking['discount_amount'] as num?)?.toDouble() ?? 0;
     final services = (booking['services'] as List?) ?? [];
     final currencyCode = booking['currency_code']?.toString() ?? 'LKR';
-    final exchangeRate =
-        (booking['exchange_rate_at_booking'] as num?)?.toDouble();
+    final exchangeRate = (booking['exchange_rate_at_booking'] as num?)
+        ?.toDouble();
 
-    final showApprox = exchangeRate != null &&
+    final showApprox =
+        exchangeRate != null &&
         exchangeRate > 0 &&
         currencyCode != userCurrencyCode;
 
     String formatPrice(dynamic value) {
-      return currencyService.format(
-        price: value,
-        currencyCode: currencyCode,
-      );
+      return currencyService.format(price: value, currencyCode: currencyCode);
     }
 
     String formatUserPrice(dynamic value) {
@@ -1595,8 +1677,11 @@ class _BookingDetailsSheet extends StatelessWidget {
                       borderRadius: BorderRadius.circular(16),
                       image: booking['salon_logo'] != null
                           ? DecorationImage(
-                              image: NetworkImage(booking['salon_logo']),
+                              image: NetworkImage(
+                                booking['salon_logo'].toString(),
+                              ),
                               fit: BoxFit.cover,
+                              onError: (_, _) {},
                             )
                           : null,
                     ),
@@ -1704,7 +1789,7 @@ class _BookingDetailsSheet extends StatelessWidget {
                     _buildDetailRow(
                       context,
                       icon: Icons.person,
-                      label: 'Barber',
+                      label: 'Employee',
                       value: barberName,
                     ),
                     _buildDetailRow(
@@ -1740,8 +1825,9 @@ class _BookingDetailsSheet extends StatelessWidget {
                         final variantLabel =
                             s['variant_label']?.toString() ?? '';
 
-                        final sDisplayPrice =
-                            sDiscount > 0 ? sFinal : sOriginal;
+                        final sDisplayPrice = sDiscount > 0
+                            ? sFinal
+                            : sOriginal;
                         final sUserAmount = showApprox
                             ? sDisplayPrice * exchangeRate
                             : null;
@@ -1824,8 +1910,8 @@ class _BookingDetailsSheet extends StatelessWidget {
                                       color: sDiscount > 0
                                           ? Colors.green
                                           : (isDark
-                                              ? Colors.white70
-                                              : Colors.black87),
+                                                ? Colors.white70
+                                                : Colors.black87),
                                     ),
                                   ),
                                   if (sUserAmount != null)
@@ -1874,7 +1960,7 @@ class _BookingDetailsSheet extends StatelessWidget {
                       valueColor: Colors.green,
                       subtitle: showApprox
                           ? '≈ ${formatUserPrice(price * exchangeRate)} '
-                              'in $userCurrencyCode'
+                                'in $userCurrencyCode'
                           : null,
                     ),
 
@@ -1952,7 +2038,8 @@ class _BookingDetailsSheet extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w500,
-                    color: valueColor ??
+                    color:
+                        valueColor ??
                         (isDark ? Colors.white : Colors.grey[800]),
                   ),
                 ),
