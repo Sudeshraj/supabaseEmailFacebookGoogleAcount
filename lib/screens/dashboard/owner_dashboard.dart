@@ -3080,9 +3080,10 @@ class _OwnerDashboardState extends State<OwnerDashboard>
   // ✅ STEP FLOW
   // ============================================================
 
-  /// ✅ Shows ONLY the next setup step: the guide (image) + one animated button.
-  Widget _buildStepFlow() {
-    final steps = <
+  /// ✅ The 5 setup steps (single source of truth for the guide + the list).
+  List<({String key, String label, bool done, bool locked, VoidCallback onTap})>
+  _setupSteps() {
+    return <
       ({String key, String label, bool done, bool locked, VoidCallback onTap})
     >[
       (
@@ -3121,142 +3122,194 @@ class _OwnerDashboardState extends State<OwnerDashboard>
         onTap: _viewSalonHolidays,
       ),
     ];
+  }
+
+  /// ✅ Layout: guide image | "Follow this step" (middle) | step bar (right).
+  ///  - Bar fills from the BOTTOM up (step 1 at the bottom, step 5 on top).
+  ///  - The pending step's text pulses (no separate button anymore).
+  ///  - Image top == bar top; "Follow this step" sits a little above step 5.
+  ///  - Sizes scale for small phones, normal phones and web.
+  Widget _buildStepFlow() {
+    final steps = _setupSteps();
 
     final nextIdx = steps.indexWhere((s) => !s.done && !s.locked);
     if (nextIdx < 0) return const SizedBox.shrink();
 
-    final step = steps[nextIdx];
     final isDark = context.isDarkMode;
-    final videoUrl = _setupVideos[step.key];
+    final currentVideo = _setupVideos[steps[nextIdx].key];
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 440),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                children: [
-                  // ✅ Guide pointing at the button
-                  Image.asset(
-                    'assets/images/setup_guide.webp',
-                    height: 250,
-                    fit: BoxFit.contain,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Follow this step 👇',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                            color: isDark
-                                ? Colors.white
-                                : const Color(0xFF1A1A1A),
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        _buildStepLabel(
-                          number: nextIdx + 1,
-                          hint: 'Click here',
-                          isDark: isDark,
-                        ),
-                        const SizedBox(height: 6),
-                        // ✅ The only animated element
-                        ScaleTransition(
-                          scale: _pulseAnim,
-                          child: _buildStepButton(
-                            text: step.label,
-                            onTap: step.onTap,
-                          ),
-                        ),
-                        // ✅ Help video for this step (hidden until a link exists)
-                        if (videoUrl != null) ...[
-                          const SizedBox(height: 10),
-                          TextButton.icon(
-                            onPressed: () => _openSetupVideo(videoUrl),
-                            icon: const Icon(
-                              Icons.play_circle_fill,
-                              color: Color(0xFFFF0000),
-                              size: 24,
-                            ),
-                            label: const Text('Watch how on YouTube'),
-                            style: TextButton.styleFrom(
-                              foregroundColor: isDark
-                                  ? Colors.white
-                                  : const Color(0xFF1A1A1A),
-                            ),
-                          ),
-                        ],
-                      ],
+          constraints: const BoxConstraints(maxWidth: 520),
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+            decoration: BoxDecoration(
+              color: isDark
+                  ? const Color(0xFF1E1E1E)
+                  : Color.alphaBlend(
+                      AppTheme.primary.withValues(alpha: 0.04),
+                      Colors.white,
                     ),
-                  ),
-                  const SizedBox(width: 10),
-                  // ✅ Vertical progress: fills as steps are completed
-                  _buildStepProgressBar(total: steps.length, isDark: isDark),
-                ],
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(
+                color: AppTheme.primary.withValues(alpha: isDark ? 0.35 : 0.22),
               ),
-            ],
+              boxShadow: [
+                BoxShadow(
+                  color: AppTheme.primary.withValues(alpha: isDark ? 0.15 : 0.10),
+                  blurRadius: 18.0,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
+            child: LayoutBuilder(
+            builder: (context, constraints) {
+              final w = constraints.maxWidth;
+              final compact = w < 300;
+              final wide = w >= 450;
+
+              final rowH = compact ? 42.0 : (wide ? 50.0 : 46.0);
+              const gap = 4.0;
+              final listW = compact ? 122.0 : (wide ? 172.0 : 144.0);
+              final fontSize = compact ? 12.0 : (wide ? 14.5 : 13.0);
+              final headerFont = compact ? 13.0 : (wide ? 17.0 : 15.0);
+
+              const headerH = 30.0; // space above step 5 for the heading
+              const counterH = 20.0;
+              final rowsH = rowH * steps.length + gap * (steps.length - 1);
+
+              return SizedBox(
+                height: headerH + rowsH + counterH,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // ✅ Image: top aligned with the bar, same height as the rows
+                    Flexible(
+                      flex: 3,
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: headerH),
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: Image.asset(
+                            'assets/images/setup_guide.webp',
+                            height: rowsH,
+                            fit: BoxFit.contain,
+                          ),
+                        ),
+                      ),
+                    ),
+                    // ✅ Middle: one-line heading on top (centered) and the
+                    //    "Step N" label centered between image and bar.
+                    Expanded(
+                      flex: 3,
+                      child: SizedBox(
+                        height: headerH + rowsH + counterH,
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            Positioned(
+                              top: 0,
+                              left: 0,
+                              right: 0,
+                              height: headerH,
+                              child: OverflowBox(
+                                alignment: Alignment.center,
+                                minWidth: 0,
+                                maxWidth: double.infinity,
+                                child: Text(
+                                  'Follow this step 👇',
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: headerFont,
+                                    fontWeight: FontWeight.bold,
+                                    color: isDark
+                                        ? Colors.white
+                                        : const Color(0xFF1A1A1A),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            Positioned(
+                              top: headerH,
+                              left: 0,
+                              right: 0,
+                              height: rowsH,
+                              child: Center(
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      _buildStepLabel(
+                                        number: nextIdx + 1,
+                                        isDark: isDark,
+                                        fontSize: headerFont + 1,
+                                      ),
+                                      // ✅ Pending step's video link lives HERE
+                                      //    (not inside the pulsing step text)
+                                      if (currentVideo != null) ...[
+                                        const SizedBox(height: 10),
+                                        _buildVideoLink(
+                                          url: currentVideo,
+                                          isDark: isDark,
+                                          large: true,
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    // ✅ Step bar (right)
+                    SizedBox(
+                      width: listW,
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: headerH),
+                        child: _buildStepProgress(
+                          steps: steps,
+                          nextIdx: nextIdx,
+                          isDark: isDark,
+                          rowH: rowH,
+                          gap: gap,
+                          fontSize: fontSize,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
           ),
         ),
       ),
     );
   }
 
-  /// One segment per step, filled from the bottom up.
-  Widget _buildStepProgressBar({required int total, required bool isDark}) {
-    const green = Color(0xFF22C55E);
-    final empty = isDark ? Colors.white12 : const Color(0xFFE5E7EB);
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        for (var i = total - 1; i >= 0; i--)
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 500),
-            curve: Curves.easeOut,
-            width: 12,
-            height: 40,
-            margin: const EdgeInsets.only(bottom: 4),
-            decoration: BoxDecoration(
-              color: i < _completedSteps ? green : empty,
-              borderRadius: BorderRadius.circular(99),
-            ),
-          ),
-        const SizedBox(height: 4),
-        Text(
-          '$_completedSteps/$total',
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w700,
-            color: isDark ? Colors.white70 : const Color(0xFF4B5563),
-          ),
-        ),
-      ],
-    );
-  }
-
+  /// Compact "Step N" tag (scales down on small screens).
   Widget _buildStepLabel({
     required int number,
-    required String hint,
     required bool isDark,
+    required double fontSize,
   }) {
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 8, 18, 8),
+      padding: const EdgeInsets.fromLTRB(8, 6, 10, 6),
       decoration: BoxDecoration(
         color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
         borderRadius: BorderRadius.circular(8),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.08),
-            blurRadius: 12.0,
-            offset: const Offset(0, 3),
+            blurRadius: 10.0,
+            offset: const Offset(0, 2),
           ),
         ],
       ),
@@ -3265,21 +3318,122 @@ class _OwnerDashboardState extends State<OwnerDashboard>
         decoration: const BoxDecoration(
           border: Border(left: BorderSide(color: AppTheme.primary, width: 3)),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Step $number',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w700,
-                color: isDark ? Colors.white : const Color(0xFF1A1A1A),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            'Step $number',
+            maxLines: 1,
+            style: TextStyle(
+              fontSize: fontSize,
+              fontWeight: FontWeight.w700,
+              color: isDark ? Colors.white : const Color(0xFF1A1A1A),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Step 5 on top ... step 1 at the bottom. The bar fills from the bottom.
+  /// Each row: [text (+ tiny video link)] [bar segment].
+  Widget _buildStepProgress({
+    required List<_Step> steps,
+    required int nextIdx,
+    required bool isDark,
+    required double rowH,
+    required double gap,
+    required double fontSize,
+  }) {
+    const green = Color(0xFF22C55E);
+    final emptyBar = isDark ? Colors.white12 : const Color(0xFFE5E7EB);
+    final titleColor = isDark ? Colors.white : const Color(0xFF1A1A1A);
+    final mutedColor = isDark ? Colors.white38 : const Color(0xFF9CA3AF);
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var i = steps.length - 1; i >= 0; i--)
+          Padding(
+            padding: EdgeInsets.only(bottom: i == 0 ? 0 : gap),
+            child: SizedBox(
+              height: rowH,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    child: _buildStepRowText(
+                      index: i,
+                      step: steps[i],
+                      isCurrent: i == nextIdx,
+                      green: green,
+                      titleColor: titleColor,
+                      mutedColor: mutedColor,
+                      isDark: isDark,
+                      fontSize: fontSize,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 500),
+                    curve: Curves.easeOut,
+                    width: 8,
+                    decoration: BoxDecoration(
+                      color: steps[i].done
+                          ? green
+                          : (i == nextIdx ? AppTheme.primary : emptyBar),
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                  ),
+                ],
               ),
             ),
+          ),
+        const SizedBox(height: 4),
+        Align(
+          alignment: Alignment.centerRight,
+          child: Text(
+            '$_completedSteps/${steps.length}',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: isDark ? Colors.white70 : const Color(0xFF4B5563),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Small, separate tap target for the YouTube help video.
+  Widget _buildVideoLink({
+    required String url,
+    required bool isDark,
+    bool large = false,
+  }) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: () => _openSetupVideo(url),
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: large ? 10 : 4,
+          vertical: large ? 6 : 2,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.play_circle_fill,
+              size: large ? 20 : 14,
+              color: const Color(0xFFFF0000),
+            ),
+            const SizedBox(width: 4),
             Text(
-              hint,
+              large ? 'Watch video' : 'Video',
+              maxLines: 1,
               style: TextStyle(
-                fontSize: 12,
+                fontSize: large ? 12.5 : 10.5,
+                fontWeight: FontWeight.w600,
                 color: isDark ? Colors.white70 : const Color(0xFF4B5563),
               ),
             ),
@@ -3289,58 +3443,113 @@ class _OwnerDashboardState extends State<OwnerDashboard>
     );
   }
 
-  Widget _buildStepButton({required String text, required VoidCallback onTap}) {
-    final radius = BorderRadius.circular(99);
+  /// One bar row's text.
+  ///  - Pending step: ONLY the pulsing text (tap -> opens the screen).
+  ///    Its video link is shown under the "Step N" label instead.
+  ///  - Other steps: text + a small gap + a separate "Video" tap target.
+  Widget _buildStepRowText({
+    required int index,
+    required _Step step,
+    required bool isCurrent,
+    required Color green,
+    required Color titleColor,
+    required Color mutedColor,
+    required bool isDark,
+    required double fontSize,
+  }) {
+    final videoUrl = isCurrent ? null : _setupVideos[step.key];
+    final Color textColor = step.done
+        ? green
+        : (step.locked
+              ? mutedColor
+              : (isCurrent ? AppTheme.primary : titleColor));
 
-    return Container(
-      padding: const EdgeInsets.all(8),
-      decoration: BoxDecoration(
-        color: AppTheme.primary.withValues(alpha: 0.1),
-        borderRadius: radius,
-        boxShadow: [
-          BoxShadow(
-            color: AppTheme.primary.withValues(alpha: 0.18),
-            blurRadius: 24.0,
-            offset: const Offset(0, 8),
-          ),
-        ],
+    final label = Text(
+      '${index + 1}. ${step.label}',
+      maxLines: 1,
+      style: TextStyle(
+        fontSize: fontSize,
+        fontWeight: isCurrent ? FontWeight.w800 : FontWeight.w600,
+        color: textColor,
       ),
-      child: Material(
-        color: AppTheme.primary,
-        borderRadius: radius,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: radius,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    text.toUpperCase(),
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  const Icon(
-                    Icons.arrow_forward_ios_rounded,
-                    size: 14,
-                    color: Colors.white,
-                  ),
-                ],
-              ),
+    );
+
+    void openStep() {
+      if (step.locked) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text('Finish the previous step first.'),
+              duration: Duration(seconds: 2),
+            ),
+          );
+        return;
+      }
+      step.onTap();
+    }
+
+    Widget textTarget;
+    if (isCurrent) {
+      // ✅ The pending step is the only animated element
+      textTarget = ScaleTransition(
+        scale: _pulseAnim,
+        alignment: Alignment.centerRight,
+        child: Material(
+          color: AppTheme.primary.withValues(alpha: isDark ? 0.2 : 0.1),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+            side: BorderSide(color: AppTheme.primary.withValues(alpha: 0.35)),
+          ),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: openStep,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              child: label,
             ),
           ),
+        ),
+      );
+    } else {
+      textTarget = InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: openStep,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+          child: label,
+        ),
+      );
+    }
+
+    return Align(
+      alignment: Alignment.centerRight,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerRight,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            textTarget,
+            if (videoUrl != null) ...[
+              const SizedBox(height: 3), // small gap: no accidental taps
+              _buildVideoLink(url: videoUrl, isDark: isDark),
+            ],
+          ],
         ),
       ),
     );
   }
 }
+
+typedef _Step = ({
+  String key,
+  String label,
+  bool done,
+  bool locked,
+  VoidCallback onTap,
+});
 
 // ============================================================
 // ✅ Small data holders for the responsive Management section
