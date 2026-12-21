@@ -3284,8 +3284,9 @@ class _SalonHoursNote extends StatelessWidget {
     final o = _minOfDay(salonOpen!);
     final c = _minOfDay(salonClose!, isEnd: true);
 
-    if (e <= s)
+    if (e <= s) {
       return const SizedBox.shrink(); // invalid range: handled on save
+    }
     if (s >= o && e <= c) return const SizedBox.shrink(); // inside: fine
 
     final bool completelyOutside = e <= o || s >= c;

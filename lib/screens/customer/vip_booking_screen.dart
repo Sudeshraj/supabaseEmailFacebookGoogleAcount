@@ -53,6 +53,14 @@ import 'package:flutter_application_1/screens/subscription/widgets/pro_gate.dart
 //    are shown; if they can not be loaded the customer gets an error
 //    instead of slots in the wrong timezone.
 // =====================================================================
+/// A booking failure whose message is safe to show to the customer.
+class _BookingFailure implements Exception {
+  final String message;
+  const _BookingFailure(this.message);
+  @override
+  String toString() => message;
+}
+
 class VIPBookingScreen extends StatefulWidget {
   final Map<String, dynamic>? initialSalon;
   const VIPBookingScreen({super.key, this.initialSalon});
@@ -144,6 +152,15 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
   // Step 6: Confirm
   bool _isBooking = false;
   bool _isInitialized = false;
+
+  // load / race guards
+  int _salonSearchSeq = 0;
+  bool _salonsLoadError = false;
+  bool _isSelectingSalon = false;
+  bool _serviceLoadFailed = false;
+  int _holidaySeq = 0;
+  int _barberSeq = 0;
+  bool _barbersLoadError = false;
 
   Map<String, dynamic>? _appliedOffer;
   Set<int> offerServiceIds = {};
@@ -727,43 +744,45 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
   /// Load salon timezone + currency + exchange rate.
   /// _salonSettingsLoaded becomes true ONLY when the salon row was read, so
   /// slots are never built in a guessed timezone.
-  Future<void> _loadSalonSettings() async {
-    if (_selectedSalon == null) return;
+  Future<bool> _loadSalonSettings() async {
+    if (_selectedSalon == null) return false;
+    final salonId = _selectedSalon!['id'];
 
     try {
-      final salonId = _selectedSalon!['id'] as int;
       final response = await supabase
           .from('salons')
           .select('timezone, currency_code')
           .eq('id', salonId)
           .maybeSingle();
 
-      if (!mounted) return;
+      // the customer picked another business meanwhile
+      if (!mounted || _selectedSalon?['id'] != salonId) return false;
 
-      if (response != null) {
-        final tz = response['timezone'] as String?;
-        final curr = response['currency_code'] as String?;
+      if (response == null) return false;
+      final tz = response['timezone'] as String?;
+      final curr = response['currency_code'] as String?;
 
-        setState(() {
-          if (tz != null && tz.isNotEmpty) {
-            _selectedSalonTimezone = tz;
-            _salonSettingsLoaded = true;
-          }
-          if (curr != null && curr.isNotEmpty) {
-            _salonCurrencyCode = curr;
-          }
-        });
+      setState(() {
+        if (tz != null && tz.isNotEmpty) {
+          _selectedSalonTimezone = tz;
+          _salonSettingsLoaded = true;
+        }
+        if (curr != null && curr.isNotEmpty) {
+          _salonCurrencyCode = curr;
+        }
+      });
 
-        debugPrint(
-          '✅ [VIP] Salon settings loaded: TZ=$_selectedSalonTimezone, '
-          'Currency=$_salonCurrencyCode',
-        );
+      debugPrint(
+        '✅ [VIP] Salon settings loaded: TZ=$_selectedSalonTimezone, '
+        'Currency=$_salonCurrencyCode',
+      );
 
-        // Load exchange rate for this salon → user currency
-        await _loadExchangeRate();
-      }
+      // Load exchange rate for this salon → user currency
+      await _loadExchangeRate();
+      return _salonSettingsLoaded;
     } catch (e) {
       debugPrint('❌ [VIP] Error loading salon settings: $e');
+      return false;
     }
   }
 
@@ -841,6 +860,14 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
       _scheduleReevaluateOffers();
       _allTimeSlots = [];
       _slotRequestId++;
+      _barberSeq++;
+      _holidaySeq++;
+      _salonSearchSeq++;
+      _isLoadingBarbers = false;
+      _isLoadingServices = false;
+      _barbersLoadError = false;
+      _serviceLoadFailed = false;
+      _isSelectingSalon = false;
       _searchController.clear();
       _searchResults = List.from(_allSalons);
       _isInitialized = false;
@@ -883,6 +910,28 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
     });
     // staff: the salon stays the same, load it again
     if (_staffMode) _initializeScreen();
+  }
+
+  Future<void> _confirmReset() async {
+    if (_isBooking) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Start over?'),
+        content: const Text('Everything you selected so far will be cleared.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Start Over'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted) _resetBooking();
   }
 
   // ==================== STEP 0: SALON ====================
@@ -928,6 +977,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
   Future<void> _loadAllSalons() async {
     setState(() {
       _isLoadingSalons = true;
+      _salonsLoadError = false;
       _allSalons = [];
     });
 
@@ -963,12 +1013,15 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
         _allSalons = [];
         _searchResults = [];
         _isLoadingSalons = false;
+        _salonsLoadError = true;
       });
     }
   }
 
   Future<void> _searchSalons(String query) async {
     _salonSearchDebounce?.cancel();
+
+    final int seq = ++_salonSearchSeq;
 
     if (query.trim().isEmpty) {
       setState(() {
@@ -991,12 +1044,12 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
           },
         );
 
-        if (!mounted) return;
+        if (!mounted || seq != _salonSearchSeq) return;
 
         final found = result != null
             ? await _withSalonTimezones(List<Map<String, dynamic>>.from(result))
             : <Map<String, dynamic>>[];
-        if (!mounted) return;
+        if (!mounted || seq != _salonSearchSeq) return;
 
         setState(() {
           _searchResults = found;
@@ -1004,7 +1057,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
         });
       } catch (e) {
         debugPrint('❌ Search error: $e');
-        if (!mounted) return;
+        if (!mounted || seq != _salonSearchSeq) return;
         setState(() {
           _searchResults = [];
           _isSearching = false;
@@ -1022,18 +1075,46 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
               ? rawId.toInt()
               : int.tryParse(rawId?.toString() ?? '') ?? 0);
     if (salonId <= 0) {
-      _showErrorSnack('Invalid salon selection');
+      _showErrorSnack('Invalid business selection');
       return;
     }
     normalized['id'] = salonId;
 
+    if (_isSelectingSalon) return;
+    _isSelectingSalon = true;
+
+    _barberSeq++;
+    _holidaySeq++;
+    _slotRequestId++;
     setState(() {
       _selectedSalon = normalized;
       _currentStep = 1;
       _servicesLoaded = false;
+      _serviceLoadFailed = false;
       _salonServices = [];
       _selectedServices = [];
       _selectedDate = null;
+      _selectedBarber = null;
+      _selectedSlot = null;
+      _allTimeSlots = [];
+      _blockedParts = [];
+      _slotErrorMessage = null;
+      _slotErrorType = null;
+      _availableBarbers = [];
+      _barberAvailability = {};
+      _barbersLoaded = false;
+      _barbersLoadError = false;
+      _isLoadingBarbers = false;
+      _holidays = {};
+      _holidayNames = {};
+      _openDates = {};
+      _lastBookableDate = null;
+      _scheduleLoaded = false;
+      _calendarSalonId = null;
+      _calendarVersion++;
+      _selectedSalonTimezone = _kDefaultSalonTimezone;
+      _salonCurrencyCode = 'LKR';
+      _exchangeRate = null;
       _salonSettingsLoaded = false;
       _availableOffersPerService.clear();
       _serviceOffers.clear();
@@ -1041,9 +1122,14 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
       _offerOptOut.clear();
     });
 
-    // Load salon settings (timezone + currency + rate) BEFORE services
-    await _loadSalonSettings();
-    await _loadSalonServices();
+    try {
+      // Load salon settings (timezone + currency + rate) BEFORE services
+      await _loadSalonSettings();
+      if (!mounted || _selectedSalon?['id'] != salonId) return;
+      await _loadSalonServices();
+    } finally {
+      _isSelectingSalon = false;
+    }
   }
 
   // ==================== STEP 1: SERVICE ====================
@@ -1051,8 +1137,12 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
   Future<void> _loadSalonServices() async {
     if (_servicesLoaded) return;
     if (_selectedSalon == null) return;
+    final startSalonId = _selectedSalon!['id'];
 
-    setState(() => _isLoadingServices = true);
+    setState(() {
+      _isLoadingServices = true;
+      _serviceLoadFailed = false;
+    });
 
     try {
       final dynamic rawSalonId = _selectedSalon!['id'];
@@ -1072,6 +1162,8 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
           .eq('salon_id', salonId)
           .eq('is_active', true);
 
+      if (!mounted || _selectedSalon?['id'] != startSalonId) return;
+
       if (servicesResponse.isEmpty) {
         if (!mounted) return;
         setState(() {
@@ -1082,7 +1174,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
 
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: const Text('This salon has no services available yet.'),
+            content: const Text('This business has no services available yet.'),
             backgroundColor: Colors.orange.shade700,
             behavior: SnackBarBehavior.floating,
           ),
@@ -1099,6 +1191,8 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
           )
           .inFilter('service_id', serviceIds);
 
+      if (!mounted || _selectedSalon?['id'] != startSalonId) return;
+
       final activeVariants = variantsResponse
           .where((v) => v['is_active'] != false)
           .toList();
@@ -1114,7 +1208,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: const Text(
-              'Services have no active variants. Please contact the salon.',
+              'Services have no active variants. Please contact the business.',
             ),
             backgroundColor: Colors.orange.shade700,
             behavior: SnackBarBehavior.floating,
@@ -1250,7 +1344,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
           .where((s) => (s['variants'] as List).isNotEmpty)
           .toList();
 
-      if (!mounted) return;
+      if (!mounted || _selectedSalon?['id'] != startSalonId) return;
       setState(() {
         _salonServices = servicesList;
         _isLoadingServices = false;
@@ -1262,22 +1356,18 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
       debugPrint('❌ [SERVICE LOAD ERROR] $e');
       debugPrint('   Stack: $stackTrace');
 
-      String errorMsg = 'Failed to load services';
-      if (e is PostgrestException) {
-        errorMsg = 'DB error: ${e.message}';
-      } else {
-        errorMsg = 'Error: ${e.toString().replaceFirst('Exception: ', '')}';
-      }
-
-      if (!mounted) return;
+      if (!mounted || _selectedSalon?['id'] != startSalonId) return;
       setState(() {
         _isLoadingServices = false;
         _servicesLoaded = false;
+        _serviceLoadFailed = true;
       });
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(errorMsg),
+          content: const Text(
+            'Could not load the services. Please check your connection and try again.',
+          ),
           backgroundColor: Colors.red,
           duration: const Duration(seconds: 4),
           behavior: SnackBarBehavior.floating,
@@ -1311,6 +1401,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
         _offerOptOut.remove(key);
         _recalculateTotals();
       });
+      _reevaluateOffers();
       return;
     }
 
@@ -1319,6 +1410,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
         'id': sid,
         'name': serviceName,
         'variant_id': vid,
+        'variant_name': variant['name']?.toString() ?? '',
         'gender': gender,
         'age': age,
         'price': price,
@@ -1370,6 +1462,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
           final double price = (v['price'] as num?)?.toDouble() ?? 0.0;
           final key = _serviceKey(sid, vid);
           if (_availableOffersPerService.containsKey(key)) return;
+          final startSalon = _selectedSalon?['id'];
 
           final offers = await _loadOffersForService(
             sid,
@@ -1377,6 +1470,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
             variantId: vid,
           );
           if (!mounted || offers.isEmpty) return;
+          if (_selectedSalon?['id'] != startSalon) return;
           setState(() => _availableOffersPerService[key] = offers);
         }),
       );
@@ -1470,6 +1564,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
   Future<void> _loadHolidays() async {
     if (_selectedSalon == null) return;
     final salonId = _selectedSalon!['id'] as int;
+    final int holidaySeq = ++_holidaySeq;
 
     if (_calendarSalonId != salonId) {
       setState(() {
@@ -1487,14 +1582,21 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
           .from('salon_holidays')
           .select('holiday_date, name, is_recurring')
           .eq('salon_id', salonId);
-      if (!mounted || _selectedSalon?['id'] != salonId) return;
+      if (!mounted ||
+          _selectedSalon?['id'] != salonId ||
+          holidaySeq != _holidaySeq) {
+        return;
+      }
       setState(() {
         _holidays.clear();
         _holidayNames.clear();
         final year = _todayDate.year;
         for (var holiday in response) {
           // plain salon-local date (no timezone maths)
-          final date = DateTime.parse(holiday['holiday_date']);
+          final date = DateTime.tryParse(
+            holiday['holiday_date']?.toString() ?? '',
+          );
+          if (date == null) continue;
           // a recurring holiday repeats on the same day every year
           final dates = holiday['is_recurring'] == true
               ? [
@@ -1517,7 +1619,11 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
         'get_booking_calendar',
         params: {'p_salon_id': salonId, 'p_is_vip': true},
       );
-      if (!mounted || _selectedSalon?['id'] != salonId) return;
+      if (!mounted ||
+          _selectedSalon?['id'] != salonId ||
+          holidaySeq != _holidaySeq) {
+        return;
+      }
       setState(() {
         _openDates = (calendar['open_dates'] as List)
             .map((d) => DateTime.parse(d.toString()))
@@ -1528,6 +1634,13 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
       });
     } catch (e) {
       debugPrint('Error loading booking calendar: $e');
+      if (mounted &&
+          _selectedSalon?['id'] == salonId &&
+          holidaySeq == _holidaySeq) {
+        _showErrorSnack(
+          'Could not load the available dates. Please try again.',
+        );
+      }
     }
 
     if (!mounted) return;
@@ -1587,8 +1700,11 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
       _isCheckingDate = false;
       _isDateUnavailable = closed;
       _unavailableReason = closed
-          ? 'No barbers working on ${DateFormat('EEEE, MMM dd').format(date)}'
+          ? 'No employees working on ${DateFormat('EEEE, MMM dd').format(date)}'
           : null;
+      _barberSeq++;
+      _isLoadingBarbers = false;
+      _barbersLoadError = false;
       _barbersLoaded = false;
       _availableBarbers = [];
       _barberAvailability = {};
@@ -1682,15 +1798,28 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
   }
 
   Future<void> _loadAvailableBarbers() async {
-    if (_isLoadingBarbers) return;
+    if (_selectedSalon == null) return;
     if (_barbersLoaded && _availableBarbers.isNotEmpty) return;
 
-    setState(() => _isLoadingBarbers = true);
+    // a newer call (date / business changed) makes older answers stale
+    final int seq = ++_barberSeq;
+    final dynamic salonId = _selectedSalon!['id'];
+    final DateTime dateToCheck = _selectedDate ?? _todayDate;
+
+    setState(() {
+      _isLoadingBarbers = true;
+      _barbersLoadError = false;
+    });
+
+    bool stale() =>
+        !mounted ||
+        seq != _barberSeq ||
+        _selectedSalon?['id'] != salonId;
 
     try {
       final user = supabase.auth.currentUser;
       if (user == null) {
-        if (!mounted) return;
+        if (stale()) return;
         setState(() {
           _availableBarbers = [];
           _isLoadingBarbers = false;
@@ -1702,14 +1831,12 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
       final result = await supabase.rpc(
         'get_active_barbers_for_salon',
         params: {
-          'p_salon_id': _selectedSalon!['id'],
-          'p_date': DateFormat(
-            'yyyy-MM-dd',
-          ).format(_selectedDate ?? _todayDate),
+          'p_salon_id': salonId,
+          'p_date': DateFormat('yyyy-MM-dd').format(dateToCheck),
         },
       );
 
-      if (!mounted) return;
+      if (stale()) return;
 
       if (result == null || result.isEmpty) {
         setState(() {
@@ -1720,17 +1847,15 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
         return;
       }
 
-      List<Map<String, dynamic>> barberList = List<Map<String, dynamic>>.from(
-        result,
-      );
+      final List<Map<String, dynamic>> barberList =
+          List<Map<String, dynamic>>.from(result);
 
       for (var i = 0; i < barberList.length; i++) {
         barberList[i]['id'] = barberList[i]['barber_id'];
       }
 
-      final dateToCheck = _selectedDate ?? _todayDate;
-
-      // all barbers are checked in PARALLEL (each check is a few queries)
+      // all employees are checked in PARALLEL (each check is a few queries)
+      final availabilityById = <String, Map<String, dynamic>>{};
       await Future.wait(
         barberList.map((barber) async {
           final String barberId = barber['barber_id'].toString();
@@ -1740,7 +1865,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
             dateToCheck,
           );
 
-          _barberAvailability[barberId] = availability;
+          availabilityById[barberId] = availability;
 
           barber['is_available'] = availability['is_available'];
           barber['unavailable_reason'] = availability['reason'];
@@ -1749,26 +1874,31 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
         }),
       );
 
+      if (stale()) return;
+
       barberList.sort((a, b) {
-        if (a['is_available'] && !b['is_available']) return -1;
-        if (!a['is_available'] && b['is_available']) return 1;
+        if (a['is_available'] == true && b['is_available'] != true) return -1;
+        if (a['is_available'] != true && b['is_available'] == true) return 1;
         final double ra = (a['avg_rating'] as num?)?.toDouble() ?? 0;
         final double rb = (b['avg_rating'] as num?)?.toDouble() ?? 0;
         return rb.compareTo(ra);
       });
 
-      if (!mounted) return;
       setState(() {
+        _barberAvailability = availabilityById;
         _availableBarbers = barberList;
         _isLoadingBarbers = false;
         _barbersLoaded = true;
       });
     } catch (e) {
       debugPrint('❌ Error loading barbers: $e');
-      if (!mounted) return;
+      if (stale()) return;
+      // _barbersLoaded = true stops the automatic retry loop; the customer
+      // taps Retry instead.
       setState(() {
         _isLoadingBarbers = false;
-        _barbersLoaded = false;
+        _barbersLoaded = true;
+        _barbersLoadError = true;
         _availableBarbers = [];
       });
     }
@@ -1780,10 +1910,9 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
   /// (one query per pause in typing, not per keystroke).
   void _scheduleDuplicateCheck() {
     _dupDebounce?.cancel();
-    _dupDebounce = Timer(
-      const Duration(milliseconds: 450),
-      _checkDuplicateBooking,
-    );
+    _dupDebounce = Timer(const Duration(milliseconds: 450), () {
+      if (mounted) _checkDuplicateBooking();
+    });
   }
 
   /// The DB allows ONE active booking (VIP or normal) per customer, per
@@ -1875,7 +2004,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
       if (mounted) {
         setState(() {
           _isLoadingSlots = false;
-          _slotErrorMessage = 'Please select a barber first.';
+          _slotErrorMessage = 'Please select an employee first.';
           _slotErrorType = 'barber';
         });
       }
@@ -1885,7 +2014,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
       if (mounted) {
         setState(() {
           _isLoadingSlots = false;
-          _slotErrorMessage = 'Salon not selected.';
+          _slotErrorMessage = 'Business not selected.';
           _slotErrorType = 'general';
         });
       }
@@ -1928,7 +2057,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
           setState(() {
             _isLoadingSlots = false;
             _slotErrorMessage =
-                'Could not load the salon settings.\n\nPlease check your connection and try again.';
+                'Could not load the business settings.\n\nPlease check your connection and try again.';
             _slotErrorType = 'general';
           });
           return;
@@ -2031,12 +2160,12 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
       switch (status) {
         case 'SALON_CLOSED':
           errorMessage =
-              'Salon is closed on $dayText.\n\nPlease select another date.';
+              'The business is closed on $dayText.\n\nPlease select another date.';
           errorType = 'salon_closed';
           break;
         case 'BARBER_UNAVAILABLE':
           errorMessage =
-              '${_selectedBarber!['full_name']} is not available on $dayText.\n\nPlease select another barber.';
+              '${_selectedBarber!['full_name']} is not available on $dayText.\n\nPlease select another employee.';
           errorType = 'barber';
           break;
         case 'TOO_FAR':
@@ -2054,7 +2183,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
         default:
           if (slots.isEmpty) {
             errorMessage =
-                'No free VIP time on $dayText for your $totalDuration min of services.\n\nPlease try the next day or choose another date or barber.';
+                'No free VIP time on $dayText for your $totalDuration min of services.\n\nPlease try the next day or choose another date or employee.';
             errorType = 'date_full';
           }
       }
@@ -2072,7 +2201,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
       setState(() {
         _isLoadingSlots = false;
         _slotErrorMessage =
-            'Failed to load time slots.\n\nError: ${e.toString().replaceFirst('Exception: ', '')}';
+            'Could not load the time slots.\n\nPlease check your connection and try again.';
         _slotErrorType = 'general';
         _allTimeSlots = [];
         _blockedParts = [];
@@ -2580,7 +2709,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
         setState(() {
           _isLoadingSlots = false;
           _slotErrorMessage =
-              '${savedBarber['full_name'] ?? 'This barber'} is currently unavailable.\n\nPlease try another barber.';
+              '${savedBarber['full_name'] ?? 'This employee'} is currently unavailable.\n\nPlease try another employee.';
           _slotErrorType = 'barber';
         });
         return;
@@ -2608,7 +2737,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
         setState(() {
           _isLoadingSlots = false;
           _slotErrorMessage =
-              '${savedBarber['full_name'] ?? 'This barber'} has no more available days in the next $_kNextDaySearchDays days.\n\nPlease try another barber.';
+              '${savedBarber['full_name'] ?? 'This employee'} has no more available days in the next $_kNextDaySearchDays days.\n\nPlease try another employee.';
           _slotErrorType = 'barber';
         });
         return;
@@ -2633,7 +2762,8 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
       if (!mounted) return;
       setState(() {
         _isLoadingSlots = false;
-        _slotErrorMessage = 'Error: ${e.toString()}';
+        _slotErrorMessage =
+            'Something went wrong. Please check your connection and try again.';
         _slotErrorType = 'general';
       });
     }
@@ -2650,9 +2780,9 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
       case 'NO_SLOT':
         return 'No free time is left for these services on this day.';
       case 'SALON_CLOSED':
-        return 'The salon is closed on this date.';
+        return 'The business is closed on this date.';
       case 'BARBER_UNAVAILABLE':
-        return 'The barber is not available on this date.';
+        return 'The employee is not available on this date.';
       case 'TOO_FAR':
         return 'VIP bookings are not open for this date yet.';
       default:
@@ -2827,7 +2957,9 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
 
     try {
       final user = supabase.auth.currentUser;
-      if (user == null) throw Exception('Please login');
+      if (user == null) {
+        throw const _BookingFailure('Please login again to continue.');
+      }
 
       // VIP booking is a Pro feature: free customers can walk through every
       // step, and are asked to upgrade only here.
@@ -2864,13 +2996,13 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
           .toList();
 
       if (variantIds.isEmpty) {
-        throw Exception(
+        throw const _BookingFailure(
           'No valid services selected. Please go back and select services.',
         );
       }
 
       if (variantIds.length != _selectedServices.length) {
-        throw Exception(
+        throw const _BookingFailure(
           'Some services have invalid variants. Please re-select your services.',
         );
       }
@@ -2976,20 +3108,22 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
         }
 
         if (errorMessage.contains('Pro membership')) {
-          throw Exception(
+          throw const _BookingFailure(
             'VIP booking needs a Pro membership. Upgrade to Pro to book VIP.',
           );
         }
 
-        throw Exception(
-          errorCode.isNotEmpty ? '$errorMessage ($errorCode)' : errorMessage,
-        );
+        debugPrint('VIP booking refused by the server: $errorCode');
+        throw _BookingFailure(errorMessage);
       }
     } catch (e) {
       debugPrint('❌ [VIP] Booking failed: $e');
       if (mounted) {
         _showErrorSnack(
-          'Failed: ${e.toString().replaceFirst('Exception: ', '')}',
+          e is _BookingFailure
+              ? e.message
+              : 'We could not confirm your VIP booking. Please check your '
+                    'bookings before trying again, in case it went through.',
         );
       }
     } finally {
@@ -3271,6 +3405,66 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
     );
   }
 
+  /// "Variant name • Gender Age" (or "Standard" when nothing is set).
+  String _variantLabel(Map<String, dynamic> s) {
+    final name = s['variant_name']?.toString().trim() ?? '';
+    final gender = s['gender']?.toString() ?? '';
+    final age = s['age']?.toString() ?? '';
+    final details = '$gender $age'.trim();
+    if (name.isNotEmpty) return details.isEmpty ? name : '$name • $details';
+    return details.isEmpty ? 'Standard' : details;
+  }
+
+  String _initialOf(String? s, String fallback) {
+    final t = (s ?? '').trim();
+    return t.isEmpty ? fallback : t.substring(0, 1).toUpperCase();
+  }
+
+  Widget _buildServiceLoadError(bool isDark) {
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.cloud_off,
+              size: 72,
+              color: isDark ? Colors.white30 : Colors.grey[300],
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'Could not load the services',
+              style: TextStyle(
+                fontSize: 16,
+                color: isDark ? Colors.white60 : Colors.grey[600],
+              ),
+            ),
+            const SizedBox(height: 16),
+            ElevatedButton.icon(
+              onPressed: () {
+                setState(() => _serviceLoadFailed = false);
+                _loadSalonSettings().then((_) {
+                  if (mounted) _loadSalonServices();
+                });
+              },
+              icon: const Icon(Icons.refresh),
+              label: const Text('Retry'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppTheme.primary,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   IconData _getServiceIcon(String? name) {
     if (name == null) return Icons.content_cut;
     final n = name.toLowerCase();
@@ -3456,6 +3650,17 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
   // BUILD
   // ============================================
 
+  /// Back (AppBar arrow and phone back): one step back, leave on the first
+  /// step. Never while a booking is being sent.
+  void _handleBack() {
+    if (_isBooking) return;
+    if (_currentStep > _firstStep) {
+      setState(() => _currentStep--);
+    } else {
+      Navigator.of(context).maybePop();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final screenWidth = MediaQuery.sizeOf(context).width;
@@ -3502,7 +3707,13 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
     final connectorWidth = isMobile ? 20.0 : 35.0;
     final showLabels = !isMobile;
 
-    return Scaffold(
+    return PopScope(
+      canPop: _currentStep <= _firstStep && !_isBooking,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        _handleBack();
+      },
+      child: Scaffold(
       backgroundColor: isDark ? const Color(0xFF121212) : _bgLight,
       appBar: AppBar(
         title: Text(
@@ -3519,18 +3730,12 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
         centerTitle: _isWeb,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back_ios, color: Colors.white),
-          onPressed: () {
-            if (_currentStep > _firstStep) {
-              setState(() => _currentStep--);
-            } else {
-              Navigator.pop(context);
-            }
-          },
+          onPressed: _handleBack,
         ),
         actions: [
           if (_currentStep > _firstStep)
             TextButton(
-              onPressed: _resetBooking,
+              onPressed: _isBooking ? null : _confirmReset,
               child: Text(
                 'Reset',
                 style: TextStyle(
@@ -3577,6 +3782,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
           },
         ),
       ),
+    ),
     );
   }
 
@@ -3626,10 +3832,10 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
     bool showLabels,
   ) {
     const labels = [
-      'Salon',
+      'Business',
       'Service',
       'Date',
-      'Barber',
+      'Employee',
       'Person',
       'Time',
       'Confirm',
@@ -3802,7 +4008,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
               color: isDark ? Colors.white : Colors.black87,
             ),
             decoration: InputDecoration(
-              hintText: 'Search salons by name or address...',
+              hintText: 'Search businesses by name or address...',
               hintStyle: TextStyle(
                 fontSize: 15,
                 color: isDark ? Colors.white70 : Colors.grey[400],
@@ -3868,7 +4074,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                         CircularProgressIndicator(color: AppTheme.primary),
                         const SizedBox(height: 16),
                         Text(
-                          'Loading salons...',
+                          'Loading businesses...',
                           style: TextStyle(
                             color: isDark ? Colors.white60 : Colors.black87,
                           ),
@@ -3907,7 +4113,9 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
             ),
             const SizedBox(height: 20),
             Text(
-              'No salons available',
+              _salonsLoadError
+                  ? 'Could not load businesses'
+                  : 'No businesses available',
               style: TextStyle(
                 fontSize: 18,
                 color: isDark ? Colors.white60 : Colors.grey[500],
@@ -3915,7 +4123,9 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
             ),
             const SizedBox(height: 8),
             Text(
-              'No active salons found',
+              _salonsLoadError
+                  ? 'Please check your connection and try again'
+                  : 'No active businesses found',
               style: TextStyle(
                 fontSize: 14,
                 color: isDark ? Colors.white70 : Colors.grey[400],
@@ -3955,7 +4165,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
             ),
             const SizedBox(height: 20),
             Text(
-              'No salons found matching "${_searchController.text}"',
+              'No businesses found matching "${_searchController.text}"',
               style: TextStyle(
                 fontSize: 16,
                 color: isDark ? Colors.white60 : Colors.grey[500],
@@ -4017,10 +4227,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                 child: logoUrl == null || logoUrl.isEmpty
                     ? Center(
                         child: Text(
-                          (salon['name'] as String?)
-                                  ?.substring(0, 1)
-                                  .toUpperCase() ??
-                              'S',
+                          _initialOf(salon['name']?.toString(), 'B'),
                           style: TextStyle(
                             fontSize: 28,
                             fontWeight: FontWeight.bold,
@@ -4036,14 +4243,14 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      salon['name'] ?? 'Salon',
+                      salon['name'] ?? 'Business',
                       style: TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.bold,
                         color: isDark ? Colors.white : Colors.black87,
                       ),
                     ),
-                    if (salon['address'] != null)
+                    if ((salon['address']?.toString() ?? '').trim().isNotEmpty)
                       Row(
                         children: [
                           Icon(
@@ -4054,7 +4261,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                           const SizedBox(width: 4),
                           Expanded(
                             child: Text(
-                              salon['address'],
+                              salon['address'].toString(),
                               style: TextStyle(
                                 fontSize: 12,
                                 color: isDark
@@ -4292,6 +4499,8 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
               ? Center(
                   child: CircularProgressIndicator(color: AppTheme.primary),
                 )
+              : _serviceLoadFailed
+              ? _buildServiceLoadError(isDark)
               : tree.isEmpty
               ? Center(
                   child: SingleChildScrollView(
@@ -5029,6 +5238,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                               _offerOptOut.clear();
                               _recalculateTotals();
                             });
+                            _reevaluateOffers();
                             Navigator.pop(context);
                           },
                           child: Text(
@@ -5261,11 +5471,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
   ) {
     final isDark = context.isDarkMode;
     final String serviceName = service['name']?.toString() ?? 'Service';
-    final String gender = service['gender']?.toString() ?? '';
-    final String age = service['age']?.toString() ?? '';
-    final String variantLabel = (gender.isEmpty && age.isEmpty)
-        ? 'Standard'
-        : '$gender $age'.trim();
+    final String variantLabel = _variantLabel(service);
     final double price = (service['price'] as num?)?.toDouble() ?? 0.0;
     final double discount =
         (service['discount_amount'] as num?)?.toDouble() ?? 0;
@@ -5371,6 +5577,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                     _offerOptOut.remove(key);
                   });
                   _recalculateTotals();
+                  _reevaluateOffers();
                 },
                 child: Container(
                   padding: const EdgeInsets.all(6),
@@ -5556,7 +5763,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                                 ),
                               ),
                               Text(
-                                _holidayNames[today] ?? 'Salon is closed today',
+                                _holidayNames[today] ?? 'The business is closed today',
                                 style: TextStyle(
                                   fontSize: 13,
                                   color: isDark
@@ -5696,7 +5903,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                '${selectedHolidayName ?? 'Salon is closed'} ${isSelectedToday ? 'today' : 'on this date'}',
+                                '${selectedHolidayName ?? 'The business is closed'} ${isSelectedToday ? 'today' : 'on this date'}',
                                 style: TextStyle(
                                   color: isDark
                                       ? Colors.red.shade300
@@ -5735,7 +5942,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                         Expanded(
                           child: Text(
                             _unavailableReason ??
-                                '⚠️ No barbers available on this day',
+                                '⚠️ No employees available on this day',
                             style: TextStyle(
                               color: isDark
                                   ? Colors.orange.shade300
@@ -5817,10 +6024,10 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                       : (_holidays.contains(_selectedDate)
                             ? '🚫 Holiday - Not Available'
                             : (_isDateUnavailable
-                                  ? 'No Barbers Available'
+                                  ? 'No Employees Available'
                                   : (_isCheckingDate
                                         ? 'Checking availability...'
-                                        : 'Continue to Barber'))),
+                                        : 'Continue to Employee'))),
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     fontSize: 16,
@@ -5861,7 +6068,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
         final names = closedDays
             .map((d) => DateFormat('EEE').format(DateTime(2024, 1, d)))
             .join(', ');
-        reasons.add('No barbers on $names');
+        reasons.add('No employees on $names');
       }
     }
 
@@ -5949,9 +6156,9 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
         _buildStepTitle(
           isDark,
           Icons.person,
-          'Choose your barber',
+          'Choose your employee',
           _selectedDate == null
-              ? 'Tap a barber to select'
+              ? 'Tap an employee to select'
               : 'Availability on ${DateFormat('EEE, MMM dd').format(_selectedDate!)}',
         ),
         Expanded(
@@ -5974,7 +6181,9 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                         ),
                         const SizedBox(height: 16),
                         Text(
-                          'No barbers available',
+                          _barbersLoadError
+                              ? 'Could not load employees'
+                              : 'No employees available',
                           style: TextStyle(
                             fontSize: 16,
                             color: isDark ? Colors.white60 : Colors.grey[600],
@@ -5988,6 +6197,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                               _isLoadingBarbers = false;
                               _availableBarbers = [];
                               _selectedBarber = null;
+                              _barbersLoadError = false;
                             });
                             _loadAvailableBarbers();
                           },
@@ -5997,7 +6207,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                               borderRadius: BorderRadius.circular(12),
                             ),
                           ),
-                          child: const Text('Refresh'),
+                          child: Text(_barbersLoadError ? 'Retry' : 'Refresh'),
                         ),
                       ],
                     ),
@@ -6028,7 +6238,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
             children: [
               Text(
                 _selectedBarber == null
-                    ? 'Select a Barber'
+                    ? 'Select an Employee'
                     : 'Continue to Person',
                 style: const TextStyle(
                   fontSize: 16,
@@ -6052,10 +6262,11 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
     final availability = _barberAvailability[barber['id']];
     final isAvailable = availability?['is_available'] ?? true;
 
-    final String barberName = barber['full_name']?.toString() ?? 'Barber';
+    final String barberName = barber['full_name']?.toString() ?? 'Employee';
     final String avatarUrl = barber['avatar_url']?.toString() ?? '';
     final double avgRating = (barber['avg_rating'] as num?)?.toDouble() ?? 0.0;
-    final int todayAppointments = barber['today_appointments'] ?? 0;
+    final int todayAppointments =
+        (barber['today_appointments'] as num?)?.toInt() ?? 0;
 
     return Opacity(
       opacity: isAvailable ? 1.0 : 0.6,
@@ -6089,7 +6300,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                       : null,
                   child: avatarUrl.isEmpty
                       ? Text(
-                          barberName.substring(0, 1).toUpperCase(),
+                          _initialOf(barberName, 'E'),
                           style: TextStyle(
                             fontSize: 28,
                             color: AppTheme.primary,
@@ -6668,7 +6879,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  'Salon times: ${_getSalonTimezoneDisplay()}',
+                  'Business times: ${_getSalonTimezoneDisplay()}',
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -6768,7 +6979,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        'Choose your preferred time (salon time)',
+                        'Choose your preferred time (business time)',
                         style: TextStyle(
                           fontSize: 14,
                           color: isDark ? Colors.white60 : Colors.grey[600],
@@ -7187,13 +7398,26 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                 },
                 icon: Icon(Icons.person, size: 18, color: AppTheme.primary),
                 label: Text(
-                  'Try Another Barber',
+                  'Try Another Employee',
                   style: TextStyle(color: AppTheme.primary),
                 ),
               ),
             ],
             if (showGoBack) ...[
               const SizedBox(height: 16),
+              ElevatedButton.icon(
+                onPressed: _loadAvailableSlots,
+                icon: const Icon(Icons.refresh, size: 18),
+                label: const Text('Try Again'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.primary,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(30),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
               TextButton.icon(
                 onPressed: () {
                   setState(() {
@@ -7251,10 +7475,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
               const SizedBox(height: 24),
               ElevatedButton(
                 onPressed: () {
-                  setState(() {
-                    _currentStep = 0;
-                    _resetBooking();
-                  });
+                  _resetBooking();
                 },
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppTheme.primary,
@@ -7282,7 +7503,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
         ? customerName
         : _getChildNameForBooking();
 
-    final salonName = _selectedSalon!['name']?.toString() ?? 'Salon';
+    final salonName = _selectedSalon!['name']?.toString() ?? 'Business';
     final salonAddress = _selectedSalon!['address']?.toString() ?? '';
     final startTime =
         _selectedSlot!['start_time_display']?.toString() ?? '--:--';
@@ -7290,7 +7511,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
     final userStartTime = _selectedSlot!['user_start_time']?.toString();
     final userEndTime = _selectedSlot!['user_end_time']?.toString();
     final hasUserClock = userStartTime != null && userEndTime != null;
-    final barberName = _selectedBarber!['full_name']?.toString() ?? 'Barber';
+    final barberName = _selectedBarber!['full_name']?.toString() ?? 'Employee';
     final barberRating =
         (_selectedBarber!['avg_rating'] as num?)?.toStringAsFixed(1) ?? 'New';
     final totalDuration = _calculateTotalDuration();
@@ -7312,7 +7533,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                 const SizedBox(height: 12),
                 _buildConfirmationTile(
                   Icons.store,
-                  'Salon',
+                  'Business',
                   salonName,
                   salonAddress,
                 ),
@@ -7327,7 +7548,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                           children: [
                             const SizedBox(height: 4),
                             Text(
-                              '$startTime - $endTime (salon time)',
+                              '$startTime - $endTime (business time)',
                               style: TextStyle(
                                 fontSize: 13,
                                 color: isDark
@@ -7374,11 +7595,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                         final finalPrice =
                             (s['final_price'] as num?)?.toDouble() ?? price;
                         final offer = s['offer'] as Map<String, dynamic>?;
-                        final gender = s['gender']?.toString() ?? '';
-                        final age = s['age']?.toString() ?? '';
-                        final details = (gender.isEmpty && age.isEmpty)
-                            ? 'Standard'
-                            : '$gender $age'.trim();
+                        final details = _variantLabel(s);
 
                         return Padding(
                           padding: const EdgeInsets.only(bottom: 8),
@@ -7530,7 +7747,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                 const SizedBox(height: 12),
                 _buildConfirmationTile(
                   Icons.person,
-                  'Barber',
+                  'Employee',
                   barberName,
                   '⭐ $barberRating rating',
                 ),
@@ -7585,7 +7802,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                           const SizedBox(width: 6),
                           Expanded(
                             child: Text(
-                              'Price may change after your service. The barber '
+                              'Price may change after your service. The employee '
                               'can charge extra for additional work, so this '
                               'may not be the final bill. Payment is charged in '
                               '$_salonCurrencyCode.',

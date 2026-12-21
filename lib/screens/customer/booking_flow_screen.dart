@@ -39,6 +39,14 @@ import 'package:flutter_application_1/widgets/staff_booking.dart';
 //  - STAFF MODE (owner / barber, extra 'staff_mode'): salon fixed, books for
 //    a walk-in or account customer (see staff_booking.dart).
 // =====================================================================
+/// A booking failure whose message is safe to show to the customer.
+class _BookingFailure implements Exception {
+  final String message;
+  const _BookingFailure(this.message);
+  @override
+  String toString() => message;
+}
+
 class BookingFlowScreen extends StatefulWidget {
   final Map<String, dynamic>? initialSalon;
   const BookingFlowScreen({super.key, this.initialSalon});
@@ -125,6 +133,18 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
   // Step 6: Confirm
   bool _isBooking = false;
   bool _isInitialized = false;
+
+  // load / race guards
+  int _salonSearchSeq = 0;
+  bool _salonsLoadError = false;
+  bool _isSelectingSalon = false;
+  bool _serviceLoadFailed = false;
+  int _holidaySeq = 0;
+  int _barberSeq = 0;
+  bool _barbersLoadError = false;
+  int _slotSeq = 0;
+  int _dupSeq = 0;
+  Timer? _dupDebounce;
 
   // ==================== BACK BUTTON ====================
   bool _isDiscardDialogOpen = false;
@@ -406,6 +426,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
     _childNameController.dispose();
     _scrollController.dispose();
     _salonSearchDebounce?.cancel();
+    _dupDebounce?.cancel();
     super.dispose();
   }
 
@@ -732,7 +753,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
-              'Salon data is incomplete. Please go back and try again.',
+              'Business data is incomplete. Please go back and try again.',
             ),
             backgroundColor: Colors.red,
             behavior: SnackBarBehavior.floating,
@@ -761,54 +782,74 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       _selectedSalon = normalized;
       _currentStep = startingStep;
       _isInitialized = true;
+      _isLoadingServices = true;
+      _serviceLoadFailed = false;
     });
 
-    // ✅ Load salon timezone + currency + exchange rate FIRST
-    await _loadSalonSettings();
-    await _loadSalonServices();
-    await _applyPreselectedServices();
-    await _loadHolidays();
+    await _loadSalonData(full: true);
     // (cleanup_old_queues is a server-only function: it is run by the
     //  database, not by the app)
   }
 
-  /// ✅ Load salon timezone + currency + exchange rate
-  Future<void> _loadSalonSettings() async {
-    if (_selectedSalon == null) return;
+  /// Settings first (timezone + currency), then services. If the settings
+  /// can not be loaded the booking would be calculated in the wrong timezone,
+  /// so an error + Retry is shown instead of guessing.
+  Future<void> _loadSalonData({bool full = false}) async {
+    final ok = await _loadSalonSettings();
+    if (!mounted) return;
+    if (!ok) {
+      setState(() {
+        _isLoadingServices = false;
+        _serviceLoadFailed = true;
+      });
+      _showErrorSnack('Could not load business details. Please try again.');
+      return;
+    }
+    await _loadSalonServices();
+    if (!mounted) return;
+    if (full) {
+      await _applyPreselectedServices();
+      await _loadHolidays();
+    }
+  }
+
+  /// ✅ Load salon timezone + currency + exchange rate (true = loaded)
+  Future<bool> _loadSalonSettings() async {
+    if (_selectedSalon == null) return true;
+    final dynamic startSalonId = _selectedSalon!['id'];
 
     try {
-      final salonId = _selectedSalon!['id'] as int;
       final response = await supabase
           .from('salons')
           .select('timezone, currency_code')
-          .eq('id', salonId)
+          .eq('id', startSalonId)
           .maybeSingle();
 
-      if (!mounted) return;
+      if (!mounted) return true;
+      if (_selectedSalon?['id'] != startSalonId) return true; // switched
 
-      if (response != null) {
-        final tz = response['timezone'] as String?;
-        final curr = response['currency_code'] as String?;
+      if (response == null) return false;
 
-        setState(() {
-          if (tz != null && tz.isNotEmpty) {
-            _selectedSalonTimezone = tz;
-          }
-          if (curr != null && curr.isNotEmpty) {
-            _salonCurrencyCode = curr;
-          }
-        });
+      final tz = response['timezone'] as String?;
+      final curr = response['currency_code'] as String?;
 
-        debugPrint(
-          '✅ Salon settings loaded: TZ=$_selectedSalonTimezone, '
-          'Currency=$_salonCurrencyCode',
-        );
+      setState(() {
+        _selectedSalonTimezone = (tz != null && tz.isNotEmpty)
+            ? tz
+            : _kDefaultSalonTimezone;
+        _salonCurrencyCode = (curr != null && curr.isNotEmpty) ? curr : 'LKR';
+      });
 
-        // ✅ NEW: Load exchange rate for this salon → user currency
-        await _loadExchangeRate();
-      }
+      debugPrint(
+        '✅ Salon settings loaded: TZ=$_selectedSalonTimezone, '
+        'Currency=$_salonCurrencyCode',
+      );
+
+      await _loadExchangeRate();
+      return true;
     } catch (e) {
       debugPrint('❌ Error loading salon settings: $e');
+      return false;
     }
   }
 
@@ -920,9 +961,43 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       _salonCurrencyCode = 'LKR';
       _exchangeRate = null;
       // Keep _userCurrencyCode as-is (user preference)
+      // stop every running load from writing into the cleared screen
+      _slotSeq++;
+      _barberSeq++;
+      _holidaySeq++;
+      _dupSeq++;
+      _dupDebounce?.cancel();
+      _isLoadingSlots = false;
+      _isLoadingBarbers = false;
+      _isLoadingServices = false;
+      _isCheckingDuplicate = false;
+      _barbersLoadError = false;
+      _serviceLoadFailed = false;
     });
     // staff: the salon stays the same, load it again
     if (_staffMode) _initializeScreen();
+  }
+
+  Future<void> _confirmReset() async {
+    if (_isBooking) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Start over?'),
+        content: const Text('Everything you selected so far will be cleared.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Start Over'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted) _resetBooking();
   }
 
   // ==================== STEP 0: SALON ====================
@@ -930,6 +1005,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
   Future<void> _loadAllSalons() async {
     setState(() {
       _isLoadingSalons = true;
+      _salonsLoadError = false;
       _allSalons = [];
     });
 
@@ -962,12 +1038,14 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
         _allSalons = [];
         _searchResults = [];
         _isLoadingSalons = false;
+        _salonsLoadError = true;
       });
     }
   }
 
   Future<void> _searchSalons(String query) async {
     _salonSearchDebounce?.cancel();
+    final seq = ++_salonSearchSeq;
 
     if (query.trim().isEmpty) {
       setState(() {
@@ -990,7 +1068,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
           },
         );
 
-        if (!mounted) return;
+        if (!mounted || seq != _salonSearchSeq) return;
 
         setState(() {
           _searchResults = result != null
@@ -1000,16 +1078,15 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
         });
       } catch (e) {
         debugPrint('❌ Search error: $e');
-        if (!mounted) return;
-        setState(() {
-          _searchResults = [];
-          _isSearching = false;
-        });
+        if (!mounted || seq != _salonSearchSeq) return;
+        setState(() => _isSearching = false);
+        _showErrorSnack('Search failed. Please try again.');
       }
     });
   }
 
   Future<void> _selectSalon(Map<String, dynamic> salon) async {
+    if (_isSelectingSalon) return;
     final normalized = Map<String, dynamic>.from(salon);
     final dynamic rawId = normalized['id'];
     final int salonId = rawId is int
@@ -1018,15 +1095,18 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
               ? rawId.toInt()
               : int.tryParse(rawId?.toString() ?? '') ?? 0);
     if (salonId <= 0) {
-      _showErrorSnack('Invalid salon selection');
+      _showErrorSnack('Invalid business selection');
       return;
     }
     normalized['id'] = salonId;
 
+    _isSelectingSalon = true;
     setState(() {
       _selectedSalon = normalized;
       _currentStep = 1;
       _servicesLoaded = false;
+      _isLoadingServices = true;
+      _serviceLoadFailed = false;
       _salonServices = [];
       _selectedServices = [];
       _selectedDate = null;
@@ -1034,11 +1114,31 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       _serviceOffers.clear();
       _userOfferChoice.clear();
       _offerOptOut.clear();
+      _discountAmount = 0;
+      _originalTotalPrice = 0;
+      _finalTotalPrice = 0;
+      // nothing of the previously viewed business may stay
+      _selectedSalonTimezone = _kDefaultSalonTimezone;
+      _salonCurrencyCode = 'LKR';
+      _exchangeRate = null;
+      _holidays = {};
+      _holidayNames = {};
+      _scheduleLoaded = false;
+      _workingWeekdays = {};
+      _isDateUnavailable = false;
+      _unavailableReason = null;
+      _barbersLoaded = false;
+      _availableBarbers = [];
+      _selectedBarber = null;
+      _barberAvailability = {};
     });
 
-    // ✅ Load salon settings (timezone + currency + rate) BEFORE services
-    await _loadSalonSettings();
-    await _loadSalonServices();
+    try {
+      // timezone + currency + rate BEFORE the services
+      await _loadSalonData();
+    } finally {
+      _isSelectingSalon = false;
+    }
   }
 
   // ==================== STEP 1: SERVICE ====================
@@ -1046,8 +1146,13 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
   Future<void> _loadSalonServices() async {
     if (_servicesLoaded) return;
     if (_selectedSalon == null) return;
+    if (!mounted) return;
+    final dynamic startSalonId = _selectedSalon!['id'];
 
-    setState(() => _isLoadingServices = true);
+    setState(() {
+      _isLoadingServices = true;
+      _serviceLoadFailed = false;
+    });
 
     try {
       final dynamic rawSalonId = _selectedSalon!['id'];
@@ -1068,7 +1173,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
           .eq('is_active', true);
 
       if (servicesResponse.isEmpty) {
-        if (!mounted) return;
+        if (!mounted || _selectedSalon?['id'] != startSalonId) return;
         setState(() {
           _salonServices = [];
           _isLoadingServices = false;
@@ -1077,7 +1182,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
 
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: const Text('This salon has no services available yet.'),
+            content: const Text('This business has no services available yet.'),
             backgroundColor: Colors.orange.shade700,
             behavior: SnackBarBehavior.floating,
           ),
@@ -1099,7 +1204,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
           .toList();
 
       if (activeVariants.isEmpty) {
-        if (!mounted) return;
+        if (!mounted || _selectedSalon?['id'] != startSalonId) return;
         setState(() {
           _salonServices = [];
           _isLoadingServices = false;
@@ -1109,7 +1214,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: const Text(
-              'Services have no active variants. Please contact the salon.',
+              'Services have no active variants. Please contact the business.',
             ),
             backgroundColor: Colors.orange.shade700,
             behavior: SnackBarBehavior.floating,
@@ -1245,7 +1350,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
           .where((s) => (s['variants'] as List).isNotEmpty)
           .toList();
 
-      if (!mounted) return;
+      if (!mounted || _selectedSalon?['id'] != startSalonId) return;
       setState(() {
         _salonServices = servicesList;
         _isLoadingServices = false;
@@ -1257,27 +1362,14 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       debugPrint('❌ [SERVICE LOAD ERROR] $e');
       debugPrint('   Stack: $stackTrace');
 
-      String errorMsg = 'Failed to load services';
-      if (e is PostgrestException) {
-        errorMsg = 'DB error: ${e.message}';
-      } else {
-        errorMsg = 'Error: ${e.toString().replaceFirst('Exception: ', '')}';
-      }
-
-      if (!mounted) return;
+      if (!mounted || _selectedSalon?['id'] != startSalonId) return;
       setState(() {
         _isLoadingServices = false;
         _servicesLoaded = false;
+        _serviceLoadFailed = true;
       });
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(errorMsg),
-          backgroundColor: Colors.red,
-          duration: const Duration(seconds: 4),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+      _showErrorSnack('Could not load the services. Please try again.');
     }
   }
 
@@ -1306,6 +1398,8 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
         _offerOptOut.remove(key);
         _recalculateTotals();
       });
+      // an offer that was on this line may now fit another line
+      _reevaluateOffers();
       return;
     }
 
@@ -1314,6 +1408,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
         'id': sid,
         'name': serviceName,
         'variant_id': vid,
+        'variant_name': variant['name']?.toString() ?? '',
         'gender': gender,
         'age': age,
         'price': price,
@@ -1354,9 +1449,10 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       }
     }
 
+    final dynamic startSalonId = _selectedSalon?['id'];
     const batchSize = 8;
     for (int i = 0; i < tasks.length; i += batchSize) {
-      if (!mounted) return;
+      if (!mounted || _selectedSalon?['id'] != startSalonId) return;
       final chunk = tasks.skip(i).take(batchSize);
       await Future.wait(
         chunk.map((t) async {
@@ -1373,6 +1469,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
             variantId: vid,
           );
           if (!mounted || offers.isEmpty) return;
+          if (_selectedSalon?['id'] != startSalonId) return;
           setState(() => _availableOffersPerService[key] = offers);
         }),
       );
@@ -1460,30 +1557,40 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
 
   Future<void> _loadHolidays() async {
     if (_selectedSalon == null) return;
+    final dynamic salonId = _selectedSalon!['id'];
+    final seq = ++_holidaySeq;
     try {
       final response = await supabase
           .from('salon_holidays')
           .select('holiday_date, name')
-          .eq('salon_id', _selectedSalon!['id']);
-      if (!mounted) return;
+          .eq('salon_id', salonId);
+      if (!mounted || seq != _holidaySeq) return;
+
+      final newHolidays = <DateTime>{};
+      final newNames = <DateTime, String>{};
+      for (final holiday in response) {
+        final parsed = DateTime.tryParse(
+          holiday['holiday_date']?.toString() ?? '',
+        );
+        if (parsed == null) continue;
+        // plain salon-local date (no timezone maths)
+        final date = DateTime(parsed.year, parsed.month, parsed.day);
+        newHolidays.add(date);
+        final name = holiday['name']?.toString() ?? '';
+        if (name.isNotEmpty) newNames[date] = name;
+      }
       setState(() {
-        _holidays.clear();
-        _holidayNames.clear();
-        for (var holiday in response) {
-          // plain salon-local date (no timezone maths)
-          final date = DateTime.parse(holiday['holiday_date']);
-          _holidays.add(date);
-          _holidayNames[date] = holiday['name'];
-        }
+        _holidays = newHolidays;
+        _holidayNames = newNames;
       });
 
       try {
         final schedules = await supabase
             .from('barber_schedules')
             .select('day_of_week')
-            .eq('salon_id', _selectedSalon!['id'])
+            .eq('salon_id', salonId)
             .eq('is_working', true);
-        if (!mounted) return;
+        if (!mounted || seq != _holidaySeq) return;
         setState(() {
           _workingWeekdays = schedules
               .map<int>((r) => (r['day_of_week'] as num).toInt())
@@ -1492,12 +1599,19 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
         });
       } catch (e) {
         debugPrint('Error loading working weekdays: $e');
-        _scheduleLoaded = false;
+        if (mounted && seq == _holidaySeq) {
+          setState(() => _scheduleLoaded = false);
+        }
       }
 
+      if (!mounted || seq != _holidaySeq) return;
       await _ensureDefaultDate();
     } catch (e) {
       debugPrint('Error loading holidays: $e');
+      if (!mounted || seq != _holidaySeq) return;
+      _showInfoSnack(
+        'Could not load the business holidays. Please make sure the day you pick is open.',
+      );
     }
   }
 
@@ -1567,8 +1681,10 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
         _isCheckingDate = false;
         _isDateUnavailable = schedules.isEmpty;
         _unavailableReason = schedules.isEmpty
-            ? 'No barbers working on ${DateFormat('EEEE').format(date)}'
+            ? 'No employees working on ${DateFormat('EEEE').format(date)}'
             : null;
+        _barberSeq++; // a barber list of another day is now stale
+        _isLoadingBarbers = false;
         _barbersLoaded = false;
         _availableBarbers = [];
         _barberAvailability = {};
@@ -1576,7 +1692,10 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       });
     } catch (e) {
       debugPrint('Error checking date availability: $e');
-      if (mounted) setState(() => _isCheckingDate = false);
+      if (mounted) {
+        setState(() => _isCheckingDate = false);
+        _showInfoSnack('Could not check availability. Please try again.');
+      }
     }
   }
 
@@ -1646,15 +1765,22 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
   }
 
   Future<void> _loadAvailableBarbers() async {
-    if (_isLoadingBarbers) return;
     if (_barbersLoaded && _availableBarbers.isNotEmpty) return;
+    if (_selectedSalon == null) return;
 
-    setState(() => _isLoadingBarbers = true);
+    final seq = ++_barberSeq;
+    final dynamic salonId = _selectedSalon!['id'];
+    final dateToCheck = _selectedDate ?? _todayDate;
+
+    setState(() {
+      _isLoadingBarbers = true;
+      _barbersLoadError = false;
+    });
 
     try {
       final user = supabase.auth.currentUser;
       if (user == null) {
-        if (!mounted) return;
+        if (!mounted || seq != _barberSeq) return;
         setState(() {
           _availableBarbers = [];
           _isLoadingBarbers = false;
@@ -1666,14 +1792,12 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       final result = await supabase.rpc(
         'get_active_barbers_for_salon',
         params: {
-          'p_salon_id': _selectedSalon!['id'],
-          'p_date': DateFormat(
-            'yyyy-MM-dd',
-          ).format(_selectedDate ?? _todayDate),
+          'p_salon_id': salonId,
+          'p_date': DateFormat('yyyy-MM-dd').format(dateToCheck),
         },
       );
 
-      if (!mounted) return;
+      if (!mounted || seq != _barberSeq) return;
 
       if (result == null || result.isEmpty) {
         setState(() {
@@ -1684,27 +1808,29 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
         return;
       }
 
-      List<Map<String, dynamic>> barberList = List<Map<String, dynamic>>.from(
-        result,
-      );
+      final List<Map<String, dynamic>> barberList =
+          List<Map<String, dynamic>>.from(result);
 
-      for (var i = 0; i < barberList.length; i++) {
-        barberList[i]['id'] = barberList[i]['barber_id'];
+      for (final b in barberList) {
+        b['id'] = b['barber_id'];
       }
 
-      final dateToCheck = _selectedDate ?? _todayDate;
+      // all employees are checked at the same time
+      final checks = await Future.wait(
+        barberList.map(
+          (b) => _checkBarberFullAvailability(
+            b['barber_id'].toString(),
+            dateToCheck,
+          ),
+        ),
+      );
 
+      if (!mounted || seq != _barberSeq) return;
+
+      final newAvailability = <String, Map<String, dynamic>>{};
       for (var i = 0; i < barberList.length; i++) {
-        final barber = barberList[i];
-        final barberId = barber['barber_id'];
-
-        final availability = await _checkBarberFullAvailability(
-          barberId,
-          dateToCheck,
-        );
-
-        _barberAvailability[barberId] = availability;
-
+        final availability = checks[i];
+        newAvailability[barberList[i]['barber_id'].toString()] = availability;
         barberList[i]['is_available'] = availability['is_available'];
         barberList[i]['unavailable_reason'] = availability['reason'];
         barberList[i]['has_special_schedule'] =
@@ -1713,23 +1839,30 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       }
 
       barberList.sort((a, b) {
-        if (a['is_available'] && !b['is_available']) return -1;
-        if (!a['is_available'] && b['is_available']) return 1;
-        return (b['avg_rating'] as num).compareTo(a['avg_rating'] as num);
+        final aOk = a['is_available'] == true;
+        final bOk = b['is_available'] == true;
+        if (aOk && !bOk) return -1;
+        if (!aOk && bOk) return 1;
+        final ar = (a['avg_rating'] as num?) ?? 0;
+        final br = (b['avg_rating'] as num?) ?? 0;
+        return br.compareTo(ar);
       });
 
-      if (!mounted) return;
       setState(() {
+        _barberAvailability = newAvailability;
         _availableBarbers = barberList;
         _isLoadingBarbers = false;
         _barbersLoaded = true;
       });
     } catch (e) {
       debugPrint('❌ Error loading barbers: $e');
-      if (!mounted) return;
+      if (!mounted || seq != _barberSeq) return;
+      // _barbersLoaded = true on purpose: the screen would otherwise retry
+      // on every rebuild. The customer taps Retry.
       setState(() {
         _isLoadingBarbers = false;
-        _barbersLoaded = false;
+        _barbersLoaded = true;
+        _barbersLoadError = true;
         _availableBarbers = [];
       });
     }
@@ -1746,26 +1879,34 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
         ? ''
         : (_selectedChildName?.trim() ?? '');
     if (!_isSameAsCustomer && childName.isEmpty) return;
+    final seq = ++_dupSeq;
+    final date = _selectedDate!;
     setState(() => _isCheckingDuplicate = true);
     try {
-      final dateStr = DateFormat('yyyy-MM-dd').format(_selectedDate!);
-      final existing = await supabase
+      final dateStr = DateFormat('yyyy-MM-dd').format(date);
+      final query = supabase
           .from('appointments')
           .select('id')
           .eq('customer_id', user.id)
           .eq('appointment_date', dateStr)
-          .or('child_name.eq.$childName,child_name.is.null')
           .not('status', 'in', '("cancelled","no_show")');
-      if (!mounted) return;
+      // per person: "myself" = no child name, otherwise the typed name.
+      // (the typed name is never put into a filter string)
+      final existing = childName.isEmpty
+          ? await query.or('child_name.is.null,child_name.eq.')
+          : await query.eq('child_name', childName);
+      if (!mounted || seq != _dupSeq) return;
       setState(() {
         _duplicateError = existing.isNotEmpty
-            ? '⚠️ You already have a booking for ${childName.isEmpty ? "yourself" : childName} on ${DateFormat('MMM dd').format(_selectedDate!)}.'
+            ? '⚠️ You already have a booking for ${childName.isEmpty ? "yourself" : childName} on ${DateFormat('MMM dd').format(date)}.'
             : null;
       });
     } catch (e) {
       debugPrint('Error checking duplicate: $e');
     } finally {
-      if (mounted) setState(() => _isCheckingDuplicate = false);
+      if (mounted && seq == _dupSeq) {
+        setState(() => _isCheckingDuplicate = false);
+      }
     }
   }
 
@@ -1778,6 +1919,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                     _selectedChildName!.trim().isNotEmpty));
 
   Future<bool> _validateAndProceed() async {
+    _dupDebounce?.cancel();
     await _checkDuplicateBooking();
     return _duplicateError == null;
   }
@@ -1785,6 +1927,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
   // ==================== STEP 5: TIME SLOT ====================
 
   Future<void> _loadAvailableSlots() async {
+    final seq = ++_slotSeq;
     if (_selectedDate == null) {
       if (mounted) {
         setState(() {
@@ -1799,7 +1942,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       if (mounted) {
         setState(() {
           _isLoadingSlots = false;
-          _slotErrorMessage = 'Please select a barber first.';
+          _slotErrorMessage = 'Please select an employee first.';
           _slotErrorType = 'barber';
         });
       }
@@ -1809,7 +1952,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       if (mounted) {
         setState(() {
           _isLoadingSlots = false;
-          _slotErrorMessage = 'Salon not selected.';
+          _slotErrorMessage = 'Business not selected.';
           _slotErrorType = 'general';
         });
       }
@@ -1821,7 +1964,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       if (mounted) {
         setState(() {
           _isLoadingSlots = false;
-          _slotErrorMessage = 'Barber data incomplete.';
+          _slotErrorMessage = 'Employee data incomplete.';
           _slotErrorType = 'barber';
         });
       }
@@ -1871,7 +2014,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
           )
           .timeout(const Duration(seconds: 15));
 
-      if (!mounted) return;
+      if (!mounted || seq != _slotSeq) return;
       if (result == null) throw Exception('No response');
       final data = result is List && result.isNotEmpty ? result[0] : result;
 
@@ -1881,7 +2024,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       if (conflictType == 'SALON_CLOSED') {
         setState(() {
           _slotErrorMessage =
-              'Salon is closed on $dayText.\n\nPlease select another date.';
+              'The business is closed on $dayText.\n\nPlease select another date.';
           _slotErrorType = 'salon_closed';
           _isLoadingSlots = false;
         });
@@ -1891,7 +2034,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       if (conflictType == 'BARBER_UNAVAILABLE') {
         setState(() {
           _slotErrorMessage =
-              '${_selectedBarber!['full_name']} is not working on $dayText.\n\nPlease select another barber.';
+              '${_selectedBarber!['full_name']} is not working on $dayText.\n\nPlease select another employee.';
           _slotErrorType = 'barber';
           _isLoadingSlots = false;
         });
@@ -1913,7 +2056,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       if (conflictType == 'SALON_NOT_FOUND') {
         setState(() {
           _slotErrorMessage =
-              'This barber is not assigned to the salon.\n\nPlease select another barber.';
+              'This employee is not assigned to this business.\n\nPlease select another employee.';
           _slotErrorType = 'barber';
           _isLoadingSlots = false;
         });
@@ -2004,24 +2147,18 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       // Slot is known now -> apply / remove time-window offers
       _reevaluateOffers();
     } catch (e) {
-      if (!mounted) return;
+      debugPrint('❌ Error loading slots: $e');
+      if (!mounted || seq != _slotSeq) return;
       setState(() {
         _isLoadingSlots = false;
-        _slotErrorMessage =
-            'Failed to load time slots.\n\nError: ${e.toString().replaceFirst('Exception: ', '')}';
+        _slotErrorMessage = e is TimeoutException
+            ? 'The request took too long.\n\nPlease check your connection and try again.'
+            : 'Could not load the available time.\n\nPlease try again.';
         _slotErrorType = 'general';
         _availableSlots = [];
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Error: ${e.toString().replaceFirst('Exception: ', '')}',
-          ),
-          backgroundColor: Colors.red,
-        ),
-      );
     } finally {
-      if (mounted && _isLoadingSlots) {
+      if (mounted && seq == _slotSeq && _isLoadingSlots) {
         setState(() => _isLoadingSlots = false);
       }
     }
@@ -2482,7 +2619,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
         setState(() {
           _isLoadingSlots = false;
           _slotErrorMessage =
-              '${savedBarber['full_name'] ?? 'This barber'} has no more available days in the next $_kNextDaySearchDays days.\n\nPlease try another barber.';
+              '${savedBarber['full_name'] ?? 'This employee'} has no more available days in the next $_kNextDaySearchDays days.\n\nPlease try another employee.';
           _slotErrorType = 'barber';
         });
         return;
@@ -2504,10 +2641,12 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
 
       await _loadAvailableSlots();
     } catch (e) {
+      debugPrint('❌ Error finding the next day: $e');
       if (!mounted) return;
       setState(() {
         _isLoadingSlots = false;
-        _slotErrorMessage = 'Error: ${e.toString()}';
+        _slotErrorMessage =
+            'Could not check the next available day.\n\nPlease try again.';
         _slotErrorType = 'general';
       });
     }
@@ -2535,9 +2674,9 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       case 'NO_SLOT':
         return 'No free time is left for these services on this day.';
       case 'SALON_CLOSED':
-        return 'The salon is closed on this date.';
+        return 'The business is closed on this date.';
       case 'BARBER_UNAVAILABLE':
-        return 'The barber is not available on this date.';
+        return 'The employee is not available on this date.';
       default:
         return 'Please pick the time again.';
     }
@@ -2684,6 +2823,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
 
   Future<void> _confirmBooking() async {
     if (!mounted) return;
+    if (_isBooking) return; // double tap
 
     if (_selectedServices.isEmpty) {
       _showErrorSnack('Please select at least one service');
@@ -2717,7 +2857,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
 
     try {
       final user = supabase.auth.currentUser;
-      if (user == null) throw Exception('Please login to continue');
+      if (user == null) throw const _BookingFailure('Please login to continue');
 
       // ✅ offers may have expired since they were applied: re-check first.
       final oldTotal = _finalTotalPrice;
@@ -2744,10 +2884,10 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       }
 
       if (variantIds.isEmpty) {
-        throw Exception('No valid services selected.');
+        throw const _BookingFailure('No valid services selected.');
       }
       if (variantIds.length != _selectedServices.length) {
-        throw Exception('Some services have invalid variants.');
+        throw const _BookingFailure('Some services have invalid variants.');
       }
 
       final bookingParams = <String, dynamic>{
@@ -2817,7 +2957,8 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
           return;
         }
 
-        throw Exception(code.isNotEmpty ? '$msg ($code)' : msg);
+        debugPrint('Booking refused by the server: $code');
+        throw _BookingFailure(msg);
       }
 
       final queueDisplay =
@@ -2852,24 +2993,37 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       debugPrint('   Stack: $stackTrace');
 
       if (!mounted) return;
-      setState(() {
-        _isBooking = false;
-        _slotErrorMessage =
-            'Booking failed: ${e.toString().replaceFirst('Exception: ', '')}';
-        _slotErrorType = 'general';
-        _currentStep = 5;
-      });
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Booking failed: ${e.toString().replaceFirst('Exception: ', '')}',
+      if (e is _BookingFailure) {
+        // the server answered "no": back to the time step
+        setState(() {
+          _isBooking = false;
+          _slotErrorMessage = 'Booking failed: ${e.message}';
+          _slotErrorType = 'general';
+          _currentStep = 5;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Booking failed: ${e.message}'),
+            backgroundColor: Colors.red,
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 6),
           ),
-          backgroundColor: Colors.red,
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 6),
-        ),
-      );
+        );
+      } else {
+        // no answer (network): the booking may or may not exist, so the
+        // customer stays here and is told to check before trying again
+        setState(() => _isBooking = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Could not confirm your booking. Please check your connection and your bookings list before trying again.',
+            ),
+            backgroundColor: Colors.red,
+            behavior: SnackBarBehavior.floating,
+            duration: Duration(seconds: 7),
+          ),
+        );
+      }
     } finally {
       if (mounted) setState(() => _isBooking = false);
     }
@@ -3153,6 +3307,21 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
     );
   }
 
+  /// "Variant name • Gender Age" (or "Standard" when nothing is set).
+  String _variantLabel(Map<String, dynamic> s) {
+    final name = s['variant_name']?.toString().trim() ?? '';
+    final gender = s['gender']?.toString() ?? '';
+    final age = s['age']?.toString() ?? '';
+    final details = '$gender $age'.trim();
+    if (name.isNotEmpty) return details.isEmpty ? name : '$name • $details';
+    return details.isEmpty ? 'Standard' : details;
+  }
+
+  String _initialOf(String? s, String fallback) {
+    final t = (s ?? '').trim();
+    return t.isEmpty ? fallback : t.substring(0, 1).toUpperCase();
+  }
+
   IconData _getServiceIcon(String? name) {
     if (name == null) return Icons.content_cut;
     final n = name.toLowerCase();
@@ -3417,7 +3586,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
           actions: [
             if (_currentStep > _firstStep)
               TextButton(
-                onPressed: _isBooking ? null : _resetBooking,
+                onPressed: _isBooking ? null : _confirmReset,
                 child: Text(
                   'Reset',
                   style: TextStyle(
@@ -3515,10 +3684,10 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
     bool showLabels,
   ) {
     const labels = [
-      'Salon',
+      'Business',
       'Service',
       'Date',
-      'Barber',
+      'Employee',
       'Person',
       'Time',
       'Confirm',
@@ -3691,7 +3860,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
               color: isDark ? Colors.white : Colors.black87,
             ),
             decoration: InputDecoration(
-              hintText: 'Search salons by name or address...',
+              hintText: 'Search businesses by name or address...',
               hintStyle: TextStyle(
                 fontSize: 15,
                 color: isDark ? Colors.white70 : Colors.grey[400],
@@ -3719,6 +3888,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                             onPressed: () {
                               _searchController.clear();
                               _salonSearchDebounce?.cancel();
+                              _salonSearchSeq++;
                               setState(() {
                                 _searchResults = List.from(_allSalons);
                                 _isSearching = false;
@@ -3757,7 +3927,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                         CircularProgressIndicator(color: AppTheme.primary),
                         const SizedBox(height: 16),
                         Text(
-                          'Loading salons...',
+                          'Loading businesses...',
                           style: TextStyle(
                             color: isDark ? Colors.white60 : Colors.black87,
                           ),
@@ -3796,7 +3966,9 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
             ),
             const SizedBox(height: 20),
             Text(
-              'No salons available',
+              _salonsLoadError
+                  ? 'Could not load businesses'
+                  : 'No businesses available',
               style: TextStyle(
                 fontSize: 18,
                 color: isDark ? Colors.white60 : Colors.grey[500],
@@ -3804,7 +3976,9 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
             ),
             const SizedBox(height: 8),
             Text(
-              'No active salons found',
+              _salonsLoadError
+                  ? 'Please check your connection and try again'
+                  : 'No active businesses found',
               style: TextStyle(
                 fontSize: 14,
                 color: isDark ? Colors.white70 : Colors.grey[400],
@@ -3844,7 +4018,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
             ),
             const SizedBox(height: 20),
             Text(
-              'No salons found matching "${_searchController.text}"',
+              'No businesses found matching "${_searchController.text}"',
               style: TextStyle(
                 fontSize: 16,
                 color: isDark ? Colors.white60 : Colors.grey[500],
@@ -3856,6 +4030,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
               onPressed: () {
                 _searchController.clear();
                 _salonSearchDebounce?.cancel();
+                _salonSearchSeq++;
                 setState(() {
                   _searchResults = List.from(_allSalons);
                   _isSearching = false;
@@ -3904,10 +4079,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                 child: logoUrl == null || logoUrl.isEmpty
                     ? Center(
                         child: Text(
-                          (salon['name'] as String?)
-                                  ?.substring(0, 1)
-                                  .toUpperCase() ??
-                              'S',
+                          _initialOf(salon['name']?.toString(), 'B'),
                           style: TextStyle(
                             fontSize: 28,
                             fontWeight: FontWeight.bold,
@@ -3923,14 +4095,15 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      salon['name'] ?? 'Salon',
+                      salon['name'] ?? 'Business',
                       style: TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.bold,
                         color: isDark ? Colors.white : Colors.black87,
                       ),
                     ),
-                    if (salon['address'] != null)
+                    if (salon['address'] != null &&
+                        salon['address'].toString().isNotEmpty)
                       Row(
                         children: [
                           Icon(
@@ -3941,7 +4114,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                           const SizedBox(width: 4),
                           Expanded(
                             child: Text(
-                              salon['address'],
+                              salon['address'].toString(),
                               style: TextStyle(
                                 fontSize: 12,
                                 color: isDark
@@ -4178,6 +4351,8 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
               ? Center(
                   child: CircularProgressIndicator(color: AppTheme.primary),
                 )
+              : _serviceLoadFailed
+              ? _buildServiceLoadError(isDark)
               : tree.isEmpty
               ? Center(
                   child: SingleChildScrollView(
@@ -4235,6 +4410,52 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildServiceLoadError(bool isDark) {
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.cloud_off,
+              size: 72,
+              color: isDark ? Colors.white30 : Colors.grey[300],
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'Could not load the services',
+              style: TextStyle(
+                fontSize: 16,
+                color: isDark ? Colors.white60 : Colors.grey[600],
+              ),
+            ),
+            const SizedBox(height: 16),
+            ElevatedButton.icon(
+              onPressed: () {
+                setState(() {
+                  _isLoadingServices = true;
+                  _serviceLoadFailed = false;
+                });
+                _loadSalonData(full: true);
+              },
+              icon: const Icon(Icons.refresh),
+              label: const Text('Retry'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppTheme.primary,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -4845,7 +5066,8 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-      builder: (context) => DraggableScrollableSheet(
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, setSheetState) => DraggableScrollableSheet(
         initialChildSize: 0.6,
         minChildSize: 0.4,
         maxChildSize: 0.9,
@@ -4910,6 +5132,8 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                           setState(() {
                             _selectedServices.clear();
                             _serviceOffers.clear();
+                            _userOfferChoice.clear();
+                            _offerOptOut.clear();
                             _recalculateTotals();
                           });
                           Navigator.pop(context);
@@ -4972,7 +5196,11 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                               const Divider(height: 1),
                           itemBuilder: (context, index) {
                             final service = _selectedServices[index];
-                            return _buildSelectedServiceItem(service, index);
+                            return _buildSelectedServiceItem(
+                              service,
+                              index,
+                              () => setSheetState(() {}),
+                            );
                           },
                         ),
                 ),
@@ -5129,17 +5357,18 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
           );
         },
       ),
+      ),
     );
   }
 
-  Widget _buildSelectedServiceItem(Map<String, dynamic> service, int index) {
+  Widget _buildSelectedServiceItem(
+    Map<String, dynamic> service,
+    int index,
+    VoidCallback refreshSheet,
+  ) {
     final isDark = context.isDarkMode;
     final String serviceName = service['name']?.toString() ?? 'Service';
-    final String gender = service['gender']?.toString() ?? '';
-    final String age = service['age']?.toString() ?? '';
-    final String variantLabel = (gender.isEmpty && age.isEmpty)
-        ? 'Standard'
-        : '$gender $age'.trim();
+    final String variantLabel = _variantLabel(service);
     final double price = (service['price'] as num?)?.toDouble() ?? 0.0;
     final double discount =
         (service['discount_amount'] as num?)?.toDouble() ?? 0;
@@ -5243,6 +5472,8 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                     _offerOptOut.remove(key);
                     _recalculateTotals();
                   });
+                  _reevaluateOffers();
+                  refreshSheet();
                 },
                 child: Container(
                   padding: const EdgeInsets.all(6),
@@ -5428,7 +5659,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                                 ),
                               ),
                               Text(
-                                _holidayNames[today] ?? 'Salon is closed today',
+                                _holidayNames[today] ?? 'The business is closed today',
                                 style: TextStyle(
                                   fontSize: 13,
                                   color: isDark
@@ -5505,6 +5736,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                         onDateChanged: (date) async {
                           setState(() {
                             _selectedDate = date;
+                            _slotSeq++; // a running time search is stale now
                             _scheduleReevaluateOffers();
                             _isDateUnavailable = false;
                             _unavailableReason = null;
@@ -5568,7 +5800,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                '${selectedHolidayName ?? 'Salon is closed'} ${isSelectedToday ? 'today' : 'on this date'}',
+                                '${selectedHolidayName ?? 'The business is closed'} ${isSelectedToday ? 'today' : 'on this date'}',
                                 style: TextStyle(
                                   color: isDark
                                       ? Colors.red.shade300
@@ -5607,7 +5839,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                         Expanded(
                           child: Text(
                             _unavailableReason ??
-                                '⚠️ No barbers available on this day',
+                                '⚠️ No employees available on this day',
                             style: TextStyle(
                               color: isDark
                                   ? Colors.orange.shade300
@@ -5689,10 +5921,10 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                       : (_holidays.contains(_selectedDate)
                             ? '🚫 Holiday - Not Available'
                             : (_isDateUnavailable
-                                  ? 'No Barbers Available'
+                                  ? 'No Employees Available'
                                   : (_isCheckingDate
                                         ? 'Checking availability...'
-                                        : 'Continue to Barber'))),
+                                        : 'Continue to Employee'))),
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     fontSize: 16,
@@ -5725,7 +5957,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
         final names = closedDays
             .map((d) => DateFormat('EEE').format(DateTime(2024, 1, d)))
             .join(', ');
-        reasons.add('No barbers on $names');
+        reasons.add('No employees on $names');
       }
     }
 
@@ -5798,7 +6030,8 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
   Widget _buildBarberSelectionStep() {
     final isDark = context.isDarkMode;
 
-    if (!_barbersLoaded &&
+    if (_currentStep == 3 &&
+        !_barbersLoaded &&
         !_isLoadingBarbers &&
         _selectedSalon != null &&
         _selectedBarber == null) {
@@ -5810,9 +6043,9 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
         _buildStepTitle(
           isDark,
           Icons.person,
-          'Choose your barber',
+          'Choose your employee',
           _selectedDate == null
-              ? 'Tap a barber to select'
+              ? 'Tap an employee to select'
               : 'Availability on ${DateFormat('EEE, MMM dd').format(_selectedDate!)}',
         ),
         Expanded(
@@ -5835,7 +6068,9 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                         ),
                         const SizedBox(height: 16),
                         Text(
-                          'No barbers available',
+                          _barbersLoadError
+                              ? 'Could not load employees'
+                              : 'No employees available',
                           style: TextStyle(
                             fontSize: 16,
                             color: isDark ? Colors.white60 : Colors.grey[600],
@@ -5849,6 +6084,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                               _isLoadingBarbers = false;
                               _availableBarbers = [];
                               _selectedBarber = null;
+                              _barbersLoadError = false;
                             });
                             _loadAvailableBarbers();
                           },
@@ -5858,7 +6094,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                               borderRadius: BorderRadius.circular(12),
                             ),
                           ),
-                          child: const Text('Refresh'),
+                          child: Text(_barbersLoadError ? 'Retry' : 'Refresh'),
                         ),
                       ],
                     ),
@@ -5888,7 +6124,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
             children: [
               Text(
                 _selectedBarber == null
-                    ? 'Select a Barber'
+                    ? 'Select an Employee'
                     : 'Continue to Person',
                 style: const TextStyle(
                   fontSize: 16,
@@ -5912,10 +6148,11 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
     final availability = _barberAvailability[barber['id']];
     final isAvailable = availability?['is_available'] ?? true;
 
-    final String barberName = barber['full_name']?.toString() ?? 'Barber';
+    final String barberName = barber['full_name']?.toString() ?? 'Employee';
     final String avatarUrl = barber['avatar_url']?.toString() ?? '';
     final double avgRating = (barber['avg_rating'] as num?)?.toDouble() ?? 0.0;
-    final int todayAppointments = barber['today_appointments'] ?? 0;
+    final int todayAppointments =
+        (barber['today_appointments'] as num?)?.toInt() ?? 0;
 
     return Opacity(
       opacity: isAvailable ? 1.0 : 0.6,
@@ -5949,7 +6186,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                       : null,
                   child: avatarUrl.isEmpty
                       ? Text(
-                          barberName.substring(0, 1).toUpperCase(),
+                          _initialOf(barberName, 'E'),
                           style: TextStyle(
                             fontSize: 28,
                             color: AppTheme.primary,
@@ -6301,7 +6538,15 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                                           _selectedChildName = v.trim();
                                           _duplicateError = null;
                                         });
-                                        _checkDuplicateBooking();
+                                        _dupDebounce?.cancel();
+                                        _dupDebounce = Timer(
+                                          const Duration(milliseconds: 450),
+                                          () {
+                                            if (mounted) {
+                                              _checkDuplicateBooking();
+                                            }
+                                          },
+                                        );
                                       },
                                     ),
                                   ),
@@ -6524,7 +6769,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  'Salon times: ${_getSalonTimezoneDisplay()}',
+                  'Business times: ${_getSalonTimezoneDisplay()}',
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -6762,13 +7007,25 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                 },
                 icon: Icon(Icons.person, size: 18, color: AppTheme.primary),
                 label: Text(
-                  'Try Another Barber',
+                  'Try Another Employee',
                   style: TextStyle(color: AppTheme.primary),
                 ),
               ),
             ],
             if (showGoBack) ...[
               const SizedBox(height: 16),
+              ElevatedButton.icon(
+                onPressed: _loadAvailableSlots,
+                icon: const Icon(Icons.refresh, size: 18),
+                label: const Text('Try Again'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.primary,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(30),
+                  ),
+                ),
+              ),
               TextButton.icon(
                 onPressed: () {
                   setState(() {
@@ -7141,10 +7398,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
               const SizedBox(height: 24),
               ElevatedButton(
                 onPressed: () {
-                  setState(() {
-                    _currentStep = 0;
-                    _resetBooking();
-                  });
+                  _resetBooking();
                 },
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppTheme.primary,
@@ -7172,7 +7426,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
         ? customerName
         : _getChildNameForBooking();
 
-    final salonName = _selectedSalon!['name']?.toString() ?? 'Salon';
+    final salonName = _selectedSalon!['name']?.toString() ?? 'Business';
     final salonAddress = _selectedSalon!['address']?.toString() ?? '';
     final startTime = _selectedSlot!['start_time']?.toString() ?? '--:--';
     final endTime = _selectedSlot!['end_time']?.toString() ?? '--:--';
@@ -7182,7 +7436,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
     final queueNumber = _selectedSlot!['queue_number'] ?? '?';
     final travelTimeUsed = _selectedSlot!['travel_time_used'] ?? 0;
     final adjustedFor = _selectedSlot!['adjusted_for']?.toString() ?? '';
-    final barberName = _selectedBarber!['full_name']?.toString() ?? 'Barber';
+    final barberName = _selectedBarber!['full_name']?.toString() ?? 'Employee';
     final barberRating =
         (_selectedBarber!['avg_rating'] as num?)?.toStringAsFixed(1) ?? 'New';
     final totalDuration = _calculateTotalDuration();
@@ -7197,7 +7451,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
               children: [
                 _buildConfirmationTile(
                   Icons.store,
-                  'Salon',
+                  'Business',
                   salonName,
                   salonAddress,
                 ),
@@ -7212,7 +7466,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                           children: [
                             const SizedBox(height: 4),
                             Text(
-                              '$startTime - $endTime (salon time) • Queue $queueNumber',
+                              '$startTime - $endTime (business time) • Queue $queueNumber',
                               style: TextStyle(
                                 fontSize: 13,
                                 color: isDark
@@ -7259,11 +7513,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                         final finalPrice =
                             (s['final_price'] as num?)?.toDouble() ?? price;
                         final offer = s['offer'] as Map<String, dynamic>?;
-                        final gender = s['gender']?.toString() ?? '';
-                        final age = s['age']?.toString() ?? '';
-                        final details = (gender.isEmpty && age.isEmpty)
-                            ? 'Standard'
-                            : '$gender $age'.trim();
+                        final details = _variantLabel(s);
 
                         return Padding(
                           padding: const EdgeInsets.only(bottom: 8),
@@ -7415,7 +7665,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                 const SizedBox(height: 12),
                 _buildConfirmationTile(
                   Icons.person,
-                  'Barber',
+                  'Employee',
                   barberName,
                   '⭐ $barberRating rating',
                 ),
@@ -7491,7 +7741,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                           const SizedBox(width: 6),
                           Expanded(
                             child: Text(
-                              'Price may change after your service. The barber '
+                              'Price may change after your service. The employee '
                               'can charge extra for additional work, so this '
                               'may not be the final bill. Payment is charged in '
                               '$_salonCurrencyCode.',

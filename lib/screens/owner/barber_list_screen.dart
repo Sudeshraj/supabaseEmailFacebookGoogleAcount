@@ -411,8 +411,9 @@ class _BarberListScreenState extends State<BarberListScreen> {
       if (mounted) context.showSuccessSnackBar('✅ $barberName activated');
     } catch (e) {
       debugPrint('❌ Error: $e');
-      if (mounted)
+      if (mounted) {
         context.showErrorSnackBar('Something went wrong. Please try again.');
+      }
     }
   }
 
@@ -480,8 +481,9 @@ class _BarberListScreenState extends State<BarberListScreen> {
         if (mounted) context.showWarningSnackBar('⏸️ $barberName deactivated');
       } catch (e) {
         debugPrint('❌ Error: $e');
-        if (mounted)
+        if (mounted) {
           context.showErrorSnackBar('Something went wrong. Please try again.');
+        }
       }
     }
   }
@@ -512,8 +514,9 @@ class _BarberListScreenState extends State<BarberListScreen> {
         if (mounted) context.showErrorSnackBar('🗑️ $barberName deleted');
       } catch (e) {
         debugPrint('❌ Error: $e');
-        if (mounted)
+        if (mounted) {
           context.showErrorSnackBar('Something went wrong. Please try again.');
+        }
       }
     }
   }
@@ -574,8 +577,9 @@ class _BarberListScreenState extends State<BarberListScreen> {
         if (mounted) context.showSnackBar('🔄 $barberName restored');
       } catch (e) {
         debugPrint('❌ Error: $e');
-        if (mounted)
+        if (mounted) {
           context.showErrorSnackBar('Something went wrong. Please try again.');
+        }
       }
     }
   }
