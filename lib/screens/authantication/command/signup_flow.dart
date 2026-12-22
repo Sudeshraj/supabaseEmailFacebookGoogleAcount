@@ -18,8 +18,6 @@ class _SignupFlowState extends State<SignupFlow> {
 
   @override
   Widget build(BuildContext context) {
-    debugPrint('SignupFlow building, isLoading: $_isLoading');
-
     // ============================================================
     // ✅ FIX: the browser's native back button pops the pushed
     // '/data-consent' route through the browser history/URL, not
@@ -97,16 +95,16 @@ class _SignupFlowState extends State<SignupFlow> {
       return;
     }
 
-    debugPrint('Next pressed with email: $email');
+    final cleanEmail = email.trim();
 
     setState(() {
       _isLoading = true;
-      _email = email;
+      _email = cleanEmail;
       _password = password;
     });
 
     try {
-      await _navigateToDataConsent(email, password);
+      await _navigateToDataConsent(cleanEmail, password);
     } catch (e) {
       debugPrint('Error in _handleNextPressed: $e');
       if (mounted) {
@@ -121,17 +119,16 @@ class _SignupFlowState extends State<SignupFlow> {
     debugPrint('Navigating to DataConsentScreen...');
 
     try {
+      // Email / password go ONLY through `extra` (never in the URL, so the
+      // password can't leak into browser history or server logs).
       final result = await context.push<Map<String, dynamic>>(
-        Uri(
-          path: '/data-consent',
-          queryParameters: {'email': email, 'password': password},
-        ).toString(),
+        '/data-consent',
         extra: {'email': email, 'password': password},
       );
 
-      debugPrint('Returned from DataConsentScreen: $result');
+      debugPrint('Returned from DataConsentScreen');
 
-      if (result != null && result['action'] == 'user_exists') {
+      if (mounted && result != null && result['action'] == 'user_exists') {
         debugPrint('User exists - showing message');
         _showUserExistsMessage();
       }
@@ -152,7 +149,7 @@ class _SignupFlowState extends State<SignupFlow> {
   }
 
   void _showUserExistsMessage() {
-    // ✅ Use context for snackbar
+    if (!mounted) return;
     final isDark = context.isDarkMode;
 
     ScaffoldMessenger.of(context).showSnackBar(
@@ -169,10 +166,5 @@ class _SignupFlowState extends State<SignupFlow> {
         ),
       ),
     );
-  }
-
-  @override
-  void dispose() {
-    super.dispose();
   }
 }

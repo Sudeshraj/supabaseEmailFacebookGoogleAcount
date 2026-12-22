@@ -40,33 +40,8 @@ class _RegistrationFlowState extends State<RegistrationFlow> {
   bool _isLoading = false;
   bool _didCheckQueryParams = false;
 
-  // ============================================================
-  // ✅ REVERTED: this counter and the ValueKey it drove on
-  // NameEntry below were a speculative fix for a theorized "stuck
-  // internal state" in NameEntry after a failed _createProfile()
-  // call. Having now seen NameEntry's actual source, it has no
-  // such state (_showError/_isValid are pure UI-validation flags
-  // that don't get stuck).
-  //
-  // Worse, the fix was itself the cause of a real bug: giving
-  // NameEntry a fresh Key after every error forced Flutter to
-  // fully dispose and recreate its State, which re-ran initState()
-  // — restarting NameEntry's own 600ms fade-in animation from
-  // opacity 0. That's exactly why the screen looked "blank" right
-  // when the error dialog closed: the freshly recreated NameEntry
-  // was sitting there fully transparent, mid fade-in.
-  //
-  // Removed entirely. NameEntry is now reused as the same instance
-  // across errors (as it always should have been) — no animation
-  // restart, no blank flash.
-  // ============================================================
-
   // Cache role IDs
   Map<String, int>? _roleIds;
-
-  // ✅ API 36: Responsive variables
-  bool _isTablet = false;
-  bool _isWeb = false;
 
   @override
   void initState() {
@@ -74,32 +49,14 @@ class _RegistrationFlowState extends State<RegistrationFlow> {
     debugPrint('📍 RegistrationFlow initState');
     _controller = PageController(initialPage: 0);
     _loadRoleIds();
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _checkScreenSize();
-    });
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _checkScreenSize();
     if (!_didCheckQueryParams) {
       _didCheckQueryParams = true;
       _checkQueryParameters();
-    }
-  }
-
-  void _checkScreenSize() {
-    final size = MediaQuery.of(context).size;
-    final isTablet = size.shortestSide >= 600;
-    final isWeb = size.width > 800;
-
-    if (_isTablet != isTablet || _isWeb != isWeb) {
-      setState(() {
-        _isTablet = isTablet;
-        _isWeb = isWeb;
-      });
     }
   }
 
@@ -119,10 +76,12 @@ class _RegistrationFlowState extends State<RegistrationFlow> {
           .select('id, name');
 
       _roleIds = {
-        for (var role in response) role['name'] as String: role['id'] as int,
+        for (var role in response)
+          if (role['name'] != null && role['id'] is num)
+            role['name'].toString(): (role['id'] as num).toInt(),
       };
 
-      debugPrint('✅ Role IDs loaded: $_roleIds');
+      debugPrint('✅ Role IDs loaded');
     } catch (e) {
       debugPrint('❌ Error loading role IDs: $e');
     }
@@ -151,7 +110,7 @@ class _RegistrationFlowState extends State<RegistrationFlow> {
         debugPrint('📱 New profile creation for role: $role');
 
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted) return;
+          if (!mounted || !_controller.hasClients) return;
           debugPrint('📍 Jumping to page 1 (skip welcome)');
           _controller.jumpToPage(1);
         });
@@ -177,7 +136,6 @@ class _RegistrationFlowState extends State<RegistrationFlow> {
   void _handleBack() {
     debugPrint('📍 _handleBack called');
     debugPrint('📍 _isNewProfile: $_isNewProfile');
-    debugPrint('📍 Current page: ${_controller.page}');
     debugPrint('📍 Current role: $roles');
 
     if (_isNewProfile) {
@@ -201,7 +159,7 @@ class _RegistrationFlowState extends State<RegistrationFlow> {
       }
     } else {
       if (_controller.hasClients) {
-        if (_controller.page! > 0) {
+        if ((_controller.page ?? 0) > 0) {
           debugPrint('📍 Going to previous page in flow');
           setState(() {
             roles = null;
@@ -220,7 +178,11 @@ class _RegistrationFlowState extends State<RegistrationFlow> {
         }
       } else {
         debugPrint('📍 No clients - using pop');
-        context.pop();
+        if (context.canPop()) {
+          context.pop();
+        } else {
+          context.go('/login');
+        }
       }
     }
   }
@@ -239,7 +201,7 @@ class _RegistrationFlowState extends State<RegistrationFlow> {
         .eq('name', roleName)
         .single();
 
-    return response['id'];
+    return (response['id'] as num).toInt();
   }
 
   // ============================================================
@@ -357,7 +319,7 @@ class _RegistrationFlowState extends State<RegistrationFlow> {
   // CREATE PROFILE IN DATABASE
   // ============================================================
   Future<void> _createProfile() async {
-    if (!mounted) return;
+    if (!mounted || _isLoading) return;
 
     final user = widget.user ?? supabase.auth.currentUser;
     if (user == null) {
@@ -400,8 +362,8 @@ class _RegistrationFlowState extends State<RegistrationFlow> {
 
     if (firstName == null ||
         lastName == null ||
-        firstName!.isEmpty ||
-        lastName!.isEmpty) {
+        firstName!.trim().isEmpty ||
+        lastName!.trim().isEmpty) {
       if (mounted) {
         await showCustomAlert(
           context: context,
@@ -480,8 +442,9 @@ class _RegistrationFlowState extends State<RegistrationFlow> {
 
       debugPrint('🔄 Updating existing profile');
 
-      final existingExtra =
-          existingProfile['extra_data'] as Map<String, dynamic>? ?? {};
+      final existingExtra = existingProfile['extra_data'] is Map
+          ? Map<String, dynamic>.from(existingProfile['extra_data'] as Map)
+          : <String, dynamic>{};
 
       final mergedExtra = {...existingExtra, ...extraData};
 
@@ -561,7 +524,10 @@ class _RegistrationFlowState extends State<RegistrationFlow> {
             .eq('role_id', roleId);
       }
 
-      final userRoles = await _getUserRoles(user.id);
+      var userRoles = await _getUserRoles(user.id);
+      // The lookup swallows errors and returns []; never save an empty role
+      // list for a user who just got this role.
+      if (userRoles.isEmpty) userRoles = [roles!];
       debugPrint('📝 Active user roles: $userRoles');
 
       final allRolesWithStatus = await _getAllUserRolesWithStatus(user.id);
@@ -578,7 +544,12 @@ class _RegistrationFlowState extends State<RegistrationFlow> {
         'registration_complete': true,
       };
 
-      await supabase.auth.updateUser(UserAttributes(data: metadataUpdate));
+      try {
+        await supabase.auth.updateUser(UserAttributes(data: metadataUpdate));
+      } catch (e) {
+        // The profile + role are already saved; a retry would be pointless.
+        debugPrint('⚠️ Failed to update auth metadata: $e');
+      }
 
       debugPrint('📱 Saving profile to SessionManager');
 
@@ -619,29 +590,9 @@ class _RegistrationFlowState extends State<RegistrationFlow> {
 
       await appState.refreshState();
 
+      LoadingOverlay.hide();
       if (mounted) {
-        LoadingOverlay.hide();
         setState(() => _isLoading = false);
-
-        // ❌ REMOVED: success alert
-        // final title = roles == 'owner'
-        //     ? "🎉 Business Created!"
-        //     : roles == 'barber'
-        //     ? "👋 Welcome Barber!"
-        //     : "🎉 Welcome!";
-        //
-        // final message = roles == 'owner'
-        //     ? "Your business profile has been created successfully."
-        //     : roles == 'barber'
-        //     ? "Your barber profile has been created successfully."
-        //     : "Your profile has been created successfully.";
-        //
-        // await showCustomAlert(
-        //   context: context,
-        //   title: title,
-        //   message: message,
-        //   isError: false,
-        // );
 
         // ✅ Direct redirect — no alert
         if (userRoles.length > 1 && !_isNewProfile) {
@@ -656,9 +607,8 @@ class _RegistrationFlowState extends State<RegistrationFlow> {
     } catch (e) {
       debugPrint('❌ Profile creation error: $e');
 
+      LoadingOverlay.hide();
       if (mounted) {
-        LoadingOverlay.hide();
-
         // ============================================================
         // ✅ FIX: custom, user-understandable message instead of a
         // raw exception dump — via _friendlyProfileErrorMessage(),
@@ -740,7 +690,7 @@ class _RegistrationFlowState extends State<RegistrationFlow> {
       return;
     }
 
-    debugPrint('🎯 Redirecting based on role: $role for $email');
+    debugPrint('🎯 Redirecting based on role: $role');
 
     switch (role) {
       case 'owner':
@@ -770,21 +720,20 @@ class _RegistrationFlowState extends State<RegistrationFlow> {
   @override
   Widget build(BuildContext context) {
     final backgroundColor = context.backgroundColor;
-    final primaryColor = context.primaryColor;
 
-    debugPrint(
-      '📍 RegistrationFlow build() - roles: $roles, isNewProfile: $_isNewProfile',
-    );
-
-    return Scaffold(
+    // The PageView is kept alive while saving (LoadingOverlay covers it), so
+    // NameEntry keeps what the user typed if saving fails.
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop || _isLoading) return;
+        _handleBack();
+      },
+      child: Scaffold(
       backgroundColor: backgroundColor,
-      body: _isLoading
-          ? Center(
-              child: CircularProgressIndicator(
-                color: primaryColor,
-              ),
-            )
-          : PageView(
+      body: IgnorePointer(
+          ignoring: _isLoading,
+          child: PageView(
               controller: _controller,
               physics: const NeverScrollableScrollPhysics(),
               children: [
@@ -817,6 +766,8 @@ class _RegistrationFlowState extends State<RegistrationFlow> {
                 ),
               ],
             ),
+        ),
+      ),
     );
   }
 }

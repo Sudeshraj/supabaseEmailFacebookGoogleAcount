@@ -29,9 +29,9 @@ class _WelcomeScreenState extends State<WelcomeScreen>
   static const Color _businessBlue = Color(0xFF1E88E5);
   static const Color _employeeOrange = Color(0xFFFF9800);
 
-  // ✅ API 36: Responsive variables
-  bool _isTablet = false;
-  bool _isWeb = false;
+  // Guards against double taps
+  bool _picked = false;
+  bool _loggingOut = false;
 
   @override
   void initState() {
@@ -53,29 +53,16 @@ class _WelcomeScreenState extends State<WelcomeScreen>
     ).animate(CurvedAnimation(parent: _controller, curve: Curves.easeOutCubic));
 
     _controller.forward();
+  }
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _checkScreenSize();
+  /// Role pick with a short lock so a double tap can't navigate twice.
+  void _pickRole(String role) {
+    if (_picked) return;
+    _picked = true;
+    widget.onNext(role);
+    Future.delayed(const Duration(seconds: 1), () {
+      if (mounted) _picked = false;
     });
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _checkScreenSize();
-  }
-
-  void _checkScreenSize() {
-    final size = MediaQuery.of(context).size;
-    final isTablet = size.shortestSide >= 600;
-    final isWeb = size.width > 800;
-
-    if (_isTablet != isTablet || _isWeb != isWeb) {
-      setState(() {
-        _isTablet = isTablet;
-        _isWeb = isWeb;
-      });
-    }
   }
 
   @override
@@ -96,9 +83,11 @@ class _WelcomeScreenState extends State<WelcomeScreen>
       onLogoutConfirmed: () async {
         debugPrint('✅ Logout confirmed');
 
-        if (!mounted) return;
+        if (!mounted || _loggingOut) return;
+        _loggingOut = true;
+        final rootNav = Navigator.of(context, rootNavigator: true);
 
-        // Loading dialog එක පෙන්වන්න
+        // Loading dialog
         showDialog(
           context: context,
           barrierDismissible: false,
@@ -112,26 +101,28 @@ class _WelcomeScreenState extends State<WelcomeScreen>
         try {
           await appState.logoutForContinue();
 
+          // Close the loading dialog first, otherwise it can stay on top
+          // of the next screen.
+          if (rootNav.canPop()) rootNav.pop();
+
           if (!mounted) return;
 
-          debugPrint('📍 Navigating to /login');
+          debugPrint('📍 Navigating to /');
           context.go('/');
         } catch (e) {
           debugPrint('❌ Logout error: $e');
+          _loggingOut = false;
+
+          // Close the loading dialog
+          if (rootNav.canPop()) rootNav.pop();
 
           if (!mounted) return;
 
-          // Loading dialog එක close කරන්න
-          Navigator.of(context, rootNavigator: true).pop();
-
-          if (!mounted) return;
-
-          // Error message එක පෙන්වන්න
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Logout failed: ${e.toString()}'),
+            const SnackBar(
+              content: Text('Could not sign out. Please try again.'),
               backgroundColor: Colors.red,
-              duration: const Duration(seconds: 3),
+              duration: Duration(seconds: 3),
             ),
           );
         }
@@ -182,6 +173,7 @@ class _WelcomeScreenState extends State<WelcomeScreen>
   Widget _roleCard({
     required String image,
     required String title,
+    required IconData fallbackIcon,
     required Color accentColor,
     required VoidCallback onTap,
   }) {
@@ -227,11 +219,7 @@ class _WelcomeScreenState extends State<WelcomeScreen>
                       return Container(
                         color: isDark ? Colors.grey[800] : Colors.grey[300],
                         child: Icon(
-                          title == 'Customer'
-                              ? Icons.person
-                              : title == 'Owner'
-                              ? Icons.business
-                              : Icons.work,
+                          fallbackIcon,
                           color: accentColor.withValues(alpha: 0.3),
                           size: 50,
                         ),
@@ -261,6 +249,8 @@ class _WelcomeScreenState extends State<WelcomeScreen>
                     child: Text(
                       title,
                       textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 16,
@@ -400,17 +390,19 @@ class _WelcomeScreenState extends State<WelcomeScreen>
                             child: _roleCard(
                               image: 'assets/images/saloncus.webp',
                               title: 'Customer',
+                              fallbackIcon: Icons.person,
                               accentColor: _customerGreen,
-                              onTap: () => widget.onNext('customer'),
+                              onTap: () => _pickRole('customer'),
                             ),
                           ),
                           const SizedBox(width: 12),
                           Expanded(
                             child: _roleCard(
                               image: 'assets/images/salon.webp',
-                              title: 'Owner',
+                              title: 'Business Owner',
+                              fallbackIcon: Icons.business,
                               accentColor: _businessBlue,
-                              onTap: () => widget.onNext('owner'),
+                              onTap: () => _pickRole('owner'),
                             ),
                           ),
                           const SizedBox(width: 12),
@@ -418,8 +410,9 @@ class _WelcomeScreenState extends State<WelcomeScreen>
                             child: _roleCard(
                               image: 'assets/images/barber.webp',
                               title: 'Employee',
+                              fallbackIcon: Icons.work,
                               accentColor: _employeeOrange,
-                              onTap: () => widget.onNext('barber'),
+                              onTap: () => _pickRole('barber'),
                             ),
                           ),
                         ],
@@ -428,24 +421,24 @@ class _WelcomeScreenState extends State<WelcomeScreen>
                       const SizedBox(height: 32),
                       // Action Buttons
                       _actionButton(
-                        label: 'Create customer account',
+                        label: 'Create Customer account',
                         color: _customerGreen,
                         icon: Icons.person_add_alt_1,
-                        onPressed: () => widget.onNext('customer'),
+                        onPressed: () => _pickRole('customer'),
                       ),
                       const SizedBox(height: 12),
                       _actionButton(
-                        label: 'Create owner account',
+                        label: 'Create business account',
                         color: _businessBlue,
                         icon: Icons.storefront,
-                        onPressed: () => widget.onNext('owner'),
+                        onPressed: () => _pickRole('owner'),
                       ),
                       const SizedBox(height: 12),
                       _actionButton(
                         label: 'Create Employee account',
                         color: _employeeOrange,
                         icon: Icons.person_add,
-                        onPressed: () => widget.onNext('barber'),
+                        onPressed: () => _pickRole('barber'),
                       ),
                       const SizedBox(height: 16),
                       // ✅ Logout button - දැන් SideMenu එකේ dialog එකම use කරනවා

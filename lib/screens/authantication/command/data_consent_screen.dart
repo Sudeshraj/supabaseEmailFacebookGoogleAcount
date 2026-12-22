@@ -35,9 +35,8 @@ class _DataConsentScreenState extends State<DataConsentScreen>
 
   final AuthService _authService = AuthService();
 
-  // ✅ API 36: Responsive variables
-  bool _isTablet = false;
-  bool _isWeb = false;
+  // On a web refresh GoRouter loses `extra`, so email / password arrive empty.
+  late final bool _missingData;
 
   @override
   void initState() {
@@ -45,6 +44,13 @@ class _DataConsentScreenState extends State<DataConsentScreen>
 
     _rememberMe = true;
     _acceptedMarketing = false;
+
+    _missingData = widget.email.trim().isEmpty || widget.password.isEmpty;
+    if (_missingData) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) context.go('/signup');
+      });
+    }
 
     _animationController = AnimationController(
       vsync: this,
@@ -61,29 +67,6 @@ class _DataConsentScreenState extends State<DataConsentScreen>
     );
 
     _animationController.forward();
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _checkScreenSize();
-    });
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _checkScreenSize();
-  }
-
-  void _checkScreenSize() {
-    final size = MediaQuery.of(context).size;
-    final isTablet = size.shortestSide >= 600;
-    final isWeb = size.width > 800;
-
-    if (_isTablet != isTablet || _isWeb != isWeb) {
-      setState(() {
-        _isTablet = isTablet;
-        _isWeb = isWeb;
-      });
-    }
   }
 
   bool get _isContinueEnabled {
@@ -105,7 +88,7 @@ class _DataConsentScreenState extends State<DataConsentScreen>
     });
 
     try {
-      debugPrint('Starting registration for: ${widget.email}');
+      debugPrint('Starting registration');
 
       final result = await _authService.registerUser(
         context: context,
@@ -196,6 +179,14 @@ class _DataConsentScreenState extends State<DataConsentScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (_missingData) {
+      // Redirecting to /signup (see initState)
+      return Scaffold(
+        backgroundColor: context.backgroundColor,
+        body: const Center(child: CircularProgressIndicator()),
+      );
+    }
+
     final isDark = context.isDarkMode;
     final backgroundColor = context.backgroundColor;
     final primaryColor = context.primaryColor;
@@ -208,7 +199,10 @@ class _DataConsentScreenState extends State<DataConsentScreen>
     final bool isWeb = size.width > 700;
     final double maxWidth = isWeb ? 480 : double.infinity;
 
-    return Scaffold(
+    return PopScope(
+      // The system back button must not leave while registering.
+      canPop: !_isLoading,
+      child: Scaffold(
       backgroundColor: backgroundColor,
       // ✅ Create-account button now lives in a static bottomNavigationBar
       // (same pattern as CreateSalonScreen), centered, instead of scrolling
@@ -707,6 +701,7 @@ class _DataConsentScreenState extends State<DataConsentScreen>
             );
           },
         ),
+      ),
       ),
     );
   }

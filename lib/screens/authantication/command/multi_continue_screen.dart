@@ -60,6 +60,7 @@ class _ContinueScreenState extends State<ContinueScreen> {
   bool _selectionMode = false;
   final Set<String> _selectedProfiles = {};
   int _selectedCount = 0;
+  int _loadSeq = 0;
 
   @override
   void initState() {
@@ -67,7 +68,15 @@ class _ContinueScreenState extends State<ContinueScreen> {
     _profileLoadingStates.clear();
     _loadProfiles();
     _checkCompliance();
-    unawaited(_googleSignInService.initialize());
+    unawaited(_initGoogleSdk());
+  }
+
+  Future<void> _initGoogleSdk() async {
+    try {
+      await _googleSignInService.initialize();
+    } catch (e) {
+      debugPrint('⚠️ Google SDK init failed: $e');
+    }
   }
 
   String _getDisplayName(Map<String, dynamic> profile) {
@@ -82,8 +91,8 @@ class _ContinueScreenState extends State<ContinueScreen> {
       return profile['name'].toString();
     }
 
-    if (profile['extra_data'] != null) {
-      final extraData = profile['extra_data'] as Map<String, dynamic>;
+    if (profile['extra_data'] is Map) {
+      final extraData = Map<String, dynamic>.from(profile['extra_data'] as Map);
       if (extraData['full_name'] != null &&
           extraData['full_name'].toString().isNotEmpty) {
         return extraData['full_name'].toString();
@@ -98,8 +107,8 @@ class _ContinueScreenState extends State<ContinueScreen> {
       }
     }
 
-    if (profile['user_metadata'] != null) {
-      final metadata = profile['user_metadata'] as Map<String, dynamic>;
+    if (profile['user_metadata'] is Map) {
+      final metadata = Map<String, dynamic>.from(profile['user_metadata'] as Map);
       if (metadata['full_name'] != null &&
           metadata['full_name'].toString().isNotEmpty) {
         return metadata['full_name'].toString();
@@ -139,7 +148,7 @@ class _ContinueScreenState extends State<ContinueScreen> {
 
       final availableProfiles = await SessionManager.getAvailableProfiles();
       debugPrint(
-        '📊 Available profiles from SessionManager: $availableProfiles',
+        '📊 Available profiles: ${availableProfiles.length}',
       );
 
       for (String role in roles) {
@@ -332,8 +341,9 @@ class _ContinueScreenState extends State<ContinueScreen> {
   }
 
   Future<void> _loadProfiles() async {
+    final seq = ++_loadSeq;
     try {
-      setState(() => _loading = true);
+      if (mounted) setState(() => _loading = true);
 
       await SessionManager.forceSyncAvailableProfiles();
 
@@ -353,7 +363,7 @@ class _ContinueScreenState extends State<ContinueScreen> {
             photo.isNotEmpty) {
           final key = '$email-$role';
           photoMap[key] = photo;
-          debugPrint('📸 Photo map: $key -> $photo');
+          debugPrint('📸 Photo map entry added');
         }
         if (email != null && photo != null && photo.isNotEmpty) {
           photoMap[email] = photo;
@@ -366,13 +376,13 @@ class _ContinueScreenState extends State<ContinueScreen> {
         final photo = profile['photo'] as String?;
         if (email != null && photo != null && photo.isNotEmpty) {
           savedPhotoMap[email] = photo;
-          debugPrint('📸 Saved photo map: $email -> $photo');
+          debugPrint('📸 Saved photo map entry added');
         }
       }
 
       if (allProfiles.isEmpty) {
         debugPrint('⚠️ No profiles found');
-        if (!mounted) return;
+        if (!mounted || seq != _loadSeq) return;
         setState(() {
           profiles = [];
           _loading = false;
@@ -476,7 +486,7 @@ class _ContinueScreenState extends State<ContinueScreen> {
 
           if (syncedPhoto != null && syncedPhoto.isNotEmpty) {
             newProfile['photo'] = syncedPhoto;
-            debugPrint('📸 Using photo: $syncedPhoto for $email');
+            debugPrint('📸 Using synced photo');
           }
 
           Map<String, dynamic>? statusInfo;
@@ -525,7 +535,7 @@ class _ContinueScreenState extends State<ContinueScreen> {
 
             if (syncedPhoto != null && syncedPhoto.isNotEmpty) {
               roleProfile['photo'] = syncedPhoto;
-              debugPrint('📸 Using photo: $syncedPhoto for $email - $role');
+              debugPrint('📸 Using synced photo for $role');
             }
 
             Map<String, dynamic>? statusInfo;
@@ -566,7 +576,7 @@ class _ContinueScreenState extends State<ContinueScreen> {
         await _optimizeProfileImage(profile);
       }
 
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         profiles = expandedProfiles;
         _loading = false;
@@ -656,8 +666,12 @@ class _ContinueScreenState extends State<ContinueScreen> {
   }
 
   Future<void> _checkCompliance() async {
-    final rememberMe = await SessionManager.isRememberMeEnabled();
-    if (!rememberMe && mounted) setState(() {});
+    try {
+      final rememberMe = await SessionManager.isRememberMeEnabled();
+      if (!rememberMe && mounted) setState(() {});
+    } catch (e) {
+      debugPrint('⚠️ Compliance check failed: $e');
+    }
   }
 
   Future<void> _handleProfileLogin(
@@ -665,7 +679,8 @@ class _ContinueScreenState extends State<ContinueScreen> {
     String role,
     String uniqueId,
   ) async {
-    if (_profileLoadingStates[uniqueId] == true) {
+    // Only one login at a time (also blocks tapping another profile).
+    if (_profileLoadingStates.values.any((v) => v)) {
       debugPrint('⏭️ Already processing login for $uniqueId, ignoring tap');
       return;
     }
@@ -676,7 +691,6 @@ class _ContinueScreenState extends State<ContinueScreen> {
 
     debugPrint('🔐 ===== _handleProfileLogin START =====');
     debugPrint('🔐 Role: $role, UniqueId: $uniqueId');
-    debugPrint('📧 Email: ${profile['email']}');
     debugPrint('🔑 Provider: ${profile['provider']}');
 
     final email = profile['email'] as String?;
@@ -730,14 +744,29 @@ class _ContinueScreenState extends State<ContinueScreen> {
               debugPrint('⏭️ User cancelled password dialog');
               userCancelled = true;
             } else {
-              final response = await supabase.auth.signInWithPassword(
-                email: email,
-                password: password,
-              );
-              loginSuccess = response.user != null;
+              AuthResponse? response;
+              try {
+                response = await supabase.auth.signInWithPassword(
+                  email: email,
+                  password: password,
+                );
+              } on AuthException catch (e) {
+                debugPrint('❌ Password login failed: ${e.code}');
+                if (mounted) {
+                  await showCustomAlert(
+                    context: context,
+                    title: "Login Failed",
+                    message: _authErrorMessage(e),
+                    isError: true,
+                  );
+                }
+                // Alert already shown - no second generic alert.
+                userCancelled = true;
+              }
+              loginSuccess = response?.user != null;
               debugPrint('📊 Email login success: $loginSuccess');
 
-              if (loginSuccess && response.user != null) {
+              if (response != null && response.user != null) {
                 await SessionManager.saveUserProfile(
                   email: email,
                   userId: response.user!.id,
@@ -780,14 +809,22 @@ class _ContinueScreenState extends State<ContinueScreen> {
           await SessionManager.saveCurrentRole(role);
           debugPrint('💾 Saved role: $role to SessionManager');
 
-          final currentUser = supabase.auth.currentUser;
-          if (currentUser != null) {
-            await supabase.auth.updateUser(
-              UserAttributes(
-                data: {...currentUser.userMetadata ?? {}, 'current_role': role},
-              ),
-            );
-            debugPrint('📝 Updated user metadata with role: $role');
+          try {
+            final currentUser = supabase.auth.currentUser;
+            if (currentUser != null) {
+              await supabase.auth.updateUser(
+                UserAttributes(
+                  data: {
+                    ...currentUser.userMetadata ?? {},
+                    'current_role': role,
+                  },
+                ),
+              );
+              debugPrint('📝 Updated user metadata with role: $role');
+            }
+          } catch (e) {
+            // Login already succeeded - this must not turn it into a failure.
+            debugPrint('⚠️ Failed to update role metadata: $e');
           }
         }
 
@@ -870,7 +907,7 @@ class _ContinueScreenState extends State<ContinueScreen> {
         await showCustomAlert(
           context: context,
           title: "Login Failed",
-          message: e.toString(),
+          message: _friendlyLoginError(e),
           isError: true,
         );
       }
@@ -1182,6 +1219,7 @@ class _ContinueScreenState extends State<ContinueScreen> {
 
       for (int i = 0; i < 60; i++) {
         await Future.delayed(const Duration(milliseconds: 500));
+        if (!mounted) return _OAuthAttemptResult.cancelled;
         final user = supabase.auth.currentUser;
         if (user?.email == email) {
           final session = supabase.auth.currentSession;
@@ -1310,7 +1348,39 @@ class _ContinueScreenState extends State<ContinueScreen> {
     }
   }
 
+  String _authErrorMessage(AuthException e) {
+    final code = (e.code ?? '').toLowerCase();
+    final msg = e.message.toLowerCase();
+    if (code.contains('invalid') ||
+        code.contains('credentials') ||
+        msg.contains('invalid login credentials')) {
+      return "Incorrect password. Please try again.";
+    }
+    if (code.contains('rate_limit') || code.contains('too_many')) {
+      return "Too many attempts. Please try again later.";
+    }
+    if (code.contains('email_not_confirmed') ||
+        msg.contains('email not confirmed')) {
+      return "Please verify your email address before logging in.";
+    }
+    return "Could not log in with this profile. Please try again.";
+  }
+
+  String _friendlyLoginError(Object e) {
+    if (e is AuthException) return _authErrorMessage(e);
+    final raw = e.toString().toLowerCase();
+    if (raw.contains('socketexception') ||
+        raw.contains('failed host lookup') ||
+        raw.contains('clientexception') ||
+        raw.contains('authretryablefetchexception') ||
+        raw.contains('xmlhttprequest error')) {
+      return "Please check your internet connection and try again.";
+    }
+    return "Could not log in with this profile. Please try again.";
+  }
+
   Future<String?> _showPasswordDialog(String email) async {
+    if (!mounted) return null;
     return await showDialog<String?>(
       context: context,
       barrierDismissible: false,
@@ -1361,7 +1431,7 @@ class _ContinueScreenState extends State<ContinueScreen> {
       case 'owner':
         return 'Owner';
       case 'barber':
-        return 'Barber';
+        return 'Employee';
       case 'customer':
         return 'Customer';
       default:
@@ -1460,11 +1530,11 @@ class _ContinueScreenState extends State<ContinueScreen> {
         : 'Complete Registration';
     final providerColor = _getProviderColor(provider);
 
-    final status = profile['status'] as String? ?? 'active';
+    final status = profile['status']?.toString() ?? 'active';
     final isActive = status == 'active';
     final isScheduledForDeletion = status == 'scheduled_for_deletion';
     final isInactive = status == 'inactive';
-    final daysRemaining = profile['days_remaining'] as int?;
+    final daysRemaining = (profile['days_remaining'] as num?)?.toInt();
 
     final cardBgColor = isDark
         ? (isSelected
@@ -2064,8 +2134,22 @@ class _ContinueScreenState extends State<ContinueScreen> {
         }
       }
 
-      for (final email in emailsToRemove) {
-        await SessionManager.removeProfile(email);
+      try {
+        for (final email in emailsToRemove) {
+          await SessionManager.removeProfile(email);
+        }
+      } catch (e) {
+        debugPrint('❌ Error removing profiles: $e');
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not remove the profiles. Please try again.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+        await _loadProfiles();
+        _deselectAllProfiles();
+        return;
       }
 
       if (!mounted) return;
@@ -2629,7 +2713,9 @@ class _ContinueScreenState extends State<ContinueScreen> {
                                           ),
                                         Flexible(
                                           child:
-                                              _loading && _selectedEmail != null
+                                              _loading &&
+                                                  (_selectedEmail != null ||
+                                                      profiles.isEmpty)
                                               ? _buildLoadingState()
                                               : profiles.isEmpty
                                               ? _buildEmptyState()
@@ -2752,7 +2838,7 @@ class _ContinueScreenState extends State<ContinueScreen> {
                               ),
                             ),
 
-                          if (_loading && _selectedEmail != null)
+                          if (_loading && (_selectedEmail != null || profiles.isEmpty))
                             Padding(
                               padding: const EdgeInsets.symmetric(vertical: 32),
                               child: _buildLoadingState(scrollable: false),
@@ -2873,7 +2959,7 @@ class _ContinueScreenState extends State<ContinueScreen> {
           ),
           const SizedBox(height: 15),
           Text(
-            'Logging in...',
+            _selectedEmail != null ? 'Logging in...' : 'Loading profiles...',
             style: TextStyle(
               color: textColor.withValues(alpha: 0.7),
               fontSize: 14,
@@ -3104,8 +3190,6 @@ class _SecurityCompliantPasswordDialogState
   bool _obscurePassword = true;
   bool _isValid = false;
   bool _isSubmitting = false;
-  Timer? _typingTimer;
-  int _typedCharacters = 0;
 
   @override
   void initState() {
@@ -3114,40 +3198,25 @@ class _SecurityCompliantPasswordDialogState
   }
 
   void _onTextChanged() {
-    final newLength = _controller.text.length;
-    if (newLength > _typedCharacters) _typedCharacters = newLength;
-    setState(() => _isValid = newLength >= 6);
-    _handleAutoSubmit();
-  }
-
-  void _handleAutoSubmit() {
-    _typingTimer?.cancel();
-    if (_controller.text.length >= 6 && !_isSubmitting && mounted) {
-      _typingTimer = Timer(const Duration(milliseconds: 2000), () {
-        if (!_isSubmitting && mounted) _submitPassword();
-      });
-    }
+    setState(() => _isValid = _controller.text.isNotEmpty);
   }
 
   Future<void> _submitPassword() async {
     if (_isSubmitting || !_isValid) return;
     setState(() => _isSubmitting = true);
-    _typingTimer?.cancel();
     await Future.delayed(const Duration(milliseconds: 200));
     if (!mounted) return;
-    final enteredPassword = _controller.text.trim();
+    final enteredPassword = _controller.text;
     Navigator.pop(context, enteredPassword);
   }
 
   void _clearPassword() {
     _controller.clear();
-    _typedCharacters = 0;
     setState(() => _isValid = false);
   }
 
   @override
   void dispose() {
-    _typingTimer?.cancel();
     _controller.dispose();
     super.dispose();
   }
@@ -3243,7 +3312,7 @@ class _SecurityCompliantPasswordDialogState
                                 ? Colors.white70
                                 : Colors.grey.shade600,
                           ),
-                          hintText: 'Type at least 6 characters',
+                          hintText: 'Enter your password',
                           hintStyle: TextStyle(
                             color: isDark
                                 ? Colors.white.withValues(alpha: 0.4)
@@ -3319,81 +3388,8 @@ class _SecurityCompliantPasswordDialogState
                         ),
                     ],
                   ),
-                  if (_controller.text.isNotEmpty)
-                    Container(
-                      margin: const EdgeInsets.only(top: 8),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: LinearProgressIndicator(
-                              value: _controller.text.length / 6,
-                              backgroundColor: isDark
-                                  ? Colors.white.withValues(alpha: 0.1)
-                                  : Colors.grey.shade200,
-                              valueColor: AlwaysStoppedAnimation<Color>(
-                                _controller.text.length >= 6
-                                    ? Colors.greenAccent
-                                    : Colors.orangeAccent,
-                              ),
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Text(
-                            '${_controller.text.length}/6',
-                            style: TextStyle(
-                              color: _controller.text.length >= 6
-                                  ? Colors.greenAccent
-                                  : isDark
-                                  ? Colors.white70
-                                  : Colors.grey.shade600,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
                 ],
               ),
-              if (_isValid && !_isSubmitting)
-                Container(
-                  margin: const EdgeInsets.only(top: 12),
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Colors.green.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: Colors.greenAccent.withValues(alpha: 0.3),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.flash_auto,
-                        color: Colors.greenAccent,
-                        size: 16,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            // Was always white (invisible in light mode).
-                            Text(
-                              'Auto-login enabled',
-                              style: TextStyle(
-                                color: textColor,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
               const SizedBox(height: 20),
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
@@ -3499,13 +3495,13 @@ const List<_RoleInfo> _kRoles = [
     headlineTop: 'Find the\nstyle\n',
     headlineAccent: 'you love.',
     texts: [
-      'Find salons & barbers',
+      'Find businesses & employees',
       'Book appointments fast',
       'Track your bookings',
     ],
     cards: [
       _RoleCardInfo(
-        'Top salons',
+        'Top businesses',
         Icons.storefront_rounded,
         'assets/images/roles/customer_1.webp',
       ),
@@ -3515,7 +3511,7 @@ const List<_RoleInfo> _kRoles = [
         'assets/images/roles/customer_2.webp',
       ),
       _RoleCardInfo(
-        'Your barber',
+        'Your employee',
         Icons.content_cut_rounded,
         'assets/images/roles/customer_3.webp',
       ),
@@ -3524,7 +3520,7 @@ const List<_RoleInfo> _kRoles = [
     badgeColor: Color(0xFFE53958),
   ),
   _RoleInfo(
-    title: 'Barber',
+    title: 'Employee',
     icon: Icons.content_cut_rounded,
     color: Colors.orange,
     headlineTop: 'Manage\nyour day\n',
@@ -3532,7 +3528,7 @@ const List<_RoleInfo> _kRoles = [
     texts: [
       'Manage your appointments',
       'See your daily schedule',
-      'Serve customers at your salon',
+      'Serve customers at your business',
     ],
     cards: [
       _RoleCardInfo(
@@ -3556,24 +3552,24 @@ const List<_RoleInfo> _kRoles = [
     badgeText: '10:30',
   ),
   _RoleInfo(
-    title: 'Salon Owner',
+    title: 'Business Owner',
     icon: Icons.storefront_rounded,
     color: Colors.blueAccent,
-    headlineTop: 'Build the\nsalon\n',
+    headlineTop: 'Build the\nbusiness\n',
     headlineAccent: 'you dream of.',
     texts: [
-      'Create & manage your salon',
-      'Add & manage your barbers',
+      'Create & manage your business',
+      'Add & manage your employees',
       'All appointments in one place',
     ],
     cards: [
       _RoleCardInfo(
-        'Your salon',
+        'Your business',
         Icons.storefront_rounded,
         'assets/images/roles/owner_1.webp',
       ),
       _RoleCardInfo(
-        'Your barbers',
+        'Your employees',
         Icons.groups_rounded,
         'assets/images/roles/owner_2.webp',
       ),

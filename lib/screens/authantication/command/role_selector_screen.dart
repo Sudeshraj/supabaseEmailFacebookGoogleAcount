@@ -27,10 +27,6 @@ class _RoleSelectorScreenState extends State<RoleSelectorScreen>
   late Animation<double> _fadeAnimation;
   late Animation<Offset> _slideAnimation;
 
-  // ✅ API 36: Responsive variables
-  bool _isTablet = false;
-  bool _isWeb = false;
-
   @override
   void initState() {
     super.initState();
@@ -53,29 +49,6 @@ class _RoleSelectorScreenState extends State<RoleSelectorScreen>
         );
 
     _animationController.forward();
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _checkScreenSize();
-    });
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _checkScreenSize();
-  }
-
-  void _checkScreenSize() {
-    final size = MediaQuery.of(context).size;
-    final isTablet = size.shortestSide >= 600;
-    final isWeb = size.width > 800;
-
-    if (_isTablet != isTablet || _isWeb != isWeb) {
-      setState(() {
-        _isTablet = isTablet;
-        _isWeb = isWeb;
-      });
-    }
   }
 
   @override
@@ -113,7 +86,10 @@ class _RoleSelectorScreenState extends State<RoleSelectorScreen>
       }
     } catch (e) {
       if (mounted) {
-        context.showErrorSnackBar('Error selecting role: $e');
+        debugPrint('Error selecting role: $e');
+        context.showErrorSnackBar(
+          'Could not open this dashboard. Please try again.',
+        );
       }
     } finally {
       if (mounted) setState(() => _isLoading = false);
@@ -135,7 +111,7 @@ class _RoleSelectorScreenState extends State<RoleSelectorScreen>
         'badge': '👑',
       },
       'barber': {
-        'title': 'Barber',
+        'title': 'Employee',
         'icon': Icons.content_cut_rounded,
         'color': warningColor,
         'gradient': [warningColor, warningColor.withValues(alpha: 0.7)],
@@ -163,9 +139,13 @@ class _RoleSelectorScreenState extends State<RoleSelectorScreen>
     // ✅ Get role config from context
     final roleConfig = _getRoleConfig(context);
 
+    // Normalised + de-duplicated (no duplicate cards for repeated roles)
     final List<String> safeRoles = widget.roles
-        .map((e) => e.toString())
+        .map((e) => e.toString().trim().toLowerCase())
+        .where((e) => e.isNotEmpty)
+        .toSet()
         .toList();
+    final roleCards = _buildRoleCards(safeRoles, roleConfig);
 
     return Scaffold(
       backgroundColor: backgroundColor,
@@ -305,7 +285,26 @@ class _RoleSelectorScreenState extends State<RoleSelectorScreen>
                           const SizedBox(height: 52),
 
                           // Role cards
-                          ..._buildRoleCards(safeRoles, roleConfig),
+                          if (roleCards.isEmpty)
+                            Column(
+                              children: [
+                                Text(
+                                  'No roles are available for this account yet.',
+                                  style: TextStyle(
+                                    color: secondaryTextColor,
+                                    fontSize: 14,
+                                  ),
+                                  textAlign: TextAlign.center,
+                                ),
+                                const SizedBox(height: 16),
+                                OutlinedButton(
+                                  onPressed: () => context.go('/login'),
+                                  child: const Text('Back to Login'),
+                                ),
+                              ],
+                            )
+                          else
+                            ...roleCards,
 
                           if (_isLoading)
                             Container(

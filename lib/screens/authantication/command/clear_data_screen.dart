@@ -20,10 +20,6 @@ class _ClearDataScreenState extends State<ClearDataScreen>
   late Animation<double> _scaleAnimation;
   bool _isLoading = false;
 
-  // ✅ API 36: Responsive variables
-  bool _isTablet = false;
-  bool _isWeb = false;
-
   @override
   void initState() {
     super.initState();
@@ -38,30 +34,6 @@ class _ClearDataScreenState extends State<ClearDataScreen>
       CurvedAnimation(parent: _animationController, curve: Curves.easeInOut),
     );
     _animationController.forward();
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _checkScreenSize();
-    });
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _checkScreenSize();
-  }
-
-  // ✅ API 36: Check screen size for responsive layout
-  void _checkScreenSize() {
-    final size = MediaQuery.of(context).size;
-    final isTablet = size.shortestSide >= 600;
-    final isWeb = size.width > 800;
-
-    if (_isTablet != isTablet || _isWeb != isWeb) {
-      setState(() {
-        _isTablet = isTablet;
-        _isWeb = isWeb;
-      });
-    }
   }
 
   @override
@@ -71,12 +43,12 @@ class _ClearDataScreenState extends State<ClearDataScreen>
   }
 
   void _handleBackButton() {
-    if (!_isLoading) {
-      if (GoRouter.of(context).canPop()) {
-        GoRouter.of(context).pop();
-      } else {
-        GoRouter.of(context).go('/continue');
-      }
+    if (_isLoading) return;
+    final router = GoRouter.of(context);
+    if (router.canPop()) {
+      router.pop();
+    } else {
+      router.go('/continue');
     }
   }
 
@@ -85,18 +57,26 @@ class _ClearDataScreenState extends State<ClearDataScreen>
 
     setState(() => _isLoading = true);
 
+    var success = false;
     try {
       await SessionManager.clearAll();
 
-      final supabase = Supabase.instance.client;
-      await supabase.auth.signOut();
-
-      await appState.refreshState();
-
-      if (mounted) {
-        Navigator.popUntil(context, (route) => route.isFirst);
-        context.go('/login');
+      // Sign out locally so this still works when the device is offline.
+      try {
+        await Supabase.instance.client.auth.signOut(
+          scope: SignOutScope.local,
+        );
+      } catch (e) {
+        debugPrint('⚠️ Sign out failed while clearing data: $e');
       }
+
+      try {
+        await appState.refreshState();
+      } catch (e) {
+        debugPrint('⚠️ refreshState failed while clearing data: $e');
+      }
+
+      success = true;
     } catch (e) {
       debugPrint('❌ Error clearing data: $e');
 
@@ -104,96 +84,105 @@ class _ClearDataScreenState extends State<ClearDataScreen>
         final errorColor = context.errorColor;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Error clearing data: $e'),
+            content: const Text('Could not clear data. Please try again.'),
             backgroundColor: errorColor,
             behavior: SnackBarBehavior.floating,
           ),
         );
       }
-    } finally {
-      if (mounted) setState(() => _isLoading = false);
+    }
+
+    if (!mounted) return;
+
+    if (success) {
+      context.go('/login');
+    } else {
+      setState(() => _isLoading = false);
     }
   }
 
-void _showConfirmDialog() {
-  final isDark = context.isDarkMode;
-  final textColor = context.textColor;
-  final secondaryTextColor = context.secondaryTextColor;
-  final errorColor = context.errorColor;
+  Future<void> _showConfirmDialog() async {
+    if (_isLoading) return;
 
-  final screenWidth = MediaQuery.of(context).size.width;
-  final isWeb = screenWidth > 700;
-  final dialogWidth = isWeb ? 420.0 : screenWidth * 0.9;
+    final isDark = context.isDarkMode;
+    final textColor = context.textColor;
+    final secondaryTextColor = context.secondaryTextColor;
+    final errorColor = context.errorColor;
 
-  showDialog(
-    context: context,
-    builder: (context) => Dialog(
-      backgroundColor: isDark ? const Color(0xFF1E293B) : Colors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxWidth: dialogWidth,
-          maxHeight: MediaQuery.of(context).size.height * 0.8, // ✅ give it real room
-        ),
-        child: SingleChildScrollView( // ✅ scroll instead of overflow
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Confirm Clear Data',
-                style: TextStyle(
-                  color: textColor,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 18,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                'This will remove all saved accounts, preferences, and login information from this device. This action cannot be undone.',
-                style: TextStyle(
-                  color: secondaryTextColor,
-                  fontSize: 14,
-                  height: 1.4,
-                ),
-              ),
-              const SizedBox(height: 24),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(context),
-                    child: Text(
-                      'Cancel',
-                      style: TextStyle(color: secondaryTextColor),
-                    ),
+    final screenSize = MediaQuery.of(context).size;
+    final isWide = screenSize.width > 700;
+    final dialogWidth = isWide ? 420.0 : screenSize.width * 0.9;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => Dialog(
+        backgroundColor: isDark ? const Color(0xFF1E293B) : Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: dialogWidth,
+            maxHeight: screenSize.height * 0.8,
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Confirm Clear Data',
+                  style: TextStyle(
+                    color: textColor,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 18,
                   ),
-                  const SizedBox(width: 8),
-                  ElevatedButton(
-                    onPressed: () {
-                      Navigator.pop(context);
-                      _clearAllData();
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: errorColor,
-                      foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'This will remove all saved accounts, preferences, and login information from this device. This action cannot be undone.',
+                  style: TextStyle(
+                    color: secondaryTextColor,
+                    fontSize: 14,
+                    height: 1.4,
+                  ),
+                ),
+                const SizedBox(height: 24),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.of(dialogContext).pop(false),
+                      child: Text(
+                        'Cancel',
+                        style: TextStyle(color: secondaryTextColor),
                       ),
                     ),
-                    child: const Text('Clear All'),
-                  ),
-                ],
-              ),
-            ],
+                    const SizedBox(width: 8),
+                    ElevatedButton(
+                      onPressed: () => Navigator.of(dialogContext).pop(true),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: errorColor,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      child: const Text('Clear All'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),
-    ),
-  );
-}
+    );
+
+    if (confirmed == true && mounted) {
+      await _clearAllData();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -210,193 +199,193 @@ void _showConfirmDialog() {
     final double maxWidth = isWeb ? 480 : double.infinity;
     final bool isMobile = size.width < 600;
 
-    return Scaffold(
-      backgroundColor: backgroundColor,
-      body: SafeArea(
-        child: Center(
-          child: FadeTransition(
-            opacity: _fadeAnimation,
-            child: ScaleTransition(
-              scale: _scaleAnimation,
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: maxWidth),
-                child: Container(
-                  height: size.height - 40,
-                  margin: const EdgeInsets.symmetric(
-                    horizontal: 24,
-                    vertical: 20,
-                  ),
-                  padding: const EdgeInsets.all(20),
-                  decoration: BoxDecoration(
-                    color: cardColor,
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: isDark ? Colors.white12 : Colors.grey.shade200,
-                    ),
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: [
-                        cardColor,
-                        isDark
-                            ? Colors.white.withValues(alpha: 0.03)
-                            : Colors.grey.shade50,
-                      ],
-                    ),
-                  ),
-                  child: Column(
-                    children: [
-                      // Back Button
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: IconButton(
-                          icon: Icon(
-                            Icons.arrow_back_ios_new_rounded,
-                            color: textColor,
-                            size: 22,
-                          ),
-                          onPressed: _isLoading ? null : _handleBackButton,
+    return PopScope(
+      canPop: !_isLoading,
+      child: Scaffold(
+        backgroundColor: backgroundColor,
+        body: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              physics: const BouncingScrollPhysics(),
+              child: FadeTransition(
+                opacity: _fadeAnimation,
+                child: ScaleTransition(
+                  scale: _scaleAnimation,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: maxWidth),
+                    child: Container(
+                      margin: const EdgeInsets.symmetric(
+                        horizontal: 24,
+                        vertical: 20,
+                      ),
+                      padding: const EdgeInsets.all(20),
+                      decoration: BoxDecoration(
+                        color: cardColor,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: isDark ? Colors.white12 : Colors.grey.shade200,
+                        ),
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            cardColor,
+                            isDark
+                                ? Colors.white.withValues(alpha: 0.03)
+                                : Colors.grey.shade50,
+                          ],
                         ),
                       ),
-
-                      const SizedBox(height: 10),
-
-                      // Main Content
-                      Expanded(
-                        child: SingleChildScrollView(
-                          physics: const BouncingScrollPhysics(),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              // Icon
-                              Icon(
-                                Icons.security,
-                                size: isMobile ? 50.0 : 60.0,
-                                color: primaryColor.withValues(alpha: 0.8),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          // Back Button
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: IconButton(
+                              icon: Icon(
+                                Icons.arrow_back_ios_new_rounded,
+                                color: textColor,
+                                size: 22,
                               ),
-                              SizedBox(height: isMobile ? 16.0 : 20.0),
-                              Text(
-                                'Data Management',
-                                style: TextStyle(
-                                  color: textColor,
-                                  fontSize: 22.0,
-                                  fontWeight: FontWeight.bold,
-                                ),
+                              onPressed: _isLoading ? null : _handleBackButton,
+                            ),
+                          ),
+
+                          const SizedBox(height: 10),
+
+                          // Icon
+                          Icon(
+                            Icons.security,
+                            size: isMobile ? 50.0 : 60.0,
+                            color: primaryColor.withValues(alpha: 0.8),
+                          ),
+                          SizedBox(height: isMobile ? 16.0 : 20.0),
+                          Text(
+                            'Data Management',
+                            style: TextStyle(
+                              color: textColor,
+                              fontSize: 22.0,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          SizedBox(height: isMobile ? 12.0 : 16.0),
+
+                          // Data Collection Info
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(16),
+                            decoration: BoxDecoration(
+                              color: primaryColor.withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: primaryColor.withValues(alpha: 0.3),
                               ),
-                              SizedBox(height: isMobile ? 12.0 : 16.0),
-
-                              // ✅ FIXED: Data Collection Info - Added mainAxisSize: MainAxisSize.min
-                              Container(
-                                padding: const EdgeInsets.all(16),
-                                decoration: BoxDecoration(
-                                  color: primaryColor.withValues(alpha: 0.1),
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(
-                                    color: primaryColor.withValues(alpha: 0.3),
-                                  ),
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  mainAxisSize: MainAxisSize.min, // ✅ FIX: Prevents overflow
-                                  children: [
-                                    Text(
-                                      'What Data We Store:',
-                                      style: TextStyle(
-                                        color: textColor,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 8),
-                                    Text(
-                                      '• Email address (for account login)',
-                                      style: TextStyle(
-                                        color: secondaryTextColor,
-                                        fontSize: 13,
-                                      ),
-                                    ),
-                                    Text(
-                                      '• App preferences and settings',
-                                      style: TextStyle(
-                                        color: secondaryTextColor,
-                                        fontSize: 13,
-                                      ),
-                                    ),
-                                    Text(
-                                      '• Login session information',
-                                      style: TextStyle(
-                                        color: secondaryTextColor,
-                                        fontSize: 13,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 12),
-                                    Text(
-                                      'This data is stored locally on your device and can be cleared at any time.',
-                                      style: TextStyle(
-                                        color: secondaryTextColor,
-                                        fontSize: 13,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-
-                              SizedBox(height: isMobile ? 24.0 : 32.0),
-
-                              // Clear Button
-                              SizedBox(
-                                width: double.infinity,
-                                child: ElevatedButton(
-                                  onPressed: _isLoading
-                                      ? null
-                                      : _showConfirmDialog,
-                                  style: ElevatedButton.styleFrom(
-                                    padding: const EdgeInsets.symmetric(
-                                      vertical: 16.0,
-                                    ),
-                                    backgroundColor: errorColor,
-                                    disabledBackgroundColor: isDark
-                                        ? Colors.grey[700]
-                                        : Colors.grey[300],
-                                    foregroundColor: Colors.white,
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(12),
-                                    ),
-                                  ),
-                                  child: _isLoading
-                                      ? const CircularProgressIndicator(
-                                          color: Colors.white,
-                                        )
-                                      : Text(
-                                          'Clear All Data',
-                                          style: TextStyle(
-                                            color: Colors.white,
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: isMobile ? 15.0 : 16.0,
-                                          ),
-                                        ),
-                                ),
-                              ),
-
-                              SizedBox(height: isMobile ? 8.0 : 12.0),
-
-                              // Privacy Policy Link
-                              TextButton(
-                                onPressed: _isLoading
-                                    ? null
-                                    : () => openLegalPage(context, '/privacy'),
-                                child: Text(
-                                  'View Privacy Policy',
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  'What Data We Store:',
                                   style: TextStyle(
-                                    color: primaryColor,
-                                    fontSize: 14,
+                                    color: textColor,
+                                    fontWeight: FontWeight.bold,
                                   ),
                                 ),
-                              ),
-                            ],
+                                const SizedBox(height: 8),
+                                Text(
+                                  '• Email address (for account login)',
+                                  style: TextStyle(
+                                    color: secondaryTextColor,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                                Text(
+                                  '• App preferences and settings',
+                                  style: TextStyle(
+                                    color: secondaryTextColor,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                                Text(
+                                  '• Login session information',
+                                  style: TextStyle(
+                                    color: secondaryTextColor,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                Text(
+                                  'This data is stored locally on your device and can be cleared at any time.',
+                                  style: TextStyle(
+                                    color: secondaryTextColor,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
+
+                          SizedBox(height: isMobile ? 24.0 : 32.0),
+
+                          // Clear Button
+                          SizedBox(
+                            width: double.infinity,
+                            child: ElevatedButton(
+                              onPressed:
+                                  _isLoading ? null : _showConfirmDialog,
+                              style: ElevatedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 16.0,
+                                ),
+                                backgroundColor: errorColor,
+                                disabledBackgroundColor: isDark
+                                    ? Colors.grey[700]
+                                    : Colors.grey[300],
+                                foregroundColor: Colors.white,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              child: _isLoading
+                                  ? const SizedBox(
+                                      height: 22,
+                                      width: 22,
+                                      child: CircularProgressIndicator(
+                                        color: Colors.white,
+                                        strokeWidth: 2.5,
+                                      ),
+                                    )
+                                  : Text(
+                                      'Clear All Data',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: isMobile ? 15.0 : 16.0,
+                                      ),
+                                    ),
+                            ),
+                          ),
+
+                          SizedBox(height: isMobile ? 8.0 : 12.0),
+
+                          // Privacy Policy Link
+                          TextButton(
+                            onPressed: _isLoading
+                                ? null
+                                : () => openLegalPage(context, '/privacy'),
+                            child: Text(
+                              'View Privacy Policy',
+                              style: TextStyle(
+                                color: primaryColor,
+                                fontSize: 14,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
                 ),
               ),

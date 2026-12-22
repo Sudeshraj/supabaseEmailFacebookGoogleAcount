@@ -49,8 +49,15 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
   Map<int, List<Map<String, dynamic>>> _groupedSchedules = {};
   Map<int, List<Map<String, dynamic>>> _groupedBreaks = {};
 
-  // ✅ Responsive
-  bool _isWeb = false;
+  // Stale-response guards + state flags
+  int _loadSeq = 0;
+  int _apptSeq = 0;
+  bool _appointmentsLoading = false;
+  bool _appointmentsError = false;
+  bool _salonInfoLoaded = false;
+  bool _dateInitialized = false;
+
+  int? get _salonIdInt => int.tryParse(widget.salonId ?? '');
 
   // ✅ Web Scroll Controller
   final ScrollController _scrollController = ScrollController();
@@ -91,88 +98,88 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
   }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _checkScreenSize();
-  }
-
-  @override
   void dispose() {
     _scrollController.dispose();
     super.dispose();
-  }
-
-  // ✅ MediaQuery.sizeOf (only reacts to size changes)
-  void _checkScreenSize() {
-    final size = MediaQuery.sizeOf(context);
-    final isWeb = size.width > 800;
-
-    if (_isWeb != isWeb) {
-      setState(() {
-        _isWeb = isWeb;
-      });
-    }
   }
 
   // ============================================================
   // INITIALIZATION
   // ============================================================
 
-  Future<void> _initialize() async {
-    await TimezoneService.initialize();
+  int? _asInt(dynamic v) {
+    if (v is num) return v.toInt();
+    if (v is String) return int.tryParse(v);
+    return null;
+  }
 
-    _userTimezone = TimezoneService.getCurrentTimezone();
+  List<Map<String, dynamic>> _asMapList(dynamic raw) {
+    if (raw is! List) return [];
+    return [
+      for (final r in raw)
+        if (r is Map) Map<String, dynamic>.from(r),
+    ];
+  }
+
+  DateTime _parseDate(dynamic raw, DateTime fallback) {
+    if (raw is String && raw.isNotEmpty) {
+      return DateTime.tryParse(raw) ?? fallback;
+    }
+    return fallback;
+  }
+
+  Future<void> _initialize() async {
+    try {
+      await TimezoneService.initialize();
+    } catch (e) {
+      debugPrint('❌ Timezone init failed: $e');
+    }
+
+    try {
+      _userTimezone = TimezoneService.getCurrentTimezone();
+    } catch (e) {
+      _userTimezone = '';
+    }
     if (_userTimezone.isEmpty) {
       _userTimezone = _kDefaultSalonTimezone;
     }
 
-    await _loadSalonInfo();
-
-    // ✅ Set _selectedDate based on salon timezone
-    if (!mounted) return;
-    setState(() {
-      _selectedDate = _salonToday;
-    });
-
     await _loadBarberData();
   }
 
-  /// ✅ Load salon info (name, timezone, currency)
+  /// Load business info (name, timezone, currency)
   Future<void> _loadSalonInfo() async {
-    if (widget.salonId == null) return;
-
-    // ✅ Defaults BEFORE query so they're never empty
-    _salonTimezone = _kDefaultSalonTimezone;
-    _salonCurrencyCode = 'LKR';
+    final salonId = _salonIdInt;
+    if (salonId == null) return;
 
     try {
-      final salonIdInt = int.parse(widget.salonId!);
       final salonResponse = await supabase
           .from('salons')
           .select('name, timezone, currency_code')
-          .eq('id', salonIdInt)
+          .eq('id', salonId)
           .maybeSingle();
 
       if (!mounted) return;
 
-      if (salonResponse != null) {
-        setState(() {
-          _salonName = salonResponse['name'];
+      setState(() {
+        if (salonResponse != null) {
+          _salonName = salonResponse['name']?.toString();
 
-          final tz = salonResponse['timezone'] as String?;
+          final tz = salonResponse['timezone']?.toString();
           if (tz != null && tz.isNotEmpty) {
             _salonTimezone = tz;
           }
 
-          final currCode = salonResponse['currency_code'] as String?;
+          final currCode = salonResponse['currency_code']?.toString();
           if (currCode != null && currCode.isNotEmpty) {
             _salonCurrencyCode = currCode;
           }
-        });
-      }
+        }
+        _salonInfoLoaded = salonResponse != null;
+      });
     } catch (e) {
       debugPrint('❌ Error loading salon info: $e');
-      // ✅ Fallbacks already set above
+      if (mounted) setState(() => _salonInfoLoaded = false);
     }
   }
 
@@ -180,17 +187,23 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
   // LOAD DATA
   // ============================================================
 
-  Future<void> _loadBarberData() async {
+  Future<void> _refresh() => _loadBarberData(showLoader: false);
+
+  Future<void> _loadBarberData({bool showLoader = true}) async {
     if (!mounted) return;
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
+    final seq = ++_loadSeq;
+
+    if (showLoader) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    }
 
     try {
       final currentUser = supabase.auth.currentUser;
       if (currentUser == null) {
-        if (!mounted) return;
+        if (!mounted || seq != _loadSeq) return;
         setState(() {
           _errorMessage = 'Please login to view your schedule';
           _isLoading = false;
@@ -200,117 +213,151 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
 
       _barberId = currentUser.id;
 
-      if (widget.salonId == null) {
-        if (!mounted) return;
+      if (_salonIdInt == null) {
+        if (!mounted || seq != _loadSeq) return;
         setState(() {
-          _errorMessage = 'Salon ID is required';
+          _errorMessage = 'Business ID is required';
           _isLoading = false;
         });
         return;
       }
 
-      await _loadAllData();
+      if (!_salonInfoLoaded) {
+        await _loadSalonInfo();
+      }
+      if (!mounted || seq != _loadSeq) return;
 
-      if (!mounted) return;
+      if (!_dateInitialized) {
+        _dateInitialized = true;
+        _selectedDate = _salonToday;
+      }
+
+      final ok = await _loadAllData(seq);
+      if (!mounted || seq != _loadSeq) return;
+      if (!ok) return;
+
+      final apptOk = await _loadAppointments(showLoader: showLoader);
+      if (!mounted || seq != _loadSeq) return;
+
       setState(() {
         _isLoading = false;
+        _errorMessage = null;
       });
+
+      if (!showLoader && !apptOk) {
+        _showRefreshFailed();
+      }
     } catch (e) {
       debugPrint('❌ Error loading data: $e');
-      if (!mounted) return;
-      setState(() {
-        _errorMessage = 'Error loading data: ${e.toString()}';
-        _isLoading = false;
-      });
+      if (!mounted || seq != _loadSeq) return;
+
+      if (showLoader) {
+        setState(() {
+          _errorMessage =
+              'Could not load your schedule. Please check your connection and try again.';
+          _isLoading = false;
+        });
+      } else {
+        _showRefreshFailed();
+      }
     }
   }
 
-  /// ✅ Parallel queries (Future.wait) + mounted checks after await
-  Future<void> _loadAllData() async {
-    if (_barberId.isEmpty || widget.salonId == null) return;
+  void _showRefreshFailed() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Could not refresh. Showing previous data.'),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
 
-    final salonIdInt = int.parse(widget.salonId!);
+  /// Parallel queries (Future.wait). Returns false if superseded/unmounted.
+  Future<bool> _loadAllData(int seq) async {
+    final salonId = _salonIdInt;
+    if (_barberId.isEmpty || salonId == null) return false;
 
-    // ✅ Parallel queries for all 4 tables
     final results = await Future.wait([
       supabase
           .from('barber_schedules')
           .select()
           .eq('barber_id', _barberId)
-          .eq('salon_id', salonIdInt)
+          .eq('salon_id', salonId)
           .order('day_of_week'),
       supabase
           .from('barber_breaks')
           .select()
           .eq('barber_id', _barberId)
-          .eq('salon_id', salonIdInt)
+          .eq('salon_id', salonId)
           .order('day_of_week'),
       supabase
           .from('barber_special_schedules')
           .select()
           .eq('barber_id', _barberId)
-          .eq('salon_id', salonIdInt)
+          .eq('salon_id', salonId)
           .order('schedule_date'),
       supabase
           .from('barber_special_breaks')
           .select()
           .eq('barber_id', _barberId)
-          .eq('salon_id', salonIdInt)
+          .eq('salon_id', salonId)
           .order('break_date'),
     ]);
 
-    // ✅ Mounted check after await
-    if (!mounted) return;
+    if (!mounted || seq != _loadSeq) return false;
 
-    // Regular schedules
-    _regularSchedules = List<Map<String, dynamic>>.from(results[0]);
-    _groupedSchedules = {};
-    for (var schedule in _regularSchedules) {
-      final day = schedule['day_of_week'] as int?;
+    final regularSchedules = _asMapList(results[0]);
+    final groupedSchedules = <int, List<Map<String, dynamic>>>{};
+    for (final schedule in regularSchedules) {
+      final day = _asInt(schedule['day_of_week']);
       if (day != null) {
-        _groupedSchedules.putIfAbsent(day, () => []).add(schedule);
+        groupedSchedules.putIfAbsent(day, () => []).add(schedule);
       }
     }
 
-    // Regular breaks
-    _regularBreaks = List<Map<String, dynamic>>.from(results[1]);
-    _groupedBreaks = {};
-    for (var breakItem in _regularBreaks) {
-      final day = breakItem['day_of_week'] as int?;
+    final regularBreaks = _asMapList(results[1]);
+    final groupedBreaks = <int, List<Map<String, dynamic>>>{};
+    for (final breakItem in regularBreaks) {
+      final day = _asInt(breakItem['day_of_week']);
       if (day != null) {
-        _groupedBreaks.putIfAbsent(day, () => []).add(breakItem);
+        groupedBreaks.putIfAbsent(day, () => []).add(breakItem);
       }
     }
 
-    // Special schedules
-    _specialSchedules = List<Map<String, dynamic>>.from(results[2]);
+    setState(() {
+      _regularSchedules = regularSchedules;
+      _groupedSchedules = groupedSchedules;
+      _regularBreaks = regularBreaks;
+      _groupedBreaks = groupedBreaks;
+      _specialSchedules = _asMapList(results[2]);
+      _specialBreaks = _asMapList(results[3]);
+    });
 
-    // Special breaks
-    _specialBreaks = List<Map<String, dynamic>>.from(results[3]);
-
-    // Appointments
-    await _loadAppointments();
-
-    debugPrint('✅ Loaded all data successfully');
-    debugPrint('  - Regular Schedules: ${_regularSchedules.length}');
-    debugPrint('  - Regular Breaks: ${_regularBreaks.length}');
-    debugPrint('  - Special Schedules: ${_specialSchedules.length}');
-    debugPrint('  - Special Breaks: ${_specialBreaks.length}');
-    debugPrint('  - Appointments: ${_appointments.length}');
+    return true;
   }
 
   // ============================================================
-  // ✅ LOAD APPOINTMENTS
-  // ✅ no_show included + specific date TZ conversion
-  // ✅ mounted check after await
+  // LOAD APPOINTMENTS (no_show included, specific-date TZ conversion)
+  // Returns true on success.
   // ============================================================
 
-  Future<void> _loadAppointments() async {
-    try {
-      if (_barberId.isEmpty || widget.salonId == null) return;
+  Future<bool> _loadAppointments({bool showLoader = true}) async {
+    final salonId = _salonIdInt;
+    if (_barberId.isEmpty || salonId == null) return false;
 
-      final salonIdInt = int.parse(widget.salonId!);
-      final dateStr = DateFormat('yyyy-MM-dd').format(_selectedDate);
+    final seq = ++_apptSeq;
+    final selected = _selectedDate;
+
+    if (showLoader && mounted) {
+      setState(() {
+        _appointmentsLoading = true;
+        _appointmentsError = false;
+      });
+    }
+
+    try {
+      final dateStr = DateFormat('yyyy-MM-dd').format(selected);
 
       final response = await supabase
           .from('appointments')
@@ -345,38 +392,29 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
           ''')
           .eq('barber_id', _barberId)
           .eq('appointment_date', dateStr)
-          .eq('salon_id', salonIdInt)
+          .eq('salon_id', salonId)
           .neq('status', 'cancelled')
           .order('start_time', ascending: true);
 
-      // ✅ Mounted check after await
-      if (!mounted) return;
+      if (!mounted || seq != _apptSeq) return false;
 
       final List<Map<String, dynamic>> appointments = [];
 
-      for (var item in response) {
-        final appointmentServices =
-            item['appointment_services'] as List? ?? [];
-        final customer = item['profiles'] as Map?;
-        final status = item['status'] as String? ?? 'pending';
-        final startTime = item['start_time'] as String? ?? '';
-        final endTime = item['end_time'] as String? ?? '';
+      for (final item in _asMapList(response)) {
+        final rawServices = item['appointment_services'];
+        final appointmentServices = rawServices is List
+            ? rawServices.whereType<Map>().toList()
+            : <Map>[];
+        final rawCustomer = item['profiles'];
+        final customer = rawCustomer is Map ? rawCustomer : null;
+        final status = item['status']?.toString() ?? 'pending';
+        final startTime = item['start_time']?.toString() ?? '';
+        final endTime = item['end_time']?.toString() ?? '';
         final price = (item['price'] as num?)?.toDouble() ?? 0.0;
 
-        // ✅ Null-safe date parsing
-        DateTime appointmentDate;
-        final dateStrRaw = item['appointment_date'] as String?;
-        if (dateStrRaw != null && dateStrRaw.isNotEmpty) {
-          try {
-            appointmentDate = DateTime.parse(dateStrRaw);
-          } catch (_) {
-            appointmentDate = _selectedDate;
-          }
-        } else {
-          appointmentDate = _selectedDate;
-        }
+        final appointmentDate = _parseDate(item['appointment_date'], selected);
 
-        // ✅ Multi-service name resolution
+        // Multi-service name resolution
         String serviceName = 'Unknown Service';
         int totalDuration = 0;
         String variantLabel = '';
@@ -393,7 +431,7 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
                 : '${names.first} +${names.length - 1} more';
           }
 
-          for (var s in appointmentServices) {
+          for (final s in appointmentServices) {
             totalDuration += (s['duration'] as num?)?.toInt() ?? 0;
           }
 
@@ -401,7 +439,6 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
               appointmentServices.first['variant_label']?.toString() ?? '';
         }
 
-        // ✅ Specific date TZ conversion (NOT recurring)
         final localStart = _formatUtcToLocalTimeForDate(
           startTime,
           appointmentDate,
@@ -413,12 +450,15 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
           _salonTimezone,
         );
 
+        final rawName = customer?['full_name']?.toString().trim() ?? '';
+        final rawAvatar = customer?['avatar_url']?.toString().trim() ?? '';
+
         appointments.add({
           'id': item['id'],
           'booking_number': item['booking_number'],
           'appointment_date': item['appointment_date'],
-          'customer_name': customer?['full_name'] ?? 'Unknown Customer',
-          'customer_avatar': customer?['avatar_url'],
+          'customer_name': rawName.isEmpty ? 'Unknown Customer' : rawName,
+          'customer_avatar': rawAvatar.isEmpty ? null : rawAvatar,
           'customer_phone': customer?['phone'] ?? '',
           'customer_email': customer?['email'] ?? '',
           'service_name': serviceName,
@@ -437,20 +477,26 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
         });
       }
 
-      if (!mounted) return;
       setState(() {
         _appointments = appointments;
+        _appointmentsLoading = false;
+        _appointmentsError = false;
       });
 
-      debugPrint(
-          '✅ Loaded ${appointments.length} appointments for $_selectedDate');
+      debugPrint('✅ Loaded ${appointments.length} appointments');
+      return true;
     } catch (e) {
       debugPrint('❌ Error loading appointments: $e');
-      if (mounted) {
+      if (!mounted || seq != _apptSeq) return false;
+
+      if (showLoader) {
         setState(() {
           _appointments = [];
+          _appointmentsLoading = false;
+          _appointmentsError = true;
         });
       }
+      return false;
     }
   }
 
@@ -545,36 +591,39 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
   // ✅ Date picker uses salon timezone bounds
   // ============================================================
 
-  void _previousDate() {
+  void _setDate(DateTime d) {
     setState(() {
-      _selectedDate = _selectedDate.subtract(const Duration(days: 1));
+      _selectedDate = DateTime(d.year, d.month, d.day);
     });
     _loadAppointments();
   }
 
-  void _nextDate() {
-    setState(() {
-      _selectedDate = _selectedDate.add(const Duration(days: 1));
-    });
-    _loadAppointments();
-  }
+  void _previousDate() => _setDate(
+        DateTime(_selectedDate.year, _selectedDate.month, _selectedDate.day - 1),
+      );
 
-  void _goToToday() {
-    setState(() {
-      _selectedDate = _salonToday;
-    });
-    _loadAppointments();
-  }
+  void _nextDate() => _setDate(
+        DateTime(_selectedDate.year, _selectedDate.month, _selectedDate.day + 1),
+      );
+
+  void _goToToday() => _setDate(_salonToday);
 
   Future<void> _selectDate() async {
-    // ✅ Date picker bounds based on salon timezone
+    // Date picker bounds based on business timezone
     final salonToday = _salonToday;
+    final firstDate = DateTime(salonToday.year, salonToday.month, salonToday.day - 30);
+    final lastDate = DateTime(salonToday.year, salonToday.month, salonToday.day + 90);
+
+    // initialDate must be inside [firstDate, lastDate] or the picker asserts
+    var initial = _selectedDate;
+    if (initial.isBefore(firstDate)) initial = firstDate;
+    if (initial.isAfter(lastDate)) initial = lastDate;
 
     final picked = await showDatePicker(
       context: context,
-      initialDate: _selectedDate,
-      firstDate: salonToday.subtract(const Duration(days: 30)),
-      lastDate: salonToday.add(const Duration(days: 90)),
+      initialDate: initial,
+      firstDate: firstDate,
+      lastDate: lastDate,
       builder: (context, child) {
         return Theme(
           data: Theme.of(context).copyWith(
@@ -589,10 +638,7 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
     );
 
     if (picked != null && mounted) {
-      setState(() {
-        _selectedDate = picked;
-      });
-      await _loadAppointments();
+      _setDate(picked);
     }
   }
 
@@ -665,18 +711,8 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
     final (statusColor, statusLabel, statusIcon) = _getStatusInfo(status);
     final isVip = appointment['is_vip'] == true;
 
-    // ✅ Null-safe date parsing
-    DateTime appointmentDate;
-    final dateStrRaw = appointment['appointment_date'] as String?;
-    if (dateStrRaw != null && dateStrRaw.isNotEmpty) {
-      try {
-        appointmentDate = DateTime.parse(dateStrRaw);
-      } catch (_) {
-        appointmentDate = _selectedDate;
-      }
-    } else {
-      appointmentDate = _selectedDate;
-    }
+    final appointmentDate =
+        _parseDate(appointment['appointment_date'], _selectedDate);
 
     // ✅ User time reference (specific date)
     final userStartTime = _formatUtcToUserTime(
@@ -698,6 +734,8 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
     final customerInitial = customerName.isNotEmpty
         ? customerName[0].toUpperCase()
         : '?';
+    final avatarUrl = appointment['customer_avatar'] as String?;
+    final hasAvatar = avatarUrl != null && avatarUrl.isNotEmpty;
 
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
@@ -798,11 +836,11 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
                   radius: 20,
                   backgroundColor:
                       isDark ? Colors.grey[800] : Colors.grey[200],
-                  backgroundImage: appointment['customer_avatar'] != null
-                      ? CachedNetworkImageProvider(
-                          appointment['customer_avatar'])
+                  backgroundImage: hasAvatar
+                      ? CachedNetworkImageProvider(avatarUrl)
                       : null,
-                  child: appointment['customer_avatar'] == null
+                  onBackgroundImageError: hasAvatar ? (_, _) {} : null,
+                  child: !hasAvatar
                       ? Text(
                           customerInitial,
                           style: const TextStyle(
@@ -976,7 +1014,7 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
               spacing: 8,
               runSpacing: 4,
               children: schedules.map((schedule) {
-                final isWorking = schedule['is_working'] ?? true;
+                final isWorking = schedule['is_working'] != false;
                 // ✅ Recurring schedules use reference date
                 final startTime = _formatUtcToLocalTimeForDate(
                   schedule['start_time'] as String?,
@@ -1068,7 +1106,7 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  '⏰ Salon times: ${_getSalonTimezoneDisplay()}',
+                  '⏰ Business times: ${_getSalonTimezoneDisplay()}',
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -1078,6 +1116,17 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
               ),
             ],
           ),
+
+          if (!_salonInfoLoaded && !_isLoading) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Could not load the business timezone. Times may be shown in the default timezone. Pull down to refresh.',
+              style: TextStyle(
+                fontSize: 11,
+                color: Colors.orange[700],
+              ),
+            ),
+          ],
 
           // ✅ User timezone reference (only if different)
           if (showUserTz) ...[
@@ -1114,7 +1163,7 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'Main times are for salon location',
+                          'Main times are for the business location',
                           style: TextStyle(
                             fontSize: 10,
                             fontStyle: FontStyle.italic,
@@ -1290,7 +1339,40 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
               ],
             ),
           ),
-          if (_appointments.isEmpty)
+          if (_appointmentsLoading)
+            Padding(
+              padding: const EdgeInsets.all(32),
+              child: Center(
+                child: CircularProgressIndicator(color: AppTheme.primary),
+              ),
+            )
+          else if (_appointmentsError)
+            Padding(
+              padding: const EdgeInsets.all(24),
+              child: Center(
+                child: Column(
+                  children: [
+                    Icon(
+                      Icons.error_outline,
+                      size: 40,
+                      color: isDark ? Colors.white30 : Colors.grey[400],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Could not load appointments.',
+                      style: TextStyle(
+                        color: isDark ? Colors.white70 : Colors.grey[600],
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => _loadAppointments(),
+                      child: const Text('Try Again'),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          else if (_appointments.isEmpty)
             Padding(
               padding: const EdgeInsets.all(32),
               child: Center(
@@ -1376,7 +1458,7 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
                     borderRadius: BorderRadius.circular(20),
                   ),
                   child: Text(
-                    '${_regularSchedules.length} days',
+                    '${_groupedSchedules.length} ${_groupedSchedules.length == 1 ? 'day' : 'days'}',
                     style: const TextStyle(
                       fontWeight: FontWeight.bold,
                       color: Colors.green,
@@ -1494,8 +1576,9 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
                   return const SizedBox.shrink();
                 }
 
-                final isWorking = schedule['is_working'] ?? true;
-                final reason = schedule['reason'] ?? 'Special day';
+                final isWorking = schedule['is_working'] != false;
+                final reasonRaw = schedule['reason']?.toString().trim() ?? '';
+                final reason = reasonRaw.isEmpty ? 'Special day' : reasonRaw;
 
                 // ✅ Specific date TZ conversion for special schedules
                 final startTime = _formatUtcToLocalTimeForDate(
@@ -2067,7 +2150,7 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
           ),
           const SizedBox(height: 24),
           ElevatedButton(
-            onPressed: _loadBarberData,
+            onPressed: () => _loadBarberData(),
             style: ElevatedButton.styleFrom(
               backgroundColor: AppTheme.primary,
               foregroundColor: Colors.white,
@@ -2128,6 +2211,7 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
   @override
   Widget build(BuildContext context) {
     final isDark = context.isDarkMode;
+    final isWeb = MediaQuery.sizeOf(context).width > 800;
 
     return Scaffold(
       backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
@@ -2144,10 +2228,10 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
         backgroundColor: AppTheme.primary,
         foregroundColor: Colors.white,
         elevation: 0,
-        centerTitle: _isWeb,
+        centerTitle: isWeb,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: Colors.white),
-          onPressed: () => Navigator.pop(context),
+          onPressed: () => Navigator.of(context).maybePop(),
           tooltip: 'Back',
         ),
         actions: [
@@ -2177,7 +2261,7 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
               )
             : _errorMessage != null
                 ? _buildErrorState()
-                : _isWeb
+                : isWeb
                     ? _buildWebLayout()
                     : _buildMobileLayout(),
       ),
@@ -2196,11 +2280,14 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
           thickness: 8.0,
           radius: const Radius.circular(10),
           scrollbarOrientation: ScrollbarOrientation.right,
-          child: SingleChildScrollView(
-            controller: _scrollController,
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.all(24),
-            child: _buildContent(),
+          child: RefreshIndicator(
+            onRefresh: _refresh,
+            child: SingleChildScrollView(
+              controller: _scrollController,
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.all(24),
+              child: _buildContent(),
+            ),
           ),
         ),
       ),
@@ -2209,10 +2296,13 @@ class _BarberScheduleViewScreenState extends State<BarberScheduleViewScreen> {
 
   // ✅ MOBILE LAYOUT
   Widget _buildMobileLayout() {
-    return SingleChildScrollView(
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.all(16),
-      child: _buildContent(),
+    return RefreshIndicator(
+      onRefresh: _refresh,
+      child: SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(16),
+        child: _buildContent(),
+      ),
     );
   }
 }

@@ -45,6 +45,11 @@ class _OffersScreenState extends State<OffersScreen> {
   // Track claiming state per offer
   final Set<int> _claimingOfferIds = {};
 
+  // Stale-response guard, apply double-tap guard, rate-cache currency
+  int _loadSeq = 0;
+  bool _applyBusy = false;
+  String? _ratesForCurrency;
+
   @override
   void initState() {
     super.initState();
@@ -103,11 +108,12 @@ class _OffersScreenState extends State<OffersScreen> {
           .eq('customer_id', userId)
           .eq('status', 'active');
 
-      final ids = <int>[
+      final ids = <int>{
         for (final c in claims)
-          if (!alreadyLoaded.contains(c['offer_id'] as int))
-            c['offer_id'] as int,
-      ];
+          if (_asInt(c['offer_id']) != null &&
+              !alreadyLoaded.contains(_asInt(c['offer_id'])))
+            _asInt(c['offer_id'])!,
+      }.toList();
       if (ids.isEmpty) return [];
 
       final rows = await supabase
@@ -127,11 +133,24 @@ class _OffersScreenState extends State<OffersScreen> {
     }
   }
 
+  int? _asInt(dynamic v) {
+    if (v is int) return v;
+    if (v is num) return v.toInt();
+    return int.tryParse(v?.toString() ?? '');
+  }
+
+  String _fmtNum(dynamic v) {
+    if (v is num) {
+      return v == v.roundToDouble() ? v.toInt().toString() : v.toString();
+    }
+    return v?.toString() ?? '0';
+  }
+
   // ============================================
   // ✅ HELPER: Get salon timezone
   // ============================================
   String _getSalonTimezone(Map<String, dynamic>? salon) {
-    final tz = salon?['timezone'] as String?;
+    final tz = salon?['timezone']?.toString();
     if (tz != null && tz.isNotEmpty) return tz;
     return _kDefaultSalonTimezone;
   }
@@ -140,7 +159,7 @@ class _OffersScreenState extends State<OffersScreen> {
   // ✅ HELPER: Get salon currency code
   // ============================================
   String _getSalonCurrencyCode(Map<String, dynamic>? salon) {
-    final code = salon?['currency_code'] as String?;
+    final code = salon?['currency_code']?.toString();
     if (code != null && code.isNotEmpty) return code;
     return _kDefaultCurrency;
   }
@@ -164,7 +183,7 @@ class _OffersScreenState extends State<OffersScreen> {
 
   // ✅ NEW: Get cached exchange rate for salon
   double? _getExchangeRateForSalon(Map<String, dynamic>? salon) {
-    final salonId = salon?['id'] as int?;
+    final salonId = _asInt(salon?['id']);
     if (salonId == null) return null;
     return _salonExchangeRates[salonId];
   }
@@ -183,7 +202,11 @@ class _OffersScreenState extends State<OffersScreen> {
   // ============================================
 
   Future<void> _initialize() async {
-    await TimezoneService.initialize();
+    try {
+      await TimezoneService.initialize();
+    } catch (e) {
+      debugPrint('⚠️ Timezone init failed: $e');
+    }
 
     // ✅ NEW: Load user's preferred currency
     try {
@@ -225,7 +248,6 @@ class _OffersScreenState extends State<OffersScreen> {
       return rate;
     } catch (e) {
       debugPrint('⚠️ Failed to load rate for salon $salonId: $e');
-      _salonExchangeRates[salonId] = null;
       return null;
     }
   }
@@ -283,10 +305,13 @@ class _OffersScreenState extends State<OffersScreen> {
   // ✅ LOAD OFFERS (with currency + timezone)
   // ============================================
 
-  Future<void> _loadOffers() async {
+  Future<void> _loadOffers({bool showLoader = true}) async {
     if (!mounted) return;
+    final seq = ++_loadSeq;
+    // Pull-to-refresh / return-from-booking: keep the old list on screen.
+    final silent = !showLoader && _offers.isNotEmpty;
     setState(() {
-      _isLoading = true;
+      if (!silent) _isLoading = true;
       _hasError = false;
     });
 
@@ -297,10 +322,14 @@ class _OffersScreenState extends State<OffersScreen> {
       } catch (e) {
         debugPrint('⚠️ Failed to refresh user currency: $e');
       }
+      if (_ratesForCurrency != _userCurrencyCode) {
+        _salonExchangeRates.clear();
+        _ratesForCurrency = _userCurrencyCode;
+      }
 
       final user = supabase.auth.currentUser;
       if (user == null) {
-        if (!mounted) return;
+        if (!mounted || seq != _loadSeq) return;
         setState(() {
           _hasError = true;
           _errorMessage = 'Please login to view offers';
@@ -311,7 +340,7 @@ class _OffersScreenState extends State<OffersScreen> {
 
       // ✅ Role check by name
       final isCustomer = await _checkCustomerActive();
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
 
       if (!isCustomer) {
         setState(() {
@@ -325,7 +354,7 @@ class _OffersScreenState extends State<OffersScreen> {
 
       // ✅ Profile status check
       final profileError = await _checkProfileStatus();
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
 
       if (profileError != null) {
         setState(() {
@@ -341,7 +370,7 @@ class _OffersScreenState extends State<OffersScreen> {
           .select('salon_id')
           .eq('customer_id', user.id);
 
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
 
       if (followedSalonsResult.isEmpty) {
         setState(() {
@@ -353,7 +382,8 @@ class _OffersScreenState extends State<OffersScreen> {
 
       final List<int> followedSalonIds = [];
       for (var item in followedSalonsResult) {
-        followedSalonIds.add(item['salon_id'] as int);
+        final fid = _asInt(item['salon_id']);
+        if (fid != null) followedSalonIds.add(fid);
       }
 
       // Loose lower bound only (salon timezone can be a day behind/ahead);
@@ -373,16 +403,16 @@ class _OffersScreenState extends State<OffersScreen> {
           .gte('valid_to', looseFrom)
           .order('created_at', ascending: false);
 
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
 
       // ✅ Claimed offers that the salon has paused (is_active = false):
       // keep them visible as "Unavailable" instead of silently vanishing.
       final pausedClaimed = await _loadPausedClaimedOffers(
         user.id,
-        mainResult.map<int>((o) => o['id'] as int).toSet(),
+        mainResult.map<int>((o) => _asInt(o['id']) ?? -1).toSet(),
         looseFrom,
       );
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       final result = <Map<String, dynamic>>[
         ...mainResult.map((o) => Map<String, dynamic>.from(o)),
         ...pausedClaimed,
@@ -400,7 +430,7 @@ class _OffersScreenState extends State<OffersScreen> {
       final uniqueSalons = <int, String>{};
       for (final o in result) {
         final salon = o['salons'] as Map<String, dynamic>?;
-        final salonId = salon?['id'] as int?;
+        final salonId = _asInt(salon?['id']);
         final salonCurrency = _getSalonCurrencyCode(salon);
         if (salonId != null) {
           uniqueSalons[salonId] = salonCurrency;
@@ -412,10 +442,10 @@ class _OffersScreenState extends State<OffersScreen> {
         uniqueSalons.entries.map((e) => _loadExchangeRateForSalon(e.key, e.value)),
       );
 
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
 
       // ✅ Load customer claims
-      final offerIds = result.map<int>((o) => o['id'] as int).toList();
+      final offerIds = result.map<int>((o) => _asInt(o['id']) ?? -1).toList();
       Map<int, String> claimStatus = {};
 
       try {
@@ -425,10 +455,13 @@ class _OffersScreenState extends State<OffersScreen> {
             .eq('customer_id', user.id)
             .inFilter('offer_id', offerIds);
 
-        if (!mounted) return;
+        if (!mounted || seq != _loadSeq) return;
 
         for (var claim in claims) {
-          claimStatus[claim['offer_id'] as int] = claim['status'] as String;
+          final cid = _asInt(claim['offer_id']);
+          if (cid != null) {
+            claimStatus[cid] = claim['status']?.toString() ?? '';
+          }
         }
       } catch (e) {
         debugPrint('Error loading claims: $e');
@@ -442,8 +475,8 @@ class _OffersScreenState extends State<OffersScreen> {
         for (final os in svcList) {
           final variant = os['service_variants'];
           if (variant != null) {
-            final gid = variant['salon_gender_id'] as int?;
-            final aid = variant['salon_age_category_id'] as int?;
+            final gid = _asInt(variant['salon_gender_id']);
+            final aid = _asInt(variant['salon_age_category_id']);
             if (gid != null) genderIds.add(gid);
             if (aid != null) ageIds.add(aid);
           }
@@ -451,28 +484,33 @@ class _OffersScreenState extends State<OffersScreen> {
       }
 
       final Map<int, String> genderMap = {};
-      if (genderIds.isNotEmpty) {
-        final genders = await supabase
-            .from('salon_genders')
-            .select('id, display_name')
-            .inFilter('id', genderIds.toList());
-        if (!mounted) return;
-        for (var g in genders) {
-          genderMap[g['id'] as int] = g['display_name']?.toString() ?? '';
-        }
-      }
-
       final Map<int, String> ageMap = {};
-      if (ageIds.isNotEmpty) {
-        final ages = await supabase
-            .from('salon_age_categories')
-            .select('id, display_name')
-            .inFilter('id', ageIds.toList());
-        if (!mounted) return;
-        for (var a in ages) {
-          ageMap[a['id'] as int] = a['display_name']?.toString() ?? '';
+      // Labels are cosmetic: a failure here must not fail the whole screen.
+      try {
+        if (genderIds.isNotEmpty) {
+          final genders = await supabase
+              .from('salon_genders')
+              .select('id, display_name')
+              .inFilter('id', genderIds.toList());
+          for (var g in genders) {
+            final id = _asInt(g['id']);
+            if (id != null) genderMap[id] = g['display_name']?.toString() ?? '';
+          }
         }
+        if (ageIds.isNotEmpty) {
+          final ages = await supabase
+              .from('salon_age_categories')
+              .select('id, display_name')
+              .inFilter('id', ageIds.toList());
+          for (var a in ages) {
+            final id = _asInt(a['id']);
+            if (id != null) ageMap[id] = a['display_name']?.toString() ?? '';
+          }
+        }
+      } catch (e) {
+        debugPrint('⚠️ Failed to load variant labels: $e');
       }
+      if (!mounted || seq != _loadSeq) return;
 
       // ✅ Build variant/scope summary + merge claim status + precompute dates
       final enriched = result.map<Map<String, dynamic>>((o) {
@@ -488,8 +526,8 @@ class _OffersScreenState extends State<OffersScreen> {
           if (variant == null) {
             scopeParts.add(serviceName);
           } else {
-            final gid = variant['salon_gender_id'] as int?;
-            final aid = variant['salon_age_category_id'] as int?;
+            final gid = _asInt(variant['salon_gender_id']);
+            final aid = _asInt(variant['salon_age_category_id']);
             final gender = gid != null ? (genderMap[gid] ?? '') : '';
             final age = aid != null ? (ageMap[aid] ?? '') : '';
             final labelParts = <String>[];
@@ -503,11 +541,11 @@ class _OffersScreenState extends State<OffersScreen> {
 
         final salon = offer['salons'] as Map<String, dynamic>?;
         final salonTz = _getSalonTimezone(salon);
-        final salonId = salon?['id'] as int?;
+        final salonId = _asInt(salon?['id']);
 
         offer['scope_summary'] =
             scopeParts.isEmpty ? 'All services' : scopeParts.join(', ');
-        offer['claim_status'] = claimStatus[offer['id'] as int];
+        offer['claim_status'] = claimStatus[_asInt(offer['id']) ?? -1];
         offer['_salon_timezone'] = salonTz;
 
         // ✅ NEW: Attach cached exchange rate
@@ -524,20 +562,28 @@ class _OffersScreenState extends State<OffersScreen> {
         offer['_claim_block_label'] =
             paused ? 'Unavailable' : block?.shortLabel;
         offer['_claim_block_msg'] =
-            paused ? 'This offer is paused by the salon' : block?.message;
+            paused ? 'This offer is paused by the business' : block?.message;
         offer['_is_active'] = block == null && !paused;
 
         return offer;
       }).toList();
 
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _offers = enriched;
         _isLoading = false;
       });
     } catch (e) {
       debugPrint('Error loading offers: $e');
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
+      if (silent) {
+        setState(() => _isLoading = false);
+        _showSnackBar(
+          "Couldn't refresh offers. Please try again.",
+          Colors.red,
+        );
+        return;
+      }
       setState(() {
         _hasError = true;
         _errorMessage = 'Failed to load offers. Please try again.';
@@ -571,7 +617,7 @@ class _OffersScreenState extends State<OffersScreen> {
         break;
       case 'points':
         filtered = filtered.where((offer) {
-          return (offer['points_required'] ?? 0) > 0;
+          return (_asInt(offer['points_required']) ?? 0) > 0;
         }).toList();
         break;
       default:
@@ -581,22 +627,25 @@ class _OffersScreenState extends State<OffersScreen> {
     switch (_selectedSort) {
       case 'newest':
         filtered.sort((a, b) {
-          final aDate = DateTime.parse(a['valid_from']);
-          final bDate = DateTime.parse(b['valid_from']);
+          final epoch = DateTime.fromMillisecondsSinceEpoch(0);
+          final aDate =
+              DateTime.tryParse(a['valid_from']?.toString() ?? '') ?? epoch;
+          final bDate =
+              DateTime.tryParse(b['valid_from']?.toString() ?? '') ?? epoch;
           return bDate.compareTo(aDate);
         });
         break;
       case 'discount':
         filtered.sort((a, b) {
-          final aValue = (a['discount_value'] ?? 0).toDouble();
-          final bValue = (b['discount_value'] ?? 0).toDouble();
+          final aValue = (a['discount_value'] as num?)?.toDouble() ?? 0.0;
+          final bValue = (b['discount_value'] as num?)?.toDouble() ?? 0.0;
           return bValue.compareTo(aValue);
         });
         break;
       case 'points':
         filtered.sort((a, b) {
-          final aPoints = a['points_required'] ?? 0;
-          final bPoints = b['points_required'] ?? 0;
+          final aPoints = _asInt(a['points_required']) ?? 0;
+          final bPoints = _asInt(b['points_required']) ?? 0;
           return aPoints.compareTo(bPoints);
         });
         break;
@@ -613,7 +662,7 @@ class _OffersScreenState extends State<OffersScreen> {
 
   String _getDiscountText(Map<String, dynamic> offer) {
     if (offer['discount_type'] == 'percentage') {
-      return '${offer['discount_value']}% OFF';
+      return '${_fmtNum(offer['discount_value'])}% OFF';
     } else if (offer['discount_type'] == 'fixed') {
       // ✅ Use salon currency symbol
       final salon = offer['salons'] as Map<String, dynamic>?;
@@ -683,9 +732,14 @@ class _OffersScreenState extends State<OffersScreen> {
   // ============================================
 
   Future<void> _applyOffer(Map<String, dynamic> offer) async {
-    final offerId = offer['id'] as int;
+    final offerId = _asInt(offer['id']);
+    if (offerId == null) {
+      _showSnackBar('This offer is not available', Colors.red);
+      return;
+    }
 
-    if (_claimingOfferIds.contains(offerId)) return;
+    if (_applyBusy || _claimingOfferIds.contains(offerId)) return;
+    _applyBusy = true;
 
     try {
       final user = supabase.auth.currentUser;
@@ -750,7 +804,7 @@ class _OffersScreenState extends State<OffersScreen> {
       // ✅ Salon-specific points check
       final pointsRequired =
           (offer['points_required'] as num?)?.toInt() ?? 0;
-      final offerSalonId = offer['salon_id'] as int?;
+      final offerSalonId = _asInt(offer['salon_id']);
 
       if (pointsRequired > 0 && offerSalonId != null) {
         try {
@@ -771,7 +825,7 @@ class _OffersScreenState extends State<OffersScreen> {
           if (userPoints < pointsRequired) {
             if (mounted) {
               _showSnackBar(
-                'You need $pointsRequired points at this salon to apply',
+                'You need $pointsRequired points at this business to apply',
                 Colors.orange,
               );
             }
@@ -784,8 +838,8 @@ class _OffersScreenState extends State<OffersScreen> {
       }
 
       // Usage limit check
-      final usageLimit = offer['usage_limit'];
-      final usedCount = offer['used_count'] ?? 0;
+      final usageLimit = _asInt(offer['usage_limit']);
+      final usedCount = _asInt(offer['used_count']) ?? 0;
       if (usageLimit != null && usedCount >= usageLimit) {
         if (mounted) {
           _showSnackBar(
@@ -819,7 +873,7 @@ class _OffersScreenState extends State<OffersScreen> {
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
-                  offer['title'] as String? ?? 'Offer',
+                  offer['title']?.toString() ?? 'Offer',
                   style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.bold,
@@ -836,7 +890,7 @@ class _OffersScreenState extends State<OffersScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  offer['description'] as String? ?? '',
+                  offer['description']?.toString() ?? '',
                   style: TextStyle(color: context.secondaryTextColor),
                 ),
                 const SizedBox(height: 16),
@@ -896,7 +950,7 @@ class _OffersScreenState extends State<OffersScreen> {
                       const SizedBox(width: 8),
                       Flexible(
                         child: Text(
-                          'Requires $pointsRequired points at this salon',
+                          'Requires $pointsRequired points at this business',
                           style: const TextStyle(fontSize: 14),
                           textAlign: TextAlign.center,
                         ),
@@ -981,7 +1035,7 @@ class _OffersScreenState extends State<OffersScreen> {
         final msg =
             (result['message'] ?? 'Failed to claim offer').toString();
         _showSnackBar(msg, Colors.red);
-        if (mounted) await _loadOffers();
+        if (mounted) await _loadOffers(showLoader: false);
         return;
       }
 
@@ -991,7 +1045,7 @@ class _OffersScreenState extends State<OffersScreen> {
       );
 
       // Refresh in background
-      if (mounted) _loadOffers();
+      if (mounted) _loadOffers(showLoader: false);
 
       // Navigate to booking flow with salon + preselected services
       if (mounted) await _bookWithOffer(offer);
@@ -1004,6 +1058,8 @@ class _OffersScreenState extends State<OffersScreen> {
           Colors.red,
         );
       }
+    } finally {
+      _applyBusy = false;
     }
   }
 
@@ -1014,8 +1070,8 @@ class _OffersScreenState extends State<OffersScreen> {
     List<Map<String, dynamic>> preselectedServices = [];
 
     try {
-      final offerSalonId = offer['salon_id'] as int?;
-      final offerId = offer['id'] as int?;
+      final offerSalonId = _asInt(offer['salon_id']);
+      final offerId = _asInt(offer['id']);
       if (offerId == null) return {};
 
       debugPrint('🎁 Building extra for offer: ${offer['title']}');
@@ -1049,8 +1105,8 @@ class _OffersScreenState extends State<OffersScreen> {
 
         for (var row in offerServicesResp) {
           offerServiceRows.add({
-            'service_id': row['service_id'] as int?,
-            'variant_id': row['variant_id'] as int?,
+            'service_id': _asInt(row['service_id']),
+            'variant_id': _asInt(row['variant_id']),
           });
         }
       } catch (e) {
@@ -1088,10 +1144,11 @@ class _OffersScreenState extends State<OffersScreen> {
                   .order('id', ascending: true)
                   .limit(1);
 
-              if (variantsResp.isNotEmpty) {
+              if (variantsResp.isNotEmpty &&
+                  _asInt(variantsResp.first['id']) != null) {
                 preselectedServices.add({
                   'service_id': sid,
-                  'variant_id': variantsResp.first['id'] as int,
+                  'variant_id': _asInt(variantsResp.first['id']),
                 });
               }
             } catch (e) {
@@ -1137,7 +1194,7 @@ class _OffersScreenState extends State<OffersScreen> {
       '/customer/booking-flow',
       extra: extra.isEmpty ? null : extra,
     );
-    if (mounted) _loadOffers();
+    if (mounted) _loadOffers(showLoader: false);
     if (result == true && mounted) {
       debugPrint('✅ Returned from booking flow');
     }
@@ -1169,13 +1226,14 @@ class _OffersScreenState extends State<OffersScreen> {
   }) {
     final isDark = context.isDarkMode;
     final salonData = offer['salons'] as Map<String, dynamic>?;
-    final salonName = salonData?['name']?.toString() ?? 'Salon';
+    final salonName = salonData?['name']?.toString() ?? 'Business';
     final salonLogo = salonData?['logo_url']?.toString();
+    final hasLogo = salonLogo != null && salonLogo.isNotEmpty;
     final salonAddress = salonData?['address']?.toString();
 
-    final offerId = offer['id'] as int;
+    final offerId = _asInt(offer['id']) ?? -1;
     final isClaiming = _claimingOfferIds.contains(offerId);
-    final claimStatus = offer['claim_status'] as String?;
+    final claimStatus = offer['claim_status']?.toString();
     final isClaimed = claimStatus == 'active';
     final isUsed = claimStatus == 'used';
 
@@ -1211,9 +1269,9 @@ class _OffersScreenState extends State<OffersScreen> {
       statusColor = isDark ? Colors.green[300] : Colors.green;
     }
 
-    // paused by the salon (claimed): grey status
+    // paused by the business (claimed): grey status
     if (offer['_paused'] == true) {
-      statusText = 'Paused by salon';
+      statusText = 'Paused by business';
       statusColor = isDark ? Colors.grey[400] : Colors.grey[600];
     }
 
@@ -1278,14 +1336,14 @@ class _OffersScreenState extends State<OffersScreen> {
                     backgroundColor: isDark
                         ? discountColor.withValues(alpha: 0.2)
                         : discountColor.withValues(alpha: 0.1),
-                    backgroundImage: salonLogo != null
-                        ? NetworkImage(salonLogo)
-                        : null,
-                    child: salonLogo == null
+                    backgroundImage:
+                        hasLogo ? NetworkImage(salonLogo) : null,
+                    onBackgroundImageError: hasLogo ? (_, _) {} : null,
+                    child: !hasLogo
                         ? Text(
                             salonName.isNotEmpty
                                 ? salonName[0].toUpperCase()
-                                : 'S',
+                                : 'B',
                             style: TextStyle(
                               fontSize: 20,
                               fontWeight: FontWeight.bold,
@@ -1459,7 +1517,7 @@ class _OffersScreenState extends State<OffersScreen> {
                 const SizedBox(height: 12),
 
                 Text(
-                  offer['title'] as String? ?? 'Offer',
+                  offer['title']?.toString() ?? 'Offer',
                   style: TextStyle(
                     fontSize: isMobile ? 18 : 20,
                     fontWeight: FontWeight.bold,
@@ -1469,7 +1527,7 @@ class _OffersScreenState extends State<OffersScreen> {
                 const SizedBox(height: 8),
 
                 Text(
-                  offer['description'] as String? ?? '',
+                  offer['description']?.toString() ?? '',
                   style: TextStyle(
                     fontSize: 14,
                     color: isDark ? Colors.white70 : Colors.grey[600],
@@ -1523,7 +1581,7 @@ class _OffersScreenState extends State<OffersScreen> {
                 ),
                 const SizedBox(height: 16),
 
-                if ((offer['points_required'] ?? 0) > 0)
+                if ((_asInt(offer['points_required']) ?? 0) > 0)
                   Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 8,
@@ -1623,7 +1681,7 @@ class _OffersScreenState extends State<OffersScreen> {
                         ),
                       ),
                       child: Text(
-                        'View Salon',
+                        'View Business',
                         style: TextStyle(
                           color: isDark
                               ? Colors.white60
@@ -1721,13 +1779,17 @@ class _OffersScreenState extends State<OffersScreen> {
         Expanded(
           child: filteredOffers.isEmpty
               ? _buildEmptyFilterWidget()
-              : ListView.builder(
-                  controller: _scrollController,
-                  padding: const EdgeInsets.all(16),
-                  itemCount: filteredOffers.length,
-                  itemBuilder: (context, index) => _buildOfferCard(
-                    filteredOffers[index],
-                    isMobile: true,
+              : RefreshIndicator(
+                  onRefresh: () => _loadOffers(showLoader: false),
+                  child: ListView.builder(
+                    controller: _scrollController,
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.all(16),
+                    itemCount: filteredOffers.length,
+                    itemBuilder: (context, index) => _buildOfferCard(
+                      filteredOffers[index],
+                      isMobile: true,
+                    ),
                   ),
                 ),
         ),
@@ -1741,6 +1803,7 @@ class _OffersScreenState extends State<OffersScreen> {
 
   Widget _buildFilterSortBar() {
     final isDark = context.isDarkMode;
+    final offerCount = _filteredAndSortedOffers.length;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -1857,7 +1920,7 @@ class _OffersScreenState extends State<OffersScreen> {
           ),
           const SizedBox(width: 12),
           Text(
-            '${_filteredAndSortedOffers.length}',
+            '$offerCount',
             style: TextStyle(
               fontSize: 14,
               fontWeight: FontWeight.bold,
@@ -1865,7 +1928,7 @@ class _OffersScreenState extends State<OffersScreen> {
             ),
           ),
           Text(
-            ' offers',
+            offerCount == 1 ? ' offer' : ' offers',
             style: TextStyle(
               fontSize: 12,
               color: isDark ? Colors.white60 : Colors.grey,
@@ -1944,7 +2007,7 @@ class _OffersScreenState extends State<OffersScreen> {
         centerTitle: false,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: Colors.white),
-          onPressed: () => Navigator.pop(context),
+          onPressed: () => Navigator.of(context).maybePop(),
           tooltip: 'Back',
         ),
       ),
@@ -2005,7 +2068,7 @@ class _OffersScreenState extends State<OffersScreen> {
           ),
           const SizedBox(height: 24),
           ElevatedButton(
-            onPressed: _loadOffers,
+            onPressed: () => _loadOffers(),
             style: ElevatedButton.styleFrom(
               backgroundColor: AppTheme.primary,
               foregroundColor: Colors.white,
@@ -2054,7 +2117,7 @@ class _OffersScreenState extends State<OffersScreen> {
           ),
           const SizedBox(height: 8),
           Text(
-            'Follow salons to see their special offers here',
+            'Follow businesses to see their special offers here',
             style: TextStyle(
               fontSize: 14,
               color: isDark ? Colors.white60 : Colors.grey[500],
@@ -2062,7 +2125,7 @@ class _OffersScreenState extends State<OffersScreen> {
           ),
           const SizedBox(height: 24),
           ElevatedButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () => Navigator.of(context).maybePop(),
             style: ElevatedButton.styleFrom(
               backgroundColor: AppTheme.primary,
               foregroundColor: Colors.white,
@@ -2070,7 +2133,7 @@ class _OffersScreenState extends State<OffersScreen> {
                 borderRadius: BorderRadius.circular(12),
               ),
             ),
-            child: const Text('Browse Salons'),
+            child: const Text('Browse Businesses'),
           ),
         ],
       ),

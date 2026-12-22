@@ -50,6 +50,13 @@ class _AuthCallbackHandlerScreenState extends State<AuthCallbackHandlerScreen> {
   String? _status;
   bool _hasError = false;
 
+  /// setState that never throws after the screen was left (all the awaits
+  /// in this flow can finish after dispose).
+  void _safeSetState(VoidCallback fn) {
+    if (!mounted) return;
+    setState(fn);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -71,16 +78,14 @@ class _AuthCallbackHandlerScreenState extends State<AuthCallbackHandlerScreen> {
   Future<void> _processAuthCallback() async {
     try {
       if (kDebugMode) {
-        print('🔎 Processing auth callback...');
-        print('   preProcessedStatus: ${widget.preProcessedStatus}');
-        print('   preProcessedType: ${widget.preProcessedType}');
-        print('   preProcessedUserId: ${widget.preProcessedUserId}');
-        print('   preProcessedEmail: ${widget.preProcessedEmail}');
-        print('   widget.error: ${widget.error}');
-        print('   widget.errorCode: ${widget.errorCode}');
+        debugPrint('🔎 Processing auth callback...');
+        debugPrint('   preProcessedStatus: ${widget.preProcessedStatus}');
+        debugPrint('   preProcessedType: ${widget.preProcessedType}');
+            debugPrint('   widget.error: ${widget.error}');
+        debugPrint('   widget.errorCode: ${widget.errorCode}');
       }
 
-      setState(() => _status = 'Processing authentication...');
+      _safeSetState(() => _status = 'Processing authentication...');
 
       // ✅ An error (whether it came from the raw query string on a
       // direct link, or was classified upstream by
@@ -145,20 +150,19 @@ class _AuthCallbackHandlerScreenState extends State<AuthCallbackHandlerScreen> {
       await _handleDefaultCallback();
     } catch (e, stack) {
       if (kDebugMode) {
-        print('Callback error: $e');
-        print('Stack trace: $stack');
+        debugPrint('Callback error: $e');
+        debugPrint('Stack trace: $stack');
       }
-      _handleAuthError(e.toString(), null);
+      _handleAuthError(null, null);
     }
   }
 
   Future<void> _handleSuccessfulAuth(User? user) async {
-    setState(() => _status = 'Authentication successful!');
+    _safeSetState(() => _status = 'Authentication successful!');
 
     if (kDebugMode) {
-      print('Authentication successful');
-      print('   User email: ${user?.email}');
-      print('   Provider: ${user?.appMetadata['provider']}');
+      debugPrint('Authentication successful');
+      debugPrint('   Provider: ${user?.appMetadata['provider']}');
     }
 
     if (user != null && user.email != null) {
@@ -246,8 +250,9 @@ class _AuthCallbackHandlerScreenState extends State<AuthCallbackHandlerScreen> {
       }
 
       bool rememberMe = true;
+      Map? existingProfile;
       try {
-        final existingProfile = await SessionManager.getProfileByEmail(email);
+        existingProfile = await SessionManager.getProfileByEmail(email);
         if (existingProfile != null && existingProfile.isNotEmpty) {
           rememberMe = existingProfile['rememberMe'] as bool? ?? true;
         }
@@ -285,8 +290,17 @@ class _AuthCallbackHandlerScreenState extends State<AuthCallbackHandlerScreen> {
         refreshToken: session?.refreshToken,
         accessToken: session?.accessToken,
         provider: provider,
-        termsAcceptedAt: DateTime.now(),
-        privacyAcceptedAt: DateTime.now(),
+        // Keep the original acceptance time for returning users.
+        termsAcceptedAt:
+            DateTime.tryParse(
+              existingProfile?['termsAcceptedAt']?.toString() ?? '',
+            ) ??
+            DateTime.now(),
+        privacyAcceptedAt:
+            DateTime.tryParse(
+              existingProfile?['privacyAcceptedAt']?.toString() ?? '',
+            ) ??
+            DateTime.now(),
         marketingConsent: marketingConsent,
         marketingConsentAt: marketingConsent == true ? DateTime.now() : null,
       );
@@ -294,7 +308,7 @@ class _AuthCallbackHandlerScreenState extends State<AuthCallbackHandlerScreen> {
       await SessionManager.setRememberMe(rememberMe);
 
       debugPrint(
-        '✅ Profile saved from auth callback for: $email (rememberMe: $rememberMe, roles: $roles)',
+        '✅ Profile saved from auth callback (rememberMe: $rememberMe, roles: $roles)',
       );
     } catch (e) {
       debugPrint('❌ Error saving profile in auth callback: $e');
@@ -302,7 +316,7 @@ class _AuthCallbackHandlerScreenState extends State<AuthCallbackHandlerScreen> {
   }
 
   Future<void> _handleDefaultCallback() async {
-    setState(() => _status = 'Completing authentication...');
+    _safeSetState(() => _status = 'Completing authentication...');
 
     try {
       await supabase.auth.refreshSession();
@@ -312,7 +326,7 @@ class _AuthCallbackHandlerScreenState extends State<AuthCallbackHandlerScreen> {
       if (user != null) {
         await _handleSuccessfulAuth(user);
       } else {
-        setState(() {
+        _safeSetState(() {
           _status = 'Authentication failed - No user found';
           _processing = false;
           _hasError = true;
@@ -327,7 +341,7 @@ class _AuthCallbackHandlerScreenState extends State<AuthCallbackHandlerScreen> {
     } catch (e) {
       debugPrint('Default callback error: $e');
 
-      setState(() {
+      _safeSetState(() {
         _status = 'Authentication failed';
         _processing = false;
         _hasError = true;
@@ -342,23 +356,23 @@ class _AuthCallbackHandlerScreenState extends State<AuthCallbackHandlerScreen> {
   }
 
   Future<void> _handlePasswordRecovery() async {
-    setState(() => _status = 'Setting up password reset...');
+    _safeSetState(() => _status = 'Setting up password reset...');
 
     try {
       final session = supabase.auth.currentSession;
       final user = supabase.auth.currentUser;
 
       if (kDebugMode) {
-        print('Password recovery flow:');
-        print('   Session: ${session?.accessToken != null}');
-        print('   User authenticated: ${user != null}');
+        debugPrint('Password recovery flow:');
+        debugPrint('   Session: ${session?.accessToken != null}');
+        debugPrint('   User authenticated: ${user != null}');
       }
 
       if (session != null && user != null) {
-        setState(() => _status = 'Please set your new password');
+        _safeSetState(() => _status = 'Please set your new password');
 
         if (kDebugMode) {
-          print('Recovery successful, navigating to reset form');
+          debugPrint('Recovery successful, navigating to reset form');
         }
 
         await Future.delayed(const Duration(seconds: 1));
@@ -392,7 +406,7 @@ class _AuthCallbackHandlerScreenState extends State<AuthCallbackHandlerScreen> {
         // sends the user to request a fresh link instead.
         final email = widget.preProcessedEmail;
 
-        setState(() {
+        _safeSetState(() {
           _status = 'Please request a new password reset link';
           _processing = false;
         });
@@ -404,9 +418,9 @@ class _AuthCallbackHandlerScreenState extends State<AuthCallbackHandlerScreen> {
         }
       }
     } catch (e) {
-      if (kDebugMode) print('Password recovery error: $e');
+      if (kDebugMode) debugPrint('Password recovery error: $e');
 
-      setState(() {
+      _safeSetState(() {
         _status = 'Error processing reset link';
         _processing = false;
         _hasError = true;
@@ -421,7 +435,7 @@ class _AuthCallbackHandlerScreenState extends State<AuthCallbackHandlerScreen> {
   }
 
   Future<void> _handleEmailVerification() async {
-    setState(() => _status = 'Verifying email...');
+    _safeSetState(() => _status = 'Verifying email...');
 
     try {
       await supabase.auth.refreshSession();
@@ -429,7 +443,7 @@ class _AuthCallbackHandlerScreenState extends State<AuthCallbackHandlerScreen> {
       final user = supabase.auth.currentUser;
 
       if (user != null && user.emailConfirmedAt != null) {
-        setState(() => _status = 'Email verified successfully!');
+        _safeSetState(() => _status = 'Email verified successfully!');
 
         await Future.delayed(const Duration(seconds: 1));
 
@@ -443,7 +457,7 @@ class _AuthCallbackHandlerScreenState extends State<AuthCallbackHandlerScreen> {
           );
         }
       } else {
-        setState(() {
+        _safeSetState(() {
           _status = 'Email verification failed or pending';
           _processing = false;
           _hasError = true;
@@ -456,7 +470,7 @@ class _AuthCallbackHandlerScreenState extends State<AuthCallbackHandlerScreen> {
         }
       }
     } catch (e) {
-      setState(() {
+      _safeSetState(() {
         _status = 'Email verification failed';
         _processing = false;
         _hasError = true;
@@ -471,7 +485,7 @@ class _AuthCallbackHandlerScreenState extends State<AuthCallbackHandlerScreen> {
   }
 
   Future<void> _handleMagicLink() async {
-    setState(() => _status = 'Completing magic link login...');
+    _safeSetState(() => _status = 'Completing magic link login...');
 
     try {
       final user = supabase.auth.currentUser;
@@ -479,7 +493,7 @@ class _AuthCallbackHandlerScreenState extends State<AuthCallbackHandlerScreen> {
       if (user != null) {
         await _handleSuccessfulAuth(user);
       } else {
-        setState(() {
+        _safeSetState(() {
           _status = 'Magic link login failed';
           _processing = false;
           _hasError = true;
@@ -492,7 +506,7 @@ class _AuthCallbackHandlerScreenState extends State<AuthCallbackHandlerScreen> {
         }
       }
     } catch (e) {
-      setState(() {
+      _safeSetState(() {
         _status = 'Error processing magic link';
         _processing = false;
         _hasError = true;
@@ -507,47 +521,35 @@ class _AuthCallbackHandlerScreenState extends State<AuthCallbackHandlerScreen> {
   }
 
   void _handleAuthError(String? error, String? errorCode) {
-    String message = 'Authentication failed';
+    String message = 'Authentication failed. Please try again.';
 
     if (errorCode == 'otp_expired') {
       message = 'Verification link has expired. Please request a new one.';
     } else if (error == 'access_denied') {
       message = 'Access denied. Please try again.';
-    } else if (error != null) {
-      message = error.length > 100 ? '${error.substring(0, 100)}...' : error;
+    } else {
+      // Raw text from the URL or from an exception is never shown to the
+      // user (it can be technical, or crafted by whoever built the link).
+      message = 'Authentication failed. Please try again.';
     }
 
-    setState(() {
+    _safeSetState(() {
       _status = message;
       _processing = false;
       _hasError = true;
     });
 
+    // Every error ends the same way: back to /login with the reason shown
+    // there (a manual "Go to Login" button is also available meanwhile).
+    // From /login the user can use "Forgot password?" or re-request the
+    // verification link, so an expired link is never a dead end.
     Future.delayed(const Duration(seconds: 3), () {
-      if (mounted) {
-        // ✅ NOTE (not changed, flagging for visibility): for
-        // otp_expired / access_denied specifically, the automatic
-        // navigation below was left commented out — those two error
-        // types show the error message and then just sit there with
-        // no auto-redirect (the "Go to Login" button in build() below
-        // still gives the user a manual way forward, so it isn't a
-        // full dead end, but it's inconsistent with every other error
-        // path, which does auto-redirect to /login). If a dedicated
-        // "link expired" screen is wanted, main.dart already has a
-        // '/verify-invalid' route ready to use here.
-        if (errorCode == 'otp_expired' || error == 'access_denied') {
-          // context.go('/verify-invalid');
-        } else {
-          // ✅ FIX: the /login route reads `showMessage` + `message`
-          // from `extra`, NOT an `error` key — so the old
-          // `extra: {'error': message}` was silently ignored and the
-          // login screen never showed why the user was sent back.
-          context.go(
-            '/login',
-            extra: {'showMessage': true, 'message': message},
-          );
-        }
-      }
+      if (!mounted) return;
+      // The /login route reads `showMessage` + `message` from `extra`.
+      context.go(
+        '/login',
+        extra: {'showMessage': true, 'message': message},
+      );
     });
   }
 

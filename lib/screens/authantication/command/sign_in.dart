@@ -120,10 +120,11 @@ class _SignInScreenState extends State<SignInScreen>
     super.initState();
 
     _googleSignInService = GoogleSignInService();
-    unawaited(_googleSignInService.initialize());
+    unawaited(_initGoogleSdk());
     debugPrint('✅ Google Sign-In SDK initialize() called from SignInScreen');
 
     _emailController = TextEditingController(text: widget.prefilledEmail ?? '');
+    _isValidEmail = _isValidEmailFormat(_emailController.text.trim());
 
     _loadConsentStatus();
     _checkSavedProfile();
@@ -143,10 +144,18 @@ class _SignInScreenState extends State<SignInScreen>
     _passwordController.addListener(_onPasswordChanged);
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (widget.showMessage && widget.message != null) {
+      if (mounted && widget.showMessage && widget.message != null) {
         _showCustomMessage(widget.message!);
       }
     });
+  }
+
+  Future<void> _initGoogleSdk() async {
+    try {
+      await _googleSignInService.initialize();
+    } catch (e) {
+      debugPrint('⚠️ Google SDK init failed: $e');
+    }
   }
 
   Future<void> _loadRememberMeSetting() async {
@@ -155,7 +164,7 @@ class _SignInScreenState extends State<SignInScreen>
       final hasExistingProfile = profiles.isNotEmpty;
       final savedRememberMe = await SessionManager.isRememberMeEnabled();
 
-      if (!mounted) return;
+      if (!mounted || _userChangedRememberMe) return;
       setState(() {
         if (hasExistingProfile) {
           _rememberMe = savedRememberMe;
@@ -170,7 +179,7 @@ class _SignInScreenState extends State<SignInScreen>
       }
     } catch (e) {
       debugPrint(' Error loading remember me: $e');
-      if (!mounted) return;
+      if (!mounted || _userChangedRememberMe) return;
       setState(() => _rememberMe = true);
     }
   }
@@ -215,7 +224,7 @@ class _SignInScreenState extends State<SignInScreen>
   }
 
   void _validatePassword() {
-    String password = _passwordController.text.trim();
+    String password = _passwordController.text;
     setState(() {
       if (password.isEmpty) {
         _passwordError = 'Enter your password';
@@ -268,12 +277,12 @@ class _SignInScreenState extends State<SignInScreen>
 
         if (profile.isNotEmpty) {
           setState(() {
-            _termsAcceptedAt = profile['termsAcceptedAt'] != null
-                ? DateTime.parse(profile['termsAcceptedAt'])
-                : null;
-            _privacyAcceptedAt = profile['privacyAcceptedAt'] != null
-                ? DateTime.parse(profile['privacyAcceptedAt'])
-                : null;
+            _termsAcceptedAt = DateTime.tryParse(
+              profile['termsAcceptedAt']?.toString() ?? '',
+            );
+            _privacyAcceptedAt = DateTime.tryParse(
+              profile['privacyAcceptedAt']?.toString() ?? '',
+            );
           });
         }
       }
@@ -304,7 +313,7 @@ class _SignInScreenState extends State<SignInScreen>
 
           final existingRoles = profile['roles'] as List? ?? [];
 
-          debugPrint('✅ Found returning user: $email for provider: $provider');
+          debugPrint('✅ Found returning user for provider: $provider');
           debugPrint('📊 Has rememberMe: $hasRememberMe');
           debugPrint('📊 Existing roles: $existingRoles');
 
@@ -367,6 +376,7 @@ class _SignInScreenState extends State<SignInScreen>
           '📊 Using marketing consent from parameter: $finalMarketingConsent',
         );
 
+        try {
         await supabase.auth.updateUser(
           UserAttributes(
             data: {
@@ -380,6 +390,9 @@ class _SignInScreenState extends State<SignInScreen>
           ),
         );
         debugPrint('✅ Updated auth metadata with marketing consent');
+        } catch (e) {
+          debugPrint('⚠️ Failed to update auth metadata: $e');
+        }
       } else {
         finalMarketingConsent =
             userMetadata['marketing_consent'] as bool? ?? false;
@@ -497,21 +510,19 @@ class _SignInScreenState extends State<SignInScreen>
   }
 
   Future<void> loginUser() async {
-    if (_loading) return;
+    if (_loading || _socialBusy) return;
+
+    if (!_isValid) {
+      _validateForm();
+      if (!_isValid) return;
+    }
 
     try {
       setState(() => _loading = true);
 
       final email = _emailController.text.trim();
-      final password = _passwordController.text.trim();
-
-      if (!_isValid) {
-        _validateForm();
-        if (!_isValid) {
-          setState(() => _loading = false);
-          return;
-        }
-      }
+      // Passwords are NOT trimmed - they may legitimately contain spaces.
+      final password = _passwordController.text;
 
       final response = await supabase.auth.signInWithPassword(
         email: email,
@@ -525,8 +536,13 @@ class _SignInScreenState extends State<SignInScreen>
         throw Exception("Login failed. Please try again.");
       }
 
-      await SessionManager.setRememberMe(_rememberMe);
-      await appState.setRememberMe(_rememberMe);
+      try {
+        await SessionManager.setRememberMe(_rememberMe);
+        await appState.setRememberMe(_rememberMe);
+      } catch (e) {
+        // Login already succeeded - don't report this as a failed login.
+        debugPrint('⚠️ Failed to save remember-me: $e');
+      }
 
       await _saveOAuthProfile(
         user: user,
@@ -550,12 +566,14 @@ class _SignInScreenState extends State<SignInScreen>
         isError: true,
       );
 
-      if (e.code == 'email_not_confirmed') {
+      if (e.code == 'email_not_confirmed' ||
+          e.message.toLowerCase().contains('email not confirmed')) {
         appState.emailVerifyerError();
         appState.refreshState();
         if (!mounted) return;
         context.go('/verify-email');
-      } else if (e.code == 'too_many_requests') {
+      } else if (e.code == 'too_many_requests' ||
+          e.code == 'over_request_rate_limit') {
         setState(() => _coolDown = true);
         Future.delayed(const Duration(seconds: 60), () {
           if (mounted) setState(() => _coolDown = false);
@@ -576,20 +594,39 @@ class _SignInScreenState extends State<SignInScreen>
   }
 
   String _getUserFriendlyErrorMessage(dynamic error) {
-    if (error is AuthException) {
-      final code = error.code ?? '';
+    final raw = error.toString().toLowerCase();
 
-      if (code.contains('network') || code.contains('connection')) {
-        return "Please check your internet connection and try again.";
+    if (error is AuthException) {
+      final code = (error.code ?? '').toLowerCase();
+      final msg = error.message.toLowerCase();
+
+      if (code.contains('email_not_confirmed') ||
+          msg.contains('email not confirmed')) {
+        return "Please verify your email address before logging in.";
+      } else if (code.contains('too_many_requests') ||
+          code.contains('rate_limit')) {
+        return "Too many attempts. Please try again later.";
+      } else if (code.contains('invalid') ||
+          code.contains('credentials') ||
+          msg.contains('invalid login credentials')) {
+        return "Invalid email or password. Please try again.";
       } else if (code.contains('timeout')) {
         return "The request timed out. Please try again.";
-      } else if (code.contains('invalid') || code.contains('credentials')) {
-        return "Invalid email or password. Please try again.";
-      } else if (code.contains('too_many_requests')) {
-        return "Too many attempts. Please try again later.";
-      } else if (code.contains('email_not_confirmed')) {
-        return "Please verify your email address before logging in.";
+      } else if (code.contains('network') || code.contains('connection')) {
+        return "Please check your internet connection and try again.";
       }
+    }
+
+    if (raw.contains('socketexception') ||
+        raw.contains('failed host lookup') ||
+        raw.contains('clientexception') ||
+        raw.contains('authretryablefetchexception') ||
+        raw.contains('network is unreachable') ||
+        raw.contains('xmlhttprequest error')) {
+      return "Please check your internet connection and try again.";
+    }
+    if (raw.contains('timeoutexception')) {
+      return "The request timed out. Please try again.";
     }
 
     return kReleaseMode
@@ -612,9 +649,12 @@ class _SignInScreenState extends State<SignInScreen>
     final secondaryTextColor = context.secondaryTextColor;
 
     if (_hasSavedProfile) {
-      final savedRememberMe = await SessionManager.isRememberMeEnabled();
-      rememberMe = savedRememberMe;
-      debugPrint('📊 Loaded saved remember me: $rememberMe');
+      try {
+        rememberMe = await SessionManager.isRememberMeEnabled();
+        debugPrint('📊 Loaded saved remember me: $rememberMe');
+      } catch (e) {
+        debugPrint('⚠️ Failed to load saved remember me: $e');
+      }
     } else {
       debugPrint('📊 New user - default remember me: $rememberMe');
     }
@@ -1114,7 +1154,7 @@ class _SignInScreenState extends State<SignInScreen>
       case 'owner':
         return 'Owner';
       case 'barber':
-        return 'Barber';
+        return 'Employee';
       case 'customer':
         return 'Customer';
       default:
@@ -1173,6 +1213,7 @@ class _SignInScreenState extends State<SignInScreen>
       final bool userWantsAutoLogin = result['rememberMe'] ?? true;
       final bool marketingConsent = result['marketingConsent'] ?? false;
 
+      if (!mounted) return;
       setState(() => _rememberMe = userWantsAutoLogin);
       await SessionManager.setRememberMe(userWantsAutoLogin);
       await appState.setRememberMe(userWantsAutoLogin);
@@ -1363,11 +1404,15 @@ class _SignInScreenState extends State<SignInScreen>
     );
 
     if (marketingConsent) {
-      await SessionManager.updateMarketingConsent(
-        email: email,
-        consent: true,
-        consentedAt: DateTime.now(),
-      );
+      try {
+        await SessionManager.updateMarketingConsent(
+          email: email,
+          consent: true,
+          consentedAt: DateTime.now(),
+        );
+      } catch (e) {
+        debugPrint('⚠️ Failed to save marketing consent: $e');
+      }
     }
 
     if (!mounted) return;
@@ -1403,6 +1448,7 @@ class _SignInScreenState extends State<SignInScreen>
       final bool userWantsAutoLogin = result['rememberMe'] ?? true;
       final bool marketingConsent = result['marketingConsent'] ?? false;
 
+      if (!mounted) return;
       setState(() => _rememberMe = userWantsAutoLogin);
       await SessionManager.setRememberMe(userWantsAutoLogin);
       await appState.setRememberMe(userWantsAutoLogin);
@@ -1612,11 +1658,15 @@ class _SignInScreenState extends State<SignInScreen>
     );
 
     if (marketingConsent) {
-      await SessionManager.updateMarketingConsent(
-        email: email,
-        consent: true,
-        consentedAt: DateTime.now(),
-      );
+      try {
+        await SessionManager.updateMarketingConsent(
+          email: email,
+          consent: true,
+          consentedAt: DateTime.now(),
+        );
+      } catch (e) {
+        debugPrint('⚠️ Failed to save marketing consent: $e');
+      }
     }
 
     if (!mounted) return;
@@ -1647,6 +1697,7 @@ class _SignInScreenState extends State<SignInScreen>
       final bool userWantsAutoLogin = result['rememberMe'] ?? true;
       final bool marketingConsent = result['marketingConsent'] ?? false;
 
+      if (!mounted) return;
       setState(() => _rememberMe = userWantsAutoLogin);
       await SessionManager.setRememberMe(userWantsAutoLogin);
       await appState.setRememberMe(userWantsAutoLogin);
@@ -1839,7 +1890,7 @@ class _SignInScreenState extends State<SignInScreen>
     List<String>? existingRoles,
   }) async {
     if (!mounted) return;
-    debugPrint('Completing Apple Sign-In for: ${user.email}');
+    debugPrint('Completing Apple Sign-In');
 
     final email = await _requireEmail(user, 'Apple');
     if (email == null) return;
@@ -1855,11 +1906,15 @@ class _SignInScreenState extends State<SignInScreen>
     );
 
     if (marketingConsent) {
-      await SessionManager.updateMarketingConsent(
-        email: email,
-        consent: true,
-        consentedAt: DateTime.now(),
-      );
+      try {
+        await SessionManager.updateMarketingConsent(
+          email: email,
+          consent: true,
+          consentedAt: DateTime.now(),
+        );
+      } catch (e) {
+        debugPrint('⚠️ Failed to save marketing consent: $e');
+      }
     }
 
     if (!mounted) return;
@@ -2105,6 +2160,9 @@ $provider OAuth Configuration Required:
         child: TextField(
           controller: _emailController,
           keyboardType: TextInputType.emailAddress,
+          textInputAction: TextInputAction.next,
+          autocorrect: false,
+          enableSuggestions: false,
           style: TextStyle(color: textColor),
           decoration: InputDecoration(
             hintText: 'Email address',
@@ -2147,6 +2205,12 @@ $provider OAuth Configuration Required:
         child: TextField(
           controller: _passwordController,
           obscureText: _obscurePassword,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (_) {
+            if (_isValid && !_loading && !_coolDown && !_socialBusy) {
+              loginUser();
+            }
+          },
           style: TextStyle(color: textColor),
           decoration: InputDecoration(
             hintText: 'Password',
@@ -2273,7 +2337,9 @@ $provider OAuth Configuration Required:
         width: double.infinity,
         height: 42,
         child: ElevatedButton(
-          onPressed: (_isValid && !_loading && !_coolDown) ? loginUser : null,
+          onPressed: (_isValid && !_loading && !_coolDown && !_socialBusy)
+              ? loginUser
+              : null,
           style: ElevatedButton.styleFrom(
             backgroundColor: primaryColor,
             disabledBackgroundColor: isDark
@@ -2568,7 +2634,7 @@ $provider OAuth Configuration Required:
                                       ),
                                       const SizedBox(height: 6),
                                       Text(
-                                        'Customers, barbers and salon owners all sign in here.',
+                                        'Customers, employees and business owners all sign in here.',
                                         style: TextStyle(
                                           color: context.secondaryTextColor,
                                           fontSize: 13,
@@ -2986,13 +3052,13 @@ const List<_RoleInfo> _kRoles = [
     headlineTop: 'Find the\nstyle\n',
     headlineAccent: 'you love.',
     texts: [
-      'Find salons & barbers',
+      'Find businesses & employees',
       'Book appointments fast',
       'Track your bookings',
     ],
     cards: [
       _RoleCardInfo(
-        'Top salons',
+        'Top businesses',
         Icons.storefront_rounded,
         'assets/images/roles/customer_1.webp',
       ),
@@ -3002,7 +3068,7 @@ const List<_RoleInfo> _kRoles = [
         'assets/images/roles/customer_2.webp',
       ),
       _RoleCardInfo(
-        'Your barber',
+        'Your employee',
         Icons.content_cut_rounded,
         'assets/images/roles/customer_3.webp',
       ),
@@ -3011,7 +3077,7 @@ const List<_RoleInfo> _kRoles = [
     badgeColor: Color(0xFFE53958),
   ),
   _RoleInfo(
-    title: 'Barber',
+    title: 'Employee',
     icon: Icons.content_cut_rounded,
     color: Colors.orange,
     headlineTop: 'Manage\nyour day\n',
@@ -3019,7 +3085,7 @@ const List<_RoleInfo> _kRoles = [
     texts: [
       'Manage your appointments',
       'See your daily schedule',
-      'Serve customers at your salon',
+      'Serve customers at your business',
     ],
     cards: [
       _RoleCardInfo(
@@ -3043,24 +3109,24 @@ const List<_RoleInfo> _kRoles = [
     badgeText: '10:30',
   ),
   _RoleInfo(
-    title: 'Salon Owner',
+    title: 'Business Owner',
     icon: Icons.storefront_rounded,
     color: Colors.blueAccent,
-    headlineTop: 'Build the\nsalon\n',
+    headlineTop: 'Build the\nbusiness\n',
     headlineAccent: 'you dream of.',
     texts: [
-      'Create & manage your salon',
-      'Add & manage your barbers',
+      'Create & manage your business',
+      'Add & manage your employees',
       'All appointments in one place',
     ],
     cards: [
       _RoleCardInfo(
-        'Your salon',
+        'Your business',
         Icons.storefront_rounded,
         'assets/images/roles/owner_1.webp',
       ),
       _RoleCardInfo(
-        'Your barbers',
+        'Your employees',
         Icons.groups_rounded,
         'assets/images/roles/owner_2.webp',
       ),

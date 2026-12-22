@@ -30,37 +30,19 @@ class _EmailVerifyCheckerState extends State<EmailVerifyChecker>
 
   StreamSubscription<AuthState>? _authSub;
 
-  // ============================================================
-  // ✅ FIX: this screen previously never actually checked whether
-  // the email got verified. `_authSub` was declared but never
-  // assigned, so nothing was listening for auth changes at all.
-  //
-  // Email confirmation happens in the BROWSER (Supabase's hosted
-  // confirm page), not inside the app, so Supabase's in-app auth
-  // client has no way of knowing the email was confirmed unless:
-  //   (a) a deep link brings the new session back into the app, OR
-  //   (b) we explicitly ask the server "has this user verified yet?"
-  //
-  // Deep links can silently fail to fire (wrong scheme registration,
-  // platform quirks, user manually switching back to the app instead
-  // of tapping a link), so we can't rely on that alone. This adds:
-  //   1. A real onAuthStateChange listener (in case a deep link OR
-  //      background token refresh DOES bring in a fresh session).
-  //   2. A lifecycle observer — the moment the user comes back to
-  //      the app after tapping the email link (app resumed), we
-  //      immediately ask the server for a fresh session.
-  //   3. A periodic poll (every 4s) as a last-resort safety net for
-  //      platforms/situations where lifecycle resume doesn't fire
-  //      reliably (e.g. some web/desktop flows).
-  // Whichever path detects verification first wins; the others are
-  // cancelled once verified.
-  // ============================================================
+  // Email confirmation happens in the browser, so the app has to find out
+  // about it in one of three ways (whichever comes first wins):
+  //   1. the auth state listener (deep link / fresh session),
+  //   2. the app coming back to the foreground,
+  //   3. a periodic poll as a last-resort safety net.
   Timer? _pollTimer;
   bool _verifiedHandled = false;
+  bool _checking = false;
+  bool _resending = false;
+  bool _loggingOut = false;
 
-  // ✅ API 36: Responsive variables
-  bool _isTablet = false;
-  bool _isWeb = false;
+  // Email shown on screen (loaded once, not on every rebuild).
+  String? _email;
 
   // ------------------------------------------------------------
   // INIT
@@ -72,36 +54,14 @@ class _EmailVerifyCheckerState extends State<EmailVerifyChecker>
 
     _setupAnimation();
     _restoreCooldown();
+    _loadEmail();
     _startAuthListener();
     _startPolling();
 
-    // Check once immediately too, in case the user already
-    // verified before this screen even finished building
-    // (e.g. re-entering the app after a while).
+    // Check once immediately, in case the user already verified.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _checkScreenSize();
       _checkEmailVerified();
     });
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _checkScreenSize();
-  }
-
-  // ✅ API 36: Check screen size for responsive layout
-  void _checkScreenSize() {
-    final size = MediaQuery.of(context).size;
-    final isTablet = size.shortestSide >= 600;
-    final isWeb = size.width > 800;
-
-    if (_isTablet != isTablet || _isWeb != isWeb) {
-      setState(() {
-        _isTablet = isTablet;
-        _isWeb = isWeb;
-      });
-    }
   }
 
   // ------------------------------------------------------------
@@ -124,9 +84,7 @@ class _EmailVerifyCheckerState extends State<EmailVerifyChecker>
   }
 
   // ------------------------------------------------------------
-  // ✅ NEW: LIFECYCLE — check the moment the app comes back to
-  // foreground (user just tapped the email link in their mail
-  // app / browser, then switched back).
+  // LIFECYCLE — check when the app comes back to the foreground
   // ------------------------------------------------------------
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -137,26 +95,36 @@ class _EmailVerifyCheckerState extends State<EmailVerifyChecker>
   }
 
   // ------------------------------------------------------------
-  // ✅ NEW: AUTH STATE LISTENER — catches the case where a deep
-  // link (or a background token refresh) brings a fresh, already-
-  // verified session into the app directly.
+  // AUTH STATE LISTENER
   // ------------------------------------------------------------
   void _startAuthListener() {
-    _authSub = supabase.auth.onAuthStateChange.listen((data) {
-      debugPrint('🔔 Auth event on verify screen: ${data.event}');
+    _authSub = supabase.auth.onAuthStateChange.listen(
+      (data) {
+        if (_verifiedHandled || _loggingOut) return;
+        debugPrint('🔔 Auth event on verify screen: ${data.event}');
 
-      if (data.event == AuthChangeEvent.userUpdated ||
-          data.event == AuthChangeEvent.tokenRefreshed ||
-          data.event == AuthChangeEvent.signedIn) {
-        _checkEmailVerified();
-      }
-    });
+        // If the event already carries a verified user, no network call needed.
+        if (data.session?.user.emailConfirmedAt != null) {
+          _onVerified();
+          return;
+        }
+
+        // NOTE: tokenRefreshed is intentionally NOT handled here. The check
+        // itself refreshes the session, so reacting to that event would
+        // trigger another refresh, and so on forever.
+        if (data.event == AuthChangeEvent.userUpdated ||
+            data.event == AuthChangeEvent.signedIn) {
+          _checkEmailVerified();
+        }
+      },
+      onError: (Object e) {
+        debugPrint('⚠️ Auth listener error on verify screen: $e');
+      },
+    );
   }
 
   // ------------------------------------------------------------
-  // ✅ NEW: PERIODIC POLL — last-resort safety net. Runs every 4s
-  // while this screen is visible, stops itself once verified or
-  // once the screen is disposed.
+  // PERIODIC POLL
   // ------------------------------------------------------------
   void _startPolling() {
     _pollTimer = Timer.periodic(const Duration(seconds: 4), (_) {
@@ -165,56 +133,71 @@ class _EmailVerifyCheckerState extends State<EmailVerifyChecker>
   }
 
   // ------------------------------------------------------------
-  // ✅ NEW: THE ACTUAL CHECK
+  // THE ACTUAL CHECK
   // ------------------------------------------------------------
   Future<void> _checkEmailVerified() async {
-    if (_verifiedHandled || !mounted) return;
+    if (_verifiedHandled || _loggingOut || _checking || !mounted) return;
 
+    _checking = true;
     try {
-      // Ask the server directly rather than trusting the locally
-      // cached user object, since that cache won't reflect a
+      // Ask the server directly; the cached user won't reflect a
       // confirmation that happened in the browser.
       final response = await supabase.auth.refreshSession();
       final user = response.user ?? supabase.auth.currentUser;
 
       if (user?.emailConfirmedAt != null) {
-        debugPrint('✅ Email verified! Redirecting to /reg');
-        _verifiedHandled = true;
-
-        _pollTimer?.cancel();
-        _authSub?.cancel();
-
-        // ✅ Refresh global app state so router's redirect logic
-        // (which reads appState.emailVerified) picks this up too.
-        appState.refreshState();
-
-        if (!mounted) return;
-        context.go('/reg');
+        await _onVerified();
       }
     } catch (e) {
       // No active session yet / network hiccup / not verified yet —
-      // this is expected while the user hasn't clicked the link,
-      // so we just silently retry on the next poll/resume.
+      // expected while the user hasn't clicked the link. Retry later.
       debugPrint('ℹ️ Verification check: not verified yet ($e)');
+    } finally {
+      _checking = false;
     }
+  }
+
+  Future<void> _onVerified() async {
+    if (_verifiedHandled || _loggingOut) return;
+    _verifiedHandled = true;
+
+    debugPrint('✅ Email verified! Redirecting to /reg');
+    _pollTimer?.cancel();
+    _authSub?.cancel();
+
+    // Refresh global app state so the router's redirect logic
+    // (which reads appState.emailVerified) sees the change too.
+    try {
+      await appState.refreshState();
+    } catch (e) {
+      debugPrint('⚠️ refreshState failed after verification: $e');
+    }
+
+    if (!mounted) return;
+    context.go('/reg');
   }
 
   // ------------------------------------------------------------
   // RESTORE COOLDOWN
   // ------------------------------------------------------------
   Future<void> _restoreCooldown() async {
-    final prefs = await SharedPreferences.getInstance();
-    final lastSent = prefs.getInt('lastVerificationSent') ?? 0;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final lastSent = prefs.getInt('lastVerificationSent') ?? 0;
 
-    if (lastSent == 0) return;
+      if (lastSent == 0) return;
 
-    final now = DateTime.now().millisecondsSinceEpoch;
-    const cooldownMs = 30 * 1000;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      const cooldownMs = 30 * 1000;
 
-    final diff = now - lastSent;
-    if (diff < cooldownMs) {
-      final remaining = ((cooldownMs - diff) / 1000).ceil();
-      startCooldown(remaining);
+      final diff = now - lastSent;
+      if (diff >= 0 && diff < cooldownMs) {
+        final remaining = ((cooldownMs - diff) / 1000).ceil();
+        if (!mounted) return;
+        startCooldown(remaining);
+      }
+    } catch (e) {
+      debugPrint('⚠️ Could not restore resend cooldown: $e');
     }
   }
 
@@ -222,26 +205,35 @@ class _EmailVerifyCheckerState extends State<EmailVerifyChecker>
   // RESOLVE EMAIL
   // ------------------------------------------------------------
   Future<String?> _resolveEmail() async {
-    final user = supabase.auth.currentUser;
-    if (user?.email != null) return user!.email;
+    final currentEmail = supabase.auth.currentUser?.email;
+    if (currentEmail != null && currentEmail.isNotEmpty) return currentEmail;
 
-    final recentUser = await SessionManager.getMostRecentUser();
-    if (recentUser != null && recentUser['email'] != null) {
-      return recentUser['email'] as String?;
-    }
+    try {
+      final recentUser = await SessionManager.getMostRecentUser();
+      final recentEmail = recentUser?['email']?.toString();
+      if (recentEmail != null && recentEmail.isNotEmpty) return recentEmail;
 
-    final lastUser = await SessionManager.getLastUser();
-    if (lastUser != null && lastUser['email'] != null) {
-      return lastUser['email'] as String?;
+      final lastUser = await SessionManager.getLastUser();
+      final lastEmail = lastUser?['email']?.toString();
+      if (lastEmail != null && lastEmail.isNotEmpty) return lastEmail;
+    } catch (e) {
+      debugPrint('⚠️ Could not resolve email: $e');
     }
 
     return null;
+  }
+
+  Future<void> _loadEmail() async {
+    final email = await _resolveEmail();
+    if (!mounted) return;
+    setState(() => _email = email);
   }
 
   // ------------------------------------------------------------
   // COOLDOWN TIMER
   // ------------------------------------------------------------
   void startCooldown(int seconds) {
+    if (!mounted) return;
     resendTimer?.cancel();
 
     setState(() {
@@ -250,7 +242,10 @@ class _EmailVerifyCheckerState extends State<EmailVerifyChecker>
     });
 
     resendTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!mounted) return timer.cancel();
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
 
       if (remainingSeconds <= 1) {
         timer.cancel();
@@ -267,29 +262,64 @@ class _EmailVerifyCheckerState extends State<EmailVerifyChecker>
   // ------------------------------------------------------------
   // RESEND EMAIL
   // ------------------------------------------------------------
-  Future<void> resendVerification() async {
-    if (!canResend) return;
-
-    final email = await _resolveEmail();
-    if (email == null) {
-      if (!mounted) return;
-      context.showErrorSnackBar("Session expired. Please login again.");
-      return;
+  bool _isRateLimitError(Object e) {
+    if (e is AuthException) {
+      final status = e.statusCode;
+      final msg = e.message.toLowerCase();
+      return status == '429' ||
+          msg.contains('rate limit') ||
+          msg.contains('seconds') ||
+          msg.contains('too many');
     }
+    return false;
+  }
 
-    final prefs = await SharedPreferences.getInstance();
-    final now = DateTime.now().millisecondsSinceEpoch;
+  Future<void> resendVerification() async {
+    if (!canResend || _resending) return;
+    _resending = true;
 
     try {
-      await supabase.auth.resend(type: OtpType.signup, email: email);
+      final email = _email ?? await _resolveEmail();
+      if (email == null) {
+        if (!mounted) return;
+        context.showErrorSnackBar("Session expired. Please login again.");
+        return;
+      }
 
-      await prefs.setInt('lastVerificationSent', now);
-      startCooldown(30);
-    } catch (e) {
-      await prefs.setInt('lastVerificationSent', now);
-      startCooldown(30);
-      if (!mounted) return;
-      context.showWarningSnackBar("Please wait before resending verification.");
+      final prefs = await SharedPreferences.getInstance();
+      final now = DateTime.now().millisecondsSinceEpoch;
+
+      try {
+        await supabase.auth.resend(type: OtpType.signup, email: email);
+
+        await prefs.setInt('lastVerificationSent', now);
+        if (!mounted) return;
+        startCooldown(30);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Verification email sent.'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      } catch (e) {
+        debugPrint('❌ Resend verification failed: $e');
+        if (!mounted) return;
+
+        if (_isRateLimitError(e)) {
+          await prefs.setInt('lastVerificationSent', now);
+          if (!mounted) return;
+          startCooldown(30);
+          context.showWarningSnackBar(
+            "Please wait before resending verification.",
+          );
+        } else {
+          context.showErrorSnackBar(
+            "Could not resend the email. Please check your connection and try again.",
+          );
+        }
+      }
+    } finally {
+      _resending = false;
     }
   }
 
@@ -297,24 +327,28 @@ class _EmailVerifyCheckerState extends State<EmailVerifyChecker>
   // LOGOUT
   // ------------------------------------------------------------
   Future<void> logout() async {
+    if (_loggingOut) return;
+    _loggingOut = true;
+    _pollTimer?.cancel();
+    _authSub?.cancel();
+
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('lastVerificationSent');
       await appState.logoutForContinue();
-      if (!mounted) return;
-      context.go('/');
     } catch (e) {
       debugPrint('Logout error: $e');
-      if (!mounted) return;
-      context.go('/');
     }
+
+    if (!mounted) return;
+    context.go('/');
   }
 
   // ------------------------------------------------------------
   // OPEN EMAIL APP
   // ------------------------------------------------------------
   Future<void> _openEmailApp() async {
-    final email = await _resolveEmail();
+    final email = _email ?? await _resolveEmail();
 
     if (!mounted) return;
 
@@ -360,7 +394,7 @@ class _EmailVerifyCheckerState extends State<EmailVerifyChecker>
   Widget _outlineButton({
     required String text,
     required IconData icon,
-    required VoidCallback onPressed,
+    required VoidCallback? onPressed,
     Color? color,
   }) {
     final isDark = context.isDarkMode;
@@ -374,9 +408,7 @@ class _EmailVerifyCheckerState extends State<EmailVerifyChecker>
         onPressed: onPressed,
         style: OutlinedButton.styleFrom(
           side: BorderSide(
-            color: isDark
-                ? buttonColor.withValues(alpha: 0.5)
-                : buttonColor,
+            color: isDark ? buttonColor.withValues(alpha: 0.5) : buttonColor,
           ),
           padding: const EdgeInsets.symmetric(vertical: 14),
           shape: RoundedRectangleBorder(
@@ -389,10 +421,7 @@ class _EmailVerifyCheckerState extends State<EmailVerifyChecker>
         ),
         label: Text(
           text,
-          style: TextStyle(
-            color: buttonColor,
-            fontWeight: FontWeight.bold,
-          ),
+          style: TextStyle(color: buttonColor, fontWeight: FontWeight.bold),
         ),
       ),
     );
@@ -425,9 +454,7 @@ class _EmailVerifyCheckerState extends State<EmailVerifyChecker>
                 child: ConstrainedBox(
                   constraints: BoxConstraints(maxWidth: maxWidth),
                   child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      minHeight: size.height - 40,
-                    ),
+                    constraints: BoxConstraints(minHeight: size.height - 40),
                     child: Container(
                       margin: const EdgeInsets.symmetric(
                         horizontal: 24,
@@ -454,11 +481,9 @@ class _EmailVerifyCheckerState extends State<EmailVerifyChecker>
                                 color: textColor,
                                 size: 22,
                               ),
-                              onPressed: () {
-                                if (mounted) {
-                                  context.go('/');
-                                }
-                              },
+                              onPressed: _loggingOut
+                                  ? null
+                                  : () => context.go('/'),
                             ),
                           ),
 
@@ -481,43 +506,25 @@ class _EmailVerifyCheckerState extends State<EmailVerifyChecker>
                                 ),
                               ),
                               const SizedBox(height: 12),
-                              FutureBuilder<String?>(
-                                future: _resolveEmail(),
-                                builder: (context, snapshot) {
-                                  String emailText = 'your email';
-                                  if (snapshot.hasData && snapshot.data != null) {
-                                    emailText = snapshot.data!;
-                                  }
-
-                                  return Column(
-                                    children: [
-                                      Text(
-                                        "We've sent a verification link to:",
-                                        textAlign: TextAlign.center,
-                                        style: TextStyle(
-                                          color: secondaryTextColor,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        emailText,
-                                        textAlign: TextAlign.center,
-                                        style: TextStyle(
-                                          color: primaryColor,
-                                          fontWeight: FontWeight.w500,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 8),
-                                      Text(
-                                        "Open it to continue.",
-                                        textAlign: TextAlign.center,
-                                        style: TextStyle(
-                                          color: secondaryTextColor,
-                                        ),
-                                      ),
-                                    ],
-                                  );
-                                },
+                              Text(
+                                "We've sent a verification link to:",
+                                textAlign: TextAlign.center,
+                                style: TextStyle(color: secondaryTextColor),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                _email ?? 'your email',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: primaryColor,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                "Open it to continue.",
+                                textAlign: TextAlign.center,
+                                style: TextStyle(color: secondaryTextColor),
                               ),
                               const SizedBox(height: 24),
                               Row(
@@ -534,9 +541,7 @@ class _EmailVerifyCheckerState extends State<EmailVerifyChecker>
                                   const SizedBox(width: 12),
                                   Text(
                                     "Waiting for verification…",
-                                    style: TextStyle(
-                                      color: secondaryTextColor,
-                                    ),
+                                    style: TextStyle(color: secondaryTextColor),
                                   ),
                                 ],
                               ),
@@ -547,15 +552,17 @@ class _EmailVerifyCheckerState extends State<EmailVerifyChecker>
                                     ? "Resend Verification Email"
                                     : "Wait $remainingSeconds s",
                                 icon: Icons.refresh,
-                                enabled: canResend,
-                                onPressed: canResend ? resendVerification : null,
+                                enabled: canResend && !_loggingOut,
+                                onPressed: resendVerification,
                               ),
                               const SizedBox(height: 12),
 
                               _outlineButton(
                                 text: "Open Email App",
                                 icon: Icons.open_in_new,
-                                onPressed: () => _openEmailApp(),
+                                onPressed: _loggingOut
+                                    ? null
+                                    : () => _openEmailApp(),
                               ),
                               const SizedBox(height: 12),
 
@@ -563,7 +570,7 @@ class _EmailVerifyCheckerState extends State<EmailVerifyChecker>
                                 text: "Logout",
                                 icon: Icons.logout,
                                 color: Colors.redAccent,
-                                onPressed: () => logout(),
+                                onPressed: _loggingOut ? null : () => logout(),
                               ),
                               const SizedBox(height: 12),
                             ],
