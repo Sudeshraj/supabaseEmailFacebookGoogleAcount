@@ -65,7 +65,12 @@ class BookingTile extends StatelessWidget {
 
   static const Color _brand = Color(0xFFFF6B8B);
 
-  Widget _chip(String text, Color color, {IconData? icon, bool outlined = true}) {
+  Widget _chip(
+    String text,
+    Color color, {
+    IconData? icon,
+    bool outlined = true,
+  }) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       decoration: BoxDecoration(
@@ -82,12 +87,16 @@ class BookingTile extends StatelessWidget {
             Icon(icon, size: 11, color: color),
             const SizedBox(width: 4),
           ],
-          Text(
-            text,
-            style: TextStyle(
-              fontSize: 11,
-              color: color,
-              fontWeight: FontWeight.w600,
+          Flexible(
+            child: Text(
+              text,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                color: color,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
         ],
@@ -110,9 +119,16 @@ class BookingTile extends StatelessWidget {
     }
   }
 
+  /// First visible character of the name (safe for emoji / empty names).
+  String _initial() {
+    final n = customerName.trim();
+    if (n.isEmpty) return '?';
+    return String.fromCharCode(n.runes.first).toUpperCase();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final screenWidth = MediaQuery.of(context).size.width;
+    final screenWidth = MediaQuery.sizeOf(context).width;
     final isTablet = screenWidth >= 600;
     final isDark = context.isDarkMode;
 
@@ -131,12 +147,17 @@ class BookingTile extends StatelessWidget {
 
     final qText = (queueLabel != null && queueLabel!.isNotEmpty)
         ? queueLabel
-        : (queueNumber != null ? (isVip ? 'VIP-$queueNumber' : 'Q-$queueNumber') : null);
+        : (queueNumber != null
+              ? (isVip ? 'VIP-$queueNumber' : 'Q-$queueNumber')
+              : null);
     final payChip = _paymentChip();
+
+    // Action buttons are shown only when there is something to run.
+    final hasActions = showActions && onComplete != null;
 
     final avatarLetter = Center(
       child: Text(
-        customerName.isNotEmpty ? customerName[0].toUpperCase() : '?',
+        _initial(),
         style: TextStyle(
           fontSize: avatarSize * 0.4,
           fontWeight: FontWeight.bold,
@@ -171,13 +192,14 @@ class BookingTile extends StatelessWidget {
                   shape: BoxShape.circle,
                   color: _brand.withValues(alpha: 0.1),
                 ),
-                child: (imageUrl != null && imageUrl!.isNotEmpty)
+                child: (imageUrl != null && imageUrl!.trim().isNotEmpty)
                     ? ClipOval(
                         child: CachedNetworkImage(
-                          imageUrl: imageUrl!,
+                          imageUrl: imageUrl!.trim(),
                           width: avatarSize,
                           height: avatarSize,
                           fit: BoxFit.cover,
+                          placeholder: (_, _) => avatarLetter,
                           errorWidget: (_, _, _) => avatarLetter,
                         ),
                       )
@@ -222,7 +244,11 @@ class BookingTile extends StatelessWidget {
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                const Icon(Icons.star, size: 8, color: Colors.white),
+                                const Icon(
+                                  Icons.star,
+                                  size: 8,
+                                  color: Colors.white,
+                                ),
                                 const SizedBox(width: 2),
                                 Text(
                                   'VIP',
@@ -279,7 +305,11 @@ class BookingTile extends StatelessWidget {
                       const SizedBox(height: 2),
                       Row(
                         children: [
-                          Icon(Icons.person_outline, size: iconSize, color: muted),
+                          Icon(
+                            Icons.person_outline,
+                            size: iconSize,
+                            color: muted,
+                          ),
                           const SizedBox(width: 4),
                           Flexible(
                             child: Text(
@@ -313,11 +343,22 @@ class BookingTile extends StatelessWidget {
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.access_time, size: smallSize, color: muted),
+                              Icon(
+                                Icons.access_time,
+                                size: smallSize,
+                                color: muted,
+                              ),
                               const SizedBox(width: 4),
-                              Text(
-                                time,
-                                style: TextStyle(fontSize: smallSize, color: muted),
+                              Flexible(
+                                child: Text(
+                                  time,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: smallSize,
+                                    color: muted,
+                                  ),
+                                ),
                               ),
                             ],
                           ),
@@ -325,17 +366,24 @@ class BookingTile extends StatelessWidget {
                         if (qText != null)
                           _chip(
                             qText,
-                            isVip ? Colors.amber.shade700 : Colors.blue.shade600,
+                            isVip
+                                ? Colors.amber.shade700
+                                : Colors.blue.shade600,
                             icon: isVip ? Icons.star : Icons.numbers,
                           )
                         else if (queueToken != null && queueToken!.isNotEmpty)
-                          _chip(queueToken!, Colors.blue.shade600, icon: Icons.qr_code),
+                          _chip(
+                            queueToken!,
+                            Colors.blue.shade600,
+                            icon: Icons.qr_code,
+                          ),
                         _chip(status, statusColor, outlined: false),
                         ?payChip,
                       ],
                     ),
 
-                    if (formattedPrice != null && formattedPrice!.isNotEmpty) ...[
+                    if (formattedPrice != null &&
+                        formattedPrice!.isNotEmpty) ...[
                       const SizedBox(height: 8),
                       Text(
                         formattedPrice!,
@@ -347,57 +395,67 @@ class BookingTile extends StatelessWidget {
                       ),
                     ],
 
-                    // Action buttons
-                    if (showActions && onComplete != null) ...[
+                    // Action buttons (Wrap: never overflows on narrow
+                    // screens or with large text sizes)
+                    if (hasActions) ...[
                       const SizedBox(height: 12),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          ElevatedButton(
-                            onPressed: onComplete,
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.green,
-                              foregroundColor: Colors.white,
-                              minimumSize: Size(
-                                isTablet ? 120 : 100,
-                                isTablet ? 44 : 36,
-                              ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius:
-                                    BorderRadius.circular(isTablet ? 10 : 8),
-                              ),
-                              textStyle: TextStyle(fontSize: isTablet ? 15 : 13),
-                            ),
-                            child: Text(completeLabel),
-                          ),
-                          if (onReschedule != null) ...[
-                            const SizedBox(width: 8),
-                            OutlinedButton(
-                              onPressed: onReschedule,
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: Colors.orange,
-                                side: const BorderSide(color: Colors.orange),
+                      SizedBox(
+                        width: double.infinity,
+                        child: Wrap(
+                          alignment: WrapAlignment.end,
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            ElevatedButton(
+                              onPressed: onComplete,
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.green,
+                                foregroundColor: Colors.white,
                                 minimumSize: Size(
                                   isTablet ? 120 : 100,
                                   isTablet ? 44 : 36,
                                 ),
                                 shape: RoundedRectangleBorder(
-                                  borderRadius:
-                                      BorderRadius.circular(isTablet ? 10 : 8),
+                                  borderRadius: BorderRadius.circular(
+                                    isTablet ? 10 : 8,
+                                  ),
                                 ),
-                                textStyle: TextStyle(fontSize: isTablet ? 15 : 13),
+                                textStyle: TextStyle(
+                                  fontSize: isTablet ? 15 : 13,
+                                ),
                               ),
-                              child: const Text('Reschedule'),
+                              child: Text(completeLabel),
                             ),
+                            if (onReschedule != null)
+                              OutlinedButton(
+                                onPressed: onReschedule,
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: Colors.orange,
+                                  side: const BorderSide(color: Colors.orange),
+                                  minimumSize: Size(
+                                    isTablet ? 120 : 100,
+                                    isTablet ? 44 : 36,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(
+                                      isTablet ? 10 : 8,
+                                    ),
+                                  ),
+                                  textStyle: TextStyle(
+                                    fontSize: isTablet ? 15 : 13,
+                                  ),
+                                ),
+                                child: const Text('Reschedule'),
+                              ),
                           ],
-                        ],
+                        ),
                       ),
                     ],
                   ],
                 ),
               ),
 
-              if (!showActions)
+              if (!hasActions)
                 Icon(
                   Icons.arrow_forward_ios,
                   size: isTablet ? 16 : 14,

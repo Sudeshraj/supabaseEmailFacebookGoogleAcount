@@ -1,5 +1,5 @@
 // lib/screens/owner/owner_reviews_screen.dart
-// Owner: reviews of the barbers in my business. Reply, report, block.
+// Owner: reviews of the employees in my business. Reply, report, block.
 
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -25,9 +25,14 @@ class _OwnerReviewsScreenState extends State<OwnerReviewsScreen> {
   List<Map<String, dynamic>> _salons = [];
   List<Map<String, dynamic>> _reviews = [];
   int? _salonId;
-  String? _barberId; // null = all barbers
+  String? _barberId; // null = all employees
   bool _isLoading = true;
+  bool _hasLoadedOnce = false;
+  bool _replying = false;
   String? _error;
+
+  // Stale-response guard
+  int _loadSeq = 0;
 
   @override
   void initState() {
@@ -35,7 +40,33 @@ class _OwnerReviewsScreenState extends State<OwnerReviewsScreen> {
     _loadSalons();
   }
 
+  // ============================================================
+  // HELPERS
+  // ============================================================
+  int? _asInt(dynamic v) {
+    if (v is int) return v;
+    if (v is num) return v.toInt();
+    if (v is String) return int.tryParse(v);
+    return null;
+  }
+
+  void _snack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  // ============================================================
+  // LOAD
+  // ============================================================
   Future<void> _loadSalons() async {
+    if (!mounted) return;
+    setState(() {
+      _isLoading = true;
+      _error = null;
+    });
+
     try {
       final uid = supabase.auth.currentUser?.id;
       if (uid == null) throw Exception('Not signed in');
@@ -47,60 +78,108 @@ class _OwnerReviewsScreenState extends State<OwnerReviewsScreen> {
           .order('name');
 
       if (!mounted) return;
-      _salons = List<Map<String, dynamic>>.from(rows);
-      final ids = _salons.map((s) => s['id'] as int).toList();
+
+      final salons = <Map<String, dynamic>>[];
+      for (final r in rows) {
+        if (_asInt(r['id']) != null) {
+          salons.add(Map<String, dynamic>.from(r));
+        }
+      }
+      final ids = salons.map((s) => _asInt(s['id'])!).toList();
+
+      _salons = salons;
       _salonId = ids.contains(widget.salonId)
           ? widget.salonId
           : (ids.isEmpty ? null : ids.first);
+
       await _loadReviews();
     } catch (e) {
       debugPrint('❌ Error loading businesses: $e');
       if (!mounted) return;
       setState(() {
-        _error = 'Could not load your businesses.';
+        _error = 'Could not load your businesses. Please try again.';
         _isLoading = false;
       });
     }
   }
 
-  Future<void> _loadReviews() async {
-    final salonId = _salonId;
+  /// [showLoader] false = silent refresh: the old list stays on screen and a
+  /// failure only shows a snackbar.
+  Future<void> _loadReviews({bool showLoader = true}) async {
     if (!mounted) return;
+    final salonId = _salonId;
+    final seq = ++_loadSeq;
+
     if (salonId == null) {
-      setState(() => _isLoading = false);
+      setState(() {
+        _reviews = [];
+        _isLoading = false;
+        _hasLoadedOnce = true;
+      });
       return;
     }
-    setState(() {
-      _isLoading = true;
-      _error = null;
-    });
+
+    if (showLoader || !_hasLoadedOnce) {
+      setState(() {
+        _isLoading = true;
+        _error = null;
+      });
+    }
 
     try {
       final rows = await supabase.rpc(
         'get_owner_reviews',
         params: {'p_salon_id': salonId},
       );
-      if (!mounted || salonId != _salonId) return;
+      if (!mounted || seq != _loadSeq) return;
+
+      final list = <Map<String, dynamic>>[];
+      if (rows is List) {
+        for (final r in rows) {
+          if (r is Map) list.add(Map<String, dynamic>.from(r));
+        }
+      }
+
       setState(() {
-        _reviews = List<Map<String, dynamic>>.from(rows as List);
-        if (!_reviews.any((r) => r['barber_id'] == _barberId)) {
+        _reviews = list;
+        if (_barberId != null &&
+            !_reviews.any((r) => r['barber_id']?.toString() == _barberId)) {
           _barberId = null;
         }
+        _error = null;
         _isLoading = false;
+        _hasLoadedOnce = true;
       });
     } catch (e) {
       debugPrint('❌ Error loading reviews: $e');
-      if (!mounted) return;
-      setState(() {
-        _error = 'Could not load reviews.';
-        _isLoading = false;
-      });
+      if (!mounted || seq != _loadSeq) return;
+
+      if (!showLoader && _hasLoadedOnce && _error == null) {
+        // keep the list that is already on screen
+        setState(() => _isLoading = false);
+        _snack('Could not refresh reviews. Please try again.');
+      } else {
+        setState(() {
+          _reviews = [];
+          _error = 'Could not load reviews. Please try again.';
+          _isLoading = false;
+        });
+      }
     }
   }
 
+  Future<void> _silentRefresh() => _loadReviews(showLoader: false);
+
+  // ============================================================
+  // REPLY
+  // ============================================================
   Future<void> _reply(Map<String, dynamic> review) async {
-    final messenger = ScaffoldMessenger.of(context);
-    var text = review['owner_response']?.toString() ?? '';
+    if (_replying) return;
+    final reviewId = _asInt(review['id']);
+    if (reviewId == null) return;
+
+    final existing = review['owner_response']?.toString() ?? '';
+    var text = existing;
 
     final save = await showDialog<bool>(
       context: context,
@@ -127,51 +206,67 @@ class _OwnerReviewsScreenState extends State<OwnerReviewsScreen> {
       ),
     );
 
-    if (save != true) return;
+    if (save != true || !mounted) return;
 
+    final trimmed = text.trim();
+    if (trimmed == existing.trim()) return; // nothing changed
+
+    setState(() => _replying = true);
     try {
-      await supabase
+      final updated = await supabase
           .from('reviews')
           .update({
-            'owner_response': text.trim().isEmpty ? null : text.trim(),
+            'owner_response': trimmed.isEmpty ? null : trimmed,
             'updated_at': DateTime.now().toUtc().toIso8601String(),
           })
-          .eq('id', review['id'] as int);
-      await _loadReviews();
+          .eq('id', reviewId)
+          .select('id');
+
+      if (updated.isEmpty) {
+        _snack('Could not save the reply. Please refresh and try again.');
+      } else {
+        await _silentRefresh();
+      }
     } on PostgrestException catch (e) {
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            e.message.contains('BLOCKED_WORD')
-                ? 'Your reply has a word that is not allowed.'
-                : 'Could not save the reply. Please try again.',
-          ),
-        ),
+      debugPrint('❌ Reply failed: ${e.message}');
+      _snack(
+        e.message.contains('BLOCKED_WORD')
+            ? 'Your reply has a word that is not allowed.'
+            : 'Could not save the reply. Please try again.',
       );
     } catch (e) {
       debugPrint('❌ Reply failed: $e');
-      messenger.showSnackBar(
-        const SnackBar(content: Text('Could not save the reply.')),
-      );
+      _snack('Could not save the reply. Please try again.');
+    } finally {
+      if (mounted) setState(() => _replying = false);
     }
   }
 
+  // ============================================================
+  // WIDGETS
+  // ============================================================
   String _average(Iterable<Map<String, dynamic>> list) {
     // same rule as the public rating: only published reviews count
-    final published = list.where((r) => r['status'] == 'published').toList();
-    if (published.isEmpty) return '-';
-    final sum = published.fold<int>(
-      0,
-      (total, r) => total + (r['overall_rating'] as num).toInt(),
-    );
-    return (sum / published.length).toStringAsFixed(1);
+    var sum = 0;
+    var count = 0;
+    for (final r in list) {
+      if (r['status'] != 'published') continue;
+      final rating = _asInt(r['overall_rating']);
+      if (rating == null || rating < 1) continue;
+      sum += rating;
+      count++;
+    }
+    if (count == 0) return '-';
+    return (sum / count).toStringAsFixed(1);
   }
 
   Widget _filters() {
-    final barbers = <String, String>{
-      for (final r in _reviews)
-        r['barber_id'] as String: r['barber_name']?.toString() ?? 'Barber',
-    };
+    final barbers = <String, String>{};
+    for (final r in _reviews) {
+      final id = r['barber_id']?.toString();
+      if (id == null || id.isEmpty) continue;
+      barbers[id] = r['barber_name']?.toString() ?? 'Employee';
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -185,14 +280,20 @@ class _OwnerReviewsScreenState extends State<OwnerReviewsScreen> {
             items: [
               for (final s in _salons)
                 DropdownMenuItem(
-                  value: s['id'] as int,
-                  child: Text(s['name']?.toString() ?? ''),
+                  value: _asInt(s['id']),
+                  child: Text(
+                    s['name']?.toString() ?? '',
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
             ],
             onChanged: (v) {
-              _salonId = v;
-              _barberId = null;
-              _reviews = [];
+              if (v == null || v == _salonId) return;
+              setState(() {
+                _salonId = v;
+                _barberId = null;
+                _reviews = [];
+              });
               _loadReviews();
             },
           ),
@@ -212,7 +313,7 @@ class _OwnerReviewsScreenState extends State<OwnerReviewsScreen> {
                 ChoiceChip(
                   label: Text(
                     '${b.value} ★ '
-                    '${_average(_reviews.where((r) => r['barber_id'] == b.key))}',
+                    '${_average(_reviews.where((r) => r['barber_id']?.toString() == b.key))}',
                   ),
                   selected: _barberId == b.key,
                   onSelected: (_) => setState(() => _barberId = b.key),
@@ -231,10 +332,12 @@ class _OwnerReviewsScreenState extends State<OwnerReviewsScreen> {
         : r['customer_name']?.toString() ?? 'Customer';
     final avatar = blocked ? '' : r['customer_avatar']?.toString() ?? '';
     final comment = blocked ? '' : r['comment']?.toString() ?? '';
-    final rating = (r['overall_rating'] as num?)?.toInt() ?? 0;
+    final rating = _asInt(r['overall_rating']) ?? 0;
     final created = DateTime.tryParse(r['created_at']?.toString() ?? '');
     final barberReply = r['barber_response']?.toString() ?? '';
     final ownerReply = r['owner_response']?.toString() ?? '';
+    final reviewId = _asInt(r['id']);
+    final customerId = r['customer_id']?.toString();
 
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
@@ -250,6 +353,7 @@ class _OwnerReviewsScreenState extends State<OwnerReviewsScreen> {
                   backgroundImage: avatar.isNotEmpty
                       ? CachedNetworkImageProvider(avatar)
                       : null,
+                  onBackgroundImageError: avatar.isNotEmpty ? (_, _) {} : null,
                   child: avatar.isEmpty ? const Icon(Icons.person) : null,
                 ),
                 const SizedBox(width: 10),
@@ -260,10 +364,12 @@ class _OwnerReviewsScreenState extends State<OwnerReviewsScreen> {
                       Text(
                         name,
                         style: const TextStyle(fontWeight: FontWeight.w600),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
                       Text(
                         [
-                          'Barber: ${r['barber_name'] ?? '-'}',
+                          'Employee: ${r['barber_name'] ?? '-'}',
                           if (created != null)
                             DateFormat('d MMM yyyy').format(created.toLocal()),
                         ].join(' • '),
@@ -272,13 +378,14 @@ class _OwnerReviewsScreenState extends State<OwnerReviewsScreen> {
                     ],
                   ),
                 ),
-                ReviewMenu(
-                  reviewId: r['id'] as int,
-                  userId: r['customer_id'] as String,
-                  userName: name,
-                  isBlocked: blocked,
-                  onBlocked: _loadReviews,
-                ),
+                if (reviewId != null && customerId != null)
+                  ReviewMenu(
+                    reviewId: reviewId,
+                    userId: customerId,
+                    userName: name,
+                    isBlocked: blocked,
+                    onBlocked: _silentRefresh,
+                  ),
               ],
             ),
             const SizedBox(height: 6),
@@ -292,9 +399,11 @@ class _OwnerReviewsScreenState extends State<OwnerReviewsScreen> {
                   ),
                 const SizedBox(width: 8),
                 if (r['status'] != 'published')
-                  const Text(
-                    'Hidden from customers (being checked)',
-                    style: TextStyle(fontSize: 11, color: Colors.orange),
+                  const Flexible(
+                    child: Text(
+                      'Hidden from customers (being checked)',
+                      style: TextStyle(fontSize: 11, color: Colors.orange),
+                    ),
                   ),
               ],
             ),
@@ -312,7 +421,7 @@ class _OwnerReviewsScreenState extends State<OwnerReviewsScreen> {
               Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(
-                  'Barber reply: $barberReply',
+                  'Employee reply: $barberReply',
                   style: const TextStyle(fontSize: 13),
                 ),
               ),
@@ -327,7 +436,7 @@ class _OwnerReviewsScreenState extends State<OwnerReviewsScreen> {
             Align(
               alignment: Alignment.centerRight,
               child: TextButton.icon(
-                onPressed: () => _reply(r),
+                onPressed: _replying ? null : () => _reply(r),
                 icon: const Icon(Icons.reply, size: 18),
                 label: Text(ownerReply.isEmpty ? 'Reply' : 'Edit reply'),
               ),
@@ -338,15 +447,39 @@ class _OwnerReviewsScreenState extends State<OwnerReviewsScreen> {
     );
   }
 
+  Widget _stateMessage(String message, {bool retry = false}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 24),
+      child: Column(
+        children: [
+          Text(message, textAlign: TextAlign.center),
+          if (retry) ...[
+            const SizedBox(height: 12),
+            ElevatedButton(
+              onPressed: _loadSalons,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppTheme.primary,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('Retry'),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final visible = _barberId == null
         ? _reviews
-        : _reviews.where((r) => r['barber_id'] == _barberId).toList();
+        : _reviews
+              .where((r) => r['barber_id']?.toString() == _barberId)
+              .toList();
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Barber Reviews'),
+        title: const Text('Employee Reviews'),
         backgroundColor: AppTheme.primary,
         foregroundColor: Colors.white,
         actions: [
@@ -358,13 +491,20 @@ class _OwnerReviewsScreenState extends State<OwnerReviewsScreen> {
                 context,
                 MaterialPageRoute(builder: (_) => const BlockedListScreen()),
               );
-              await _loadReviews();
+              if (!mounted) return;
+              await _silentRefresh();
             },
           ),
         ],
       ),
       body: RefreshIndicator(
-        onRefresh: _loadReviews,
+        onRefresh: () async {
+          if (_salonId == null && _error != null) {
+            await _loadSalons();
+          } else {
+            await _silentRefresh();
+          }
+        },
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 800),
@@ -379,9 +519,11 @@ class _OwnerReviewsScreenState extends State<OwnerReviewsScreen> {
                     child: Center(child: CircularProgressIndicator()),
                   )
                 else if (_error != null)
-                  Center(child: Text(_error!))
+                  _stateMessage(_error!, retry: true)
+                else if (_salonId == null)
+                  _stateMessage("You don't own any business yet.")
                 else if (visible.isEmpty)
-                  const Center(child: Text('No reviews yet.'))
+                  _stateMessage('No reviews yet.')
                 else
                   for (final r in visible) _card(r),
               ],

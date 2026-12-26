@@ -1,9 +1,9 @@
 // lib/screens/profile/profile_screen.dart
 
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_application_1/services/session_manager.dart';
 import 'package:flutter_application_1/theme/app_theme.dart';
 import 'package:flutter_application_1/extensions/context_extensions.dart';
@@ -12,6 +12,13 @@ import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../services/profile_service.dart';
 import '../../utils/image_compression.dart';
+
+/// First visible character (safe for emoji / empty names).
+String _initialOf(String? name) {
+  final n = (name ?? '').trim();
+  if (n.isEmpty) return '?';
+  return String.fromCharCode(n.runes.first).toUpperCase();
+}
 
 // =====================================================
 // PROFILE IMAGE PICKER WIDGET - Cross Platform
@@ -25,6 +32,10 @@ class ProfileImagePicker extends StatelessWidget {
   final Function(dynamic) onImageSelected;
   final Function() onRemoveImage;
 
+  /// Called with a user-friendly message when picking a photo fails
+  /// (permission denied, no camera, unreadable file ...).
+  final void Function(String message)? onError;
+
   const ProfileImagePicker({
     super.key,
     this.currentImageUrl,
@@ -34,7 +45,31 @@ class ProfileImagePicker extends StatelessWidget {
     this.isEditing = false,
     required this.onImageSelected,
     required this.onRemoveImage,
+    this.onError,
   });
+
+  Future<void> _pickFrom(ImageSource source) async {
+    try {
+      final picker = ImagePicker();
+      final image = await picker.pickImage(
+        source: source,
+        maxWidth: 1600,
+        maxHeight: 1600,
+        imageQuality: 90,
+      );
+      if (image == null) return; // cancelled
+
+      // readAsBytes works on every platform (web + mobile).
+      final rawBytes = await image.readAsBytes();
+      // Resize + re-encode so the upload is small without a visible
+      // quality drop.
+      final compressed = await compressAvatarBytes(rawBytes);
+      onImageSelected(compressed);
+    } catch (e) {
+      debugPrint('❌ Image pick failed: $e');
+      onError?.call('Could not load the photo. Please try again.');
+    }
+  }
 
   Future<void> _pickImage(BuildContext context) async {
     final isDark = context.isDarkMode;
@@ -45,7 +80,7 @@ class ProfileImagePicker extends StatelessWidget {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (context) => SafeArea(
+      builder: (sheetContext) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -74,23 +109,9 @@ class ProfileImagePicker extends StatelessWidget {
                 'Choose from Gallery',
                 style: TextStyle(color: isDark ? Colors.white : Colors.black87),
               ),
-              onTap: () async {
-                Navigator.pop(context);
-                final picker = ImagePicker();
-                final image = await picker.pickImage(
-                  source: ImageSource.gallery,
-                  maxWidth: 1600,
-                  maxHeight: 1600,
-                  imageQuality: 90,
-                );
-                if (image != null) {
-                  // ✅ readAsBytes works on every platform (web + mobile).
-                  final rawBytes = await image.readAsBytes();
-                  // ✅ Resize + re-encode so upload is small without a
-                  // visible quality drop - same approach WhatsApp uses.
-                  final compressed = await compressAvatarBytes(rawBytes);
-                  onImageSelected(compressed);
-                }
+              onTap: () {
+                Navigator.pop(sheetContext);
+                _pickFrom(ImageSource.gallery);
               },
             ),
             ListTile(
@@ -99,20 +120,9 @@ class ProfileImagePicker extends StatelessWidget {
                 'Take a Photo',
                 style: TextStyle(color: isDark ? Colors.white : Colors.black87),
               ),
-              onTap: () async {
-                Navigator.pop(context);
-                final picker = ImagePicker();
-                final image = await picker.pickImage(
-                  source: ImageSource.camera,
-                  maxWidth: 1600,
-                  maxHeight: 1600,
-                  imageQuality: 90,
-                );
-                if (image != null) {
-                  final rawBytes = await image.readAsBytes();
-                  final compressed = await compressAvatarBytes(rawBytes);
-                  onImageSelected(compressed);
-                }
+              onTap: () {
+                Navigator.pop(sheetContext);
+                _pickFrom(ImageSource.camera);
               },
             ),
             if (currentImageUrl != null && currentImageUrl!.isNotEmpty)
@@ -123,7 +133,7 @@ class ProfileImagePicker extends StatelessWidget {
                   style: TextStyle(color: Colors.red),
                 ),
                 onTap: () {
-                  Navigator.pop(context);
+                  Navigator.pop(sheetContext);
                   onRemoveImage();
                 },
               ),
@@ -135,16 +145,17 @@ class ProfileImagePicker extends StatelessWidget {
   }
 
   ImageProvider? _getImageProvider() {
-    if (tempImage != null) {
-      if (kIsWeb && tempImage is Uint8List) {
-        return MemoryImage(tempImage as Uint8List);
-      } else if (!kIsWeb && tempImage is File) {
-        return FileImage(tempImage as File);
-      }
+    // The compressed photo is always raw bytes (web AND mobile).
+    if (tempImage is Uint8List) {
+      return MemoryImage(tempImage as Uint8List);
+    }
+    if (!kIsWeb && tempImage is File) {
+      return FileImage(tempImage as File);
     }
 
-    if (currentImageUrl != null && currentImageUrl!.isNotEmpty) {
-      return NetworkImage(currentImageUrl!);
+    final url = currentImageUrl?.trim();
+    if (url != null && url.isNotEmpty) {
+      return NetworkImage(url);
     }
 
     return null;
@@ -162,33 +173,37 @@ class ProfileImagePicker extends StatelessWidget {
           CircleAvatar(
             radius: 60,
             backgroundColor: isDark ? Colors.grey[800] : Colors.grey[200],
-            backgroundImage: imageProvider,
-            child: imageProvider == null
-                ? Text(
-                    fullName != null && fullName!.isNotEmpty
-                        ? fullName![0].toUpperCase()
-                        : '?',
-                    style: TextStyle(
-                      fontSize: 40,
-                      fontWeight: FontWeight.bold,
-                      color: isDark ? Colors.white54 : Colors.grey,
-                    ),
-                  )
-                : null,
+            // The letter is always the base layer: if the photo fails to
+            // load, the letter stays visible instead of an empty circle.
+            foregroundImage: imageProvider,
+            onForegroundImageError: imageProvider == null
+                ? null
+                : (error, stackTrace) =>
+                      debugPrint('⚠️ Profile image failed to load'),
+            child: Text(
+              _initialOf(fullName),
+              style: TextStyle(
+                fontSize: 40,
+                fontWeight: FontWeight.bold,
+                color: isDark ? Colors.white54 : Colors.grey,
+              ),
+            ),
           ),
           if (isLoading)
-            Container(
-              decoration: const BoxDecoration(
-                shape: BoxShape.circle,
-                color: Colors.black26,
-              ),
-              child: const Center(
-                child: SizedBox(
-                  height: 30,
-                  width: 30,
-                  child: CircularProgressIndicator(
-                    color: Colors.white,
-                    strokeWidth: 2,
+            Positioned.fill(
+              child: Container(
+                decoration: const BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: Colors.black26,
+                ),
+                child: const Center(
+                  child: SizedBox(
+                    height: 30,
+                    width: 30,
+                    child: CircularProgressIndicator(
+                      color: Colors.white,
+                      strokeWidth: 2,
+                    ),
                   ),
                 ),
               ),
@@ -285,6 +300,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   final SupabaseClient _supabase = Supabase.instance.client;
 
   bool _isLoading = true;
+  bool _hasError = false;
   bool _isSaving = false;
   bool _isEditing = false;
 
@@ -298,14 +314,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   String _city = '';
   String _avatarUrl = '';
   List<String> _roles = [];
+  String? _currentRole;
   String _joinedDate = '';
-
-  // Temporary variables for editing
-  String tempFullName = '';
-  String tempPhone = '';
-  String tempBio = '';
-  String tempAddress = '';
-  String tempCity = '';
 
   // Temporary image data for preview
   dynamic _tempSelectedImage;
@@ -318,12 +328,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
   final TextEditingController _bioController = TextEditingController();
   final TextEditingController _addressController = TextEditingController();
   final TextEditingController _cityController = TextEditingController();
-
-  // Image picker state
-  bool isUploadingImage = false;
-
-  // Which role is currently selected for display
-  int selectedRoleIndex = 0;
 
   @override
   void initState() {
@@ -341,83 +345,94 @@ class _ProfileScreenState extends State<ProfileScreen> {
     super.dispose();
   }
 
+  String _str(dynamic v) => v?.toString() ?? '';
+
   Future<void> _loadProfile() async {
-    setState(() => _isLoading = true);
+    if (!mounted) return;
+    setState(() {
+      _isLoading = true;
+      _hasError = false;
+    });
 
     try {
       final currentUser = _supabase.auth.currentUser;
       if (currentUser == null) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Please login again'),
-              backgroundColor: Colors.red,
-            ),
-          );
+          _showSnackBar('Please login again', Colors.red);
           context.go('/login');
         }
         return;
       }
 
-      _userId = currentUser.id;
-      _email = currentUser.email ?? '';
+      final userId = currentUser.id;
+      final email = currentUser.email ?? '';
 
-      final profile = await _profileService.getProfile(_userId);
-      if (profile != null) {
-        _fullName = profile['full_name'] ?? '';
-        _phone = profile['phone'] ?? '';
-        _bio = profile['bio'] ?? '';
-        _address = profile['address'] ?? '';
-        _city = profile['city'] ?? '';
-        _avatarUrl = profile['avatar_url'] ?? '';
-        _joinedDate = _formatDate(profile['created_at']);
+      final profile = await _profileService.getProfile(userId);
 
-        _fullNameController.text = _fullName;
-        _phoneController.text = _phone;
-        _bioController.text = _bio;
-        _addressController.text = _address;
-        _cityController.text = _city;
-
-        tempFullName = _fullName;
-        tempPhone = _phone;
-        tempBio = _bio;
-        tempAddress = _address;
-        tempCity = _city;
+      // Roles are secondary: the profile is still shown if they fail.
+      List<String> roles = [];
+      try {
+        roles = List<String>.from(
+          (await _profileService.getUserRoles(userId)).map((r) => r.toString()),
+        );
+      } catch (e) {
+        debugPrint('⚠️ Could not load roles: $e');
       }
 
-      _roles = await _profileService.getUserRoles(_userId);
+      String? currentRole;
+      try {
+        currentRole = await SessionManager.getCurrentRole();
+      } catch (_) {}
 
-      if (mounted) {
-        setState(() => _isLoading = false);
-      }
+      if (!mounted) return;
+
+      setState(() {
+        _userId = userId;
+        _email = email;
+
+        if (profile != null) {
+          _fullName = _str(profile['full_name']);
+          _phone = _str(profile['phone']);
+          _bio = _str(profile['bio']);
+          _address = _str(profile['address']);
+          _city = _str(profile['city']);
+          _avatarUrl = _str(profile['avatar_url']);
+          _joinedDate = _formatDate(profile['created_at']);
+
+          _fullNameController.text = _fullName;
+          _phoneController.text = _phone;
+          _bioController.text = _bio;
+          _addressController.text = _address;
+          _cityController.text = _city;
+        }
+
+        _roles = roles.toSet().toList();
+        _currentRole = currentRole;
+        _isLoading = false;
+      });
     } catch (e) {
       debugPrint('❌ Error loading profile: $e');
-      if (mounted) {
-        setState(() => _isLoading = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error loading profile: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _hasError = true;
+      });
     }
   }
 
-  String _formatDate(String? dateStr) {
-    if (dateStr == null) return '';
-    try {
-      final date = DateTime.parse(dateStr);
-      return '${date.day}/${date.month}/${date.year}';
-    } catch (e) {
-      return '';
-    }
+  String _formatDate(dynamic dateStr) {
+    final s = dateStr?.toString();
+    if (s == null || s.isEmpty) return '';
+    final date = DateTime.tryParse(s)?.toLocal();
+    if (date == null) return '';
+    return '${date.day}/${date.month}/${date.year}';
   }
 
   // =====================================================
-  // ✅ IMAGE HANDLING
+  // IMAGE HANDLING
   // =====================================================
   void _handleImageSelected(dynamic image) {
+    if (!mounted) return;
     setState(() {
       _tempSelectedImage = image;
       _hasImageChanged = true;
@@ -428,6 +443,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   void _handleRemoveImage() {
+    if (!mounted) return;
     setState(() {
       _tempSelectedImage = null;
       _hasImageChanged = true;
@@ -437,59 +453,96 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   // =====================================================
-  // ✅ PROFILE SAVE
+  // VALIDATION
+  // =====================================================
+  bool _validPhone(String p) {
+    if (p.isEmpty) return true; // optional
+    if (!RegExp(r'^[+()\-\s\d]+$').hasMatch(p)) return false;
+    final digits = p.replaceAll(RegExp(r'\D'), '').length;
+    return digits >= 7 && digits <= 15;
+  }
+
+  bool get _hasUnsavedChanges {
+    if (!_isEditing) return false;
+    return _fullNameController.text.trim() != _fullName ||
+        _phoneController.text.trim() != _phone ||
+        _bioController.text.trim() != _bio ||
+        _addressController.text.trim() != _address ||
+        _cityController.text.trim() != _city ||
+        _hasImageChanged;
+  }
+
+  /// The photo is always stored at the same path (upsert), so the URL does
+  /// not change and cached copies would keep showing the old photo.
+  /// A version parameter fixes that (skipped if the URL already has one).
+  String _withCacheBust(String url) {
+    if (url.contains('?')) return url;
+    return '$url?v=${DateTime.now().millisecondsSinceEpoch}';
+  }
+
+  // =====================================================
+  // PROFILE SAVE
   // =====================================================
   Future<void> _saveProfile() async {
+    if (_isSaving) return;
+
     final newFullName = _fullNameController.text.trim();
     final newPhone = _phoneController.text.trim();
     final newBio = _bioController.text.trim();
     final newAddress = _addressController.text.trim();
     final newCity = _cityController.text.trim();
 
-    bool hasTextChanges = false;
-    if (newFullName != _fullName) hasTextChanges = true;
-    if (newPhone != _phone) hasTextChanges = true;
-    if (newBio != _bio) hasTextChanges = true;
-    if (newAddress != _address) hasTextChanges = true;
-    if (newCity != _city) hasTextChanges = true;
+    final hasTextChanges =
+        newFullName != _fullName ||
+        newPhone != _phone ||
+        newBio != _bio ||
+        newAddress != _address ||
+        newCity != _city;
 
     if (!hasTextChanges && !_hasImageChanged && !_isImageRemoved) {
       _showSnackBar('No changes to save', Colors.orange);
       return;
     }
 
+    if (newFullName.isEmpty) {
+      _showSnackBar('Please enter your name', Colors.red);
+      return;
+    }
+
+    if (!_validPhone(newPhone)) {
+      _showSnackBar('Please enter a valid phone number', Colors.red);
+      return;
+    }
+
+    FocusScope.of(context).unfocus();
     setState(() => _isSaving = true);
 
+    final oldAvatarUrl = _avatarUrl;
+
     try {
-      String? newAvatarUrl = _avatarUrl;
+      String newAvatarUrl = _avatarUrl;
 
       if (_isImageRemoved) {
-        if (_avatarUrl.isNotEmpty) {
-          await _profileService.deleteOldImage(_avatarUrl);
-        }
         newAvatarUrl = '';
-        _showSnackBar('🔄 Removing old image...', Colors.orange);
       } else if (_hasImageChanged && _tempSelectedImage != null) {
-        _showSavingDialog();
-
-        // ✅ uploadProfileImage() always writes to a fixed path
-        // ('$userId/avatar.jpg') with upsert:true, so it
-        // automatically replaces the previous image - no need to
-        // generate a unique fileName or call deleteOldImage() here.
+        // uploadProfileImage() always writes to a fixed path
+        // ('$userId/avatar.jpg') with upsert:true, so it automatically
+        // replaces the previous image.
         final imageUrl = await _profileService.uploadProfileImage(
           userId: _userId,
           imageFile: _tempSelectedImage!,
         );
 
-        if (mounted && Navigator.canPop(context)) {
-          Navigator.pop(context);
+        if (imageUrl == null || imageUrl.isEmpty) {
+          if (!mounted) return;
+          setState(() => _isSaving = false);
+          _showSnackBar(
+            'Could not upload the photo. Please try again.',
+            Colors.red,
+          );
+          return;
         }
-
-        if (imageUrl != null) {
-          newAvatarUrl = imageUrl;
-        } else {
-          throw Exception('Failed to upload image');
-        }
+        newAvatarUrl = _withCacheBust(imageUrl);
       }
 
       final success = await _profileService.updateProfile(
@@ -502,22 +555,32 @@ class _ProfileScreenState extends State<ProfileScreen> {
         avatarUrl: newAvatarUrl,
       );
 
-      if (success && mounted) {
-        setState(() {
-          _fullName = newFullName;
-          _phone = newPhone;
-          _bio = newBio;
-          _address = newAddress;
-          _city = newCity;
-          _avatarUrl = newAvatarUrl!;
-          _isEditing = false;
-          _isSaving = false;
+      if (!mounted) return;
 
-          _tempSelectedImage = null;
-          _hasImageChanged = false;
-          _isImageRemoved = false;
-        });
+      if (!success) {
+        setState(() => _isSaving = false);
+        _showSnackBar('Failed to update profile', Colors.red);
+        return;
+      }
 
+      setState(() {
+        _fullName = newFullName;
+        _phone = newPhone;
+        _bio = newBio;
+        _address = newAddress;
+        _city = newCity;
+        _avatarUrl = newAvatarUrl;
+        _isEditing = false;
+        _isSaving = false;
+
+        _tempSelectedImage = null;
+        _hasImageChanged = false;
+        _isImageRemoved = false;
+      });
+
+      // The profile is already saved. A failure below must not be shown
+      // as "failed to save".
+      try {
         await SessionManager.updateProfileInStorage(
           email: _email,
           name: newFullName,
@@ -527,105 +590,48 @@ class _ProfileScreenState extends State<ProfileScreen> {
           address: newAddress,
           city: newCity,
         );
-
         await SessionManager.forceSyncAvailableProfiles();
-
-        _showSnackBar('✅ Profile updated successfully', Colors.green);
-      } else {
-        setState(() => _isSaving = false);
-        _showSnackBar('Failed to update profile', Colors.red);
+      } catch (e) {
+        debugPrint('⚠️ Local profile sync failed: $e');
       }
+
+      // Old file is removed only AFTER the profile no longer points to it.
+      if (newAvatarUrl.isEmpty && oldAvatarUrl.isNotEmpty) {
+        try {
+          await _profileService.deleteOldImage(oldAvatarUrl);
+        } catch (e) {
+          debugPrint('⚠️ Could not delete old image: $e');
+        }
+      }
+
+      _showSnackBar('✅ Profile updated successfully', Colors.green);
     } catch (e) {
       debugPrint('❌ Error saving profile: $e');
+      if (!mounted) return;
       setState(() => _isSaving = false);
-
-      if (mounted && Navigator.canPop(context)) {
-        Navigator.pop(context);
-      }
-
-      _showSnackBar('Error: $e', Colors.red);
+      _showSnackBar(
+        'Could not save your profile. Please try again.',
+        Colors.red,
+      );
     }
-  }
-
-  void _showSavingDialog() {
-    final isDark = context.isDarkMode;
-
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => Dialog(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        child: Container(
-          padding: const EdgeInsets.all(24),
-          decoration: BoxDecoration(
-            color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-            borderRadius: BorderRadius.circular(20),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.15),
-                blurRadius: 20,
-                offset: const Offset(0, 10),
-              ),
-            ],
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const SizedBox(
-                height: 50,
-                width: 50,
-                child: CircularProgressIndicator(
-                  valueColor: AlwaysStoppedAnimation<Color>(AppTheme.primary),
-                  strokeWidth: 4,
-                ),
-              ),
-              const SizedBox(height: 20),
-              Text(
-                'Saving Profile',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                  color: isDark ? Colors.white : AppTheme.primary,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Please wait...',
-                style: TextStyle(
-                  fontSize: 14,
-                  color: isDark ? Colors.white60 : Colors.grey,
-                ),
-              ),
-              const SizedBox(height: 16),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: LinearProgressIndicator(
-                  minHeight: 4,
-                  backgroundColor: isDark ? Colors.grey[800] : Colors.grey[200],
-                  color: AppTheme.primary,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
   }
 
   void _showSnackBar(String message, Color color) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor: color,
-        behavior: SnackBarBehavior.floating,
-        duration: const Duration(seconds: 3),
-      ),
-    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          backgroundColor: color,
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 3),
+        ),
+      );
   }
 
   void _cancelEditing() {
+    FocusScope.of(context).unfocus();
     setState(() {
       _isEditing = false;
       _fullNameController.text = _fullName;
@@ -638,6 +644,37 @@ class _ProfileScreenState extends State<ProfileScreen> {
       _hasImageChanged = false;
       _isImageRemoved = false;
     });
+  }
+
+  /// Back pressed while editing (PopScope blocked the pop).
+  /// Lives in the State (not in build) so `mounted` guards `State.context`.
+  Future<void> _handleBackAttempt() async {
+    if (_isSaving) return;
+    final leave = !_hasUnsavedChanges || await _confirmDiscard();
+    if (!leave || !mounted) return;
+    Navigator.of(context).pop();
+  }
+
+  Future<bool> _confirmDiscard() async {
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Discard changes?'),
+        content: const Text('You have unsaved changes. Leave without saving?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Keep editing'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            style: TextButton.styleFrom(foregroundColor: Colors.red),
+            child: const Text('Discard'),
+          ),
+        ],
+      ),
+    );
+    return result == true;
   }
 
   // =====================================================
@@ -682,8 +719,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
     required String label,
     required TextEditingController controller,
     required IconData icon,
+    required int maxLength,
     int maxLines = 1,
     TextInputType keyboardType = TextInputType.text,
+    TextCapitalization capitalization = TextCapitalization.none,
   }) {
     final isDark = context.isDarkMode;
 
@@ -691,8 +730,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
       padding: const EdgeInsets.only(bottom: 16),
       child: TextField(
         controller: controller,
+        enabled: !_isSaving,
         maxLines: maxLines,
         keyboardType: keyboardType,
+        textCapitalization: capitalization,
+        // Limits the length without showing a counter
+        inputFormatters: [LengthLimitingTextInputFormatter(maxLength)],
         style: TextStyle(color: isDark ? Colors.white : Colors.black87),
         decoration: InputDecoration(
           labelText: label,
@@ -727,85 +770,199 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
+  Widget _buildSavingOverlay(bool isDark) {
+    return Positioned.fill(
+      child: Container(
+        color: Colors.black38,
+        child: Center(
+          child: Container(
+            padding: const EdgeInsets.all(24),
+            decoration: BoxDecoration(
+              color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
+              borderRadius: BorderRadius.circular(20),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.15),
+                  blurRadius: 20,
+                  offset: const Offset(0, 10),
+                ),
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const SizedBox(
+                  height: 50,
+                  width: 50,
+                  child: CircularProgressIndicator(
+                    valueColor: AlwaysStoppedAnimation<Color>(AppTheme.primary),
+                    strokeWidth: 4,
+                  ),
+                ),
+                const SizedBox(height: 20),
+                Text(
+                  'Saving Profile',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    color: isDark ? Colors.white : AppTheme.primary,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Please wait...',
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: isDark ? Colors.white60 : Colors.grey,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildErrorView(bool isDark) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.error_outline,
+              size: 64,
+              color: isDark ? Colors.white70 : Colors.grey,
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'Could not load your profile.\nPlease check your connection and try again.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 16,
+                color: isDark ? Colors.white70 : Colors.grey[700],
+              ),
+            ),
+            const SizedBox(height: 20),
+            ElevatedButton(
+              onPressed: _loadProfile,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppTheme.primary,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('Try Again'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   // =====================================================
   // BUILD METHOD
   // =====================================================
   @override
   Widget build(BuildContext context) {
     final isDark = context.isDarkMode;
-    final screenWidth = MediaQuery.of(context).size.width;
-    final isWeb = screenWidth > 800;
+    final isWeb = MediaQuery.sizeOf(context).width > 800;
 
-    return Scaffold(
-      backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
-      appBar: AppBar(
-        title: const Text(
-          'My Profile',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-        backgroundColor: AppTheme.primary,
-        foregroundColor: Colors.white,
-        elevation: 0,
-        centerTitle: isWeb,
-        automaticallyImplyLeading: true,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back, color: Colors.white),
-          onPressed: () => Navigator.pop(context),
-          tooltip: 'Back',
-        ),
-        actions: [
-          if (!_isLoading && !_isEditing)
-            IconButton(
-              icon: const Icon(Icons.edit_outlined, color: Colors.white),
-              onPressed: () => setState(() => _isEditing = true),
-            ),
-          if (_isEditing)
-            TextButton(
-              onPressed: _isSaving ? null : _saveProfile,
-              child: _isSaving
-                  ? const SizedBox(
-                      height: 20,
-                      width: 20,
-                      child: CircularProgressIndicator(
-                        color: Colors.white,
-                        strokeWidth: 2,
+    return PopScope(
+      // While editing, back is handled here (saving: blocked, unsaved
+      // changes: ask first).
+      canPop: !_isEditing && !_isSaving,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        _handleBackAttempt();
+      },
+      child: Scaffold(
+        backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
+        appBar: AppBar(
+          title: const Text(
+            'My Profile',
+            style: TextStyle(fontWeight: FontWeight.bold),
+          ),
+          backgroundColor: AppTheme.primary,
+          foregroundColor: Colors.white,
+          elevation: 0,
+          centerTitle: isWeb,
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back, color: Colors.white),
+            onPressed: _isSaving
+                ? null
+                : () => Navigator.of(context).maybePop(),
+            tooltip: 'Back',
+          ),
+          actions: [
+            if (!_isLoading && !_hasError && !_isEditing)
+              IconButton(
+                icon: const Icon(Icons.edit_outlined, color: Colors.white),
+                tooltip: 'Edit',
+                onPressed: () => setState(() => _isEditing = true),
+              ),
+            if (_isEditing)
+              TextButton(
+                onPressed: _isSaving ? null : _saveProfile,
+                child: _isSaving
+                    ? const SizedBox(
+                        height: 20,
+                        width: 20,
+                        child: CircularProgressIndicator(
+                          color: Colors.white,
+                          strokeWidth: 2,
+                        ),
+                      )
+                    : const Text(
+                        'Save',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 16,
+                        ),
                       ),
-                    )
-                  : const Text(
-                      'Save',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 16,
-                      ),
-                    ),
-            ),
-          if (_isEditing)
-            TextButton(
-              onPressed: _isSaving ? null : _cancelEditing,
-              child: Text(
-                'Cancel',
-                style: TextStyle(
-                  color: Colors.white.withValues(alpha: 0.7),
-                  fontSize: 16,
+              ),
+            if (_isEditing)
+              TextButton(
+                onPressed: _isSaving ? null : _cancelEditing,
+                child: Text(
+                  'Cancel',
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.7),
+                    fontSize: 16,
+                  ),
                 ),
               ),
-            ),
-        ],
+          ],
+        ),
+        body: _isLoading
+            ? Center(child: CircularProgressIndicator(color: AppTheme.primary))
+            : _hasError
+            ? _buildErrorView(isDark)
+            : Stack(
+                children: [
+                  AbsorbPointer(
+                    absorbing: _isSaving,
+                    child: SingleChildScrollView(
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
+                      padding: EdgeInsets.all(isWeb ? 32 : 16),
+                      child: isWeb
+                          ? Center(
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: 800,
+                                ),
+                                child: _buildContent(),
+                              ),
+                            )
+                          : _buildContent(),
+                    ),
+                  ),
+                  if (_isSaving) _buildSavingOverlay(isDark),
+                ],
+              ),
       ),
-      body: _isLoading
-          ? Center(child: CircularProgressIndicator(color: AppTheme.primary))
-          : SingleChildScrollView(
-              padding: EdgeInsets.all(isWeb ? 32 : 16),
-              child: isWeb
-                  ? Center(
-                      child: Container(
-                        constraints: const BoxConstraints(maxWidth: 800),
-                        child: _buildContent(),
-                      ),
-                    )
-                  : _buildContent(),
-            ),
     );
   }
 
@@ -814,7 +971,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     return Column(
       children: [
-        // ✅ Profile Image Section
+        // Profile Image Section
         Center(
           child: Column(
             children: [
@@ -822,10 +979,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 currentImageUrl: _isImageRemoved ? null : _avatarUrl,
                 tempImage: _tempSelectedImage,
                 fullName: _fullName,
-                isLoading: isUploadingImage || _isSaving,
+                isLoading: _isSaving,
                 isEditing: _isEditing,
                 onImageSelected: _handleImageSelected,
                 onRemoveImage: _handleRemoveImage,
+                onError: (m) => _showSnackBar(m, Colors.red),
               ),
               const SizedBox(height: 12),
 
@@ -874,6 +1032,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               const SizedBox(height: 8),
               Text(
                 _fullName.isEmpty ? 'Add your name' : _fullName,
+                textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 22,
                   fontWeight: FontWeight.bold,
@@ -883,6 +1042,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               const SizedBox(height: 8),
               Text(
                 _email,
+                textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 14,
                   color: isDark ? Colors.white60 : Colors.grey[600],
@@ -914,7 +1074,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         ),
         const SizedBox(height: 16),
 
-        // Role Badges
+        // Role Badges (the current role is highlighted)
         if (_roles.isNotEmpty)
           Container(
             padding: const EdgeInsets.symmetric(vertical: 12),
@@ -933,14 +1093,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   alignment: WrapAlignment.center,
                   spacing: 8,
                   runSpacing: 8,
-                  children: _roles.asMap().entries.map((entry) {
-                    final index = entry.key;
-                    final role = entry.value;
-                    return RoleBadge(
-                      role: role,
-                      isSelected: index == selectedRoleIndex,
-                    );
-                  }).toList(),
+                  children: _roles
+                      .map(
+                        (role) => RoleBadge(
+                          role: role,
+                          isSelected: role == _currentRole,
+                        ),
+                      )
+                      .toList(),
                 ),
               ],
             ),
@@ -1018,28 +1178,37 @@ class _ProfileScreenState extends State<ProfileScreen> {
               label: 'Full Name',
               controller: _fullNameController,
               icon: Icons.person_outline,
+              maxLength: 80,
+              capitalization: TextCapitalization.words,
             ),
             _buildEditableField(
               label: 'Phone Number',
               controller: _phoneController,
               icon: Icons.phone_outlined,
+              maxLength: 20,
               keyboardType: TextInputType.phone,
             ),
             _buildEditableField(
               label: 'Bio',
               controller: _bioController,
               icon: Icons.description_outlined,
+              maxLength: 300,
               maxLines: 3,
+              capitalization: TextCapitalization.sentences,
             ),
             _buildEditableField(
               label: 'Address',
               controller: _addressController,
               icon: Icons.home_outlined,
+              maxLength: 200,
+              capitalization: TextCapitalization.words,
             ),
             _buildEditableField(
               label: 'City',
               controller: _cityController,
               icon: Icons.location_city_outlined,
+              maxLength: 80,
+              capitalization: TextCapitalization.words,
             ),
           ],
         ),

@@ -6,6 +6,44 @@ import 'package:flutter_application_1/extensions/context_extensions.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+// ============================================================
+// Safe parsing helpers (DB / JSON values can have any type)
+// ============================================================
+
+Map<String, dynamic> _asMap(dynamic v) {
+  if (v is Map) {
+    try {
+      return Map<String, dynamic>.from(v);
+    } catch (_) {
+      return {};
+    }
+  }
+  return {};
+}
+
+int? _asInt(dynamic v) {
+  if (v is int) return v;
+  if (v is num) return v.toInt();
+  return int.tryParse(v?.toString() ?? '');
+}
+
+String? _asStr(dynamic v) {
+  if (v == null) return null;
+  final s = v.toString();
+  return s.isEmpty ? null : s;
+}
+
+DateTime? _parseDate(dynamic v) {
+  final s = _asStr(v);
+  return s == null ? null : DateTime.tryParse(s);
+}
+
+/// Safe message shown to the user (never a raw exception).
+class _ProfileActionError implements Exception {
+  final String message;
+  const _ProfileActionError(this.message);
+}
+
 class ProfileManagementScreen extends StatefulWidget {
   const ProfileManagementScreen({super.key});
 
@@ -17,11 +55,16 @@ class ProfileManagementScreen extends StatefulWidget {
 class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
   List<ProfileData> _profiles = [];
   bool _isLoading = true;
-  String? _currentRole;
-  String? currentUserId;
-  bool _isProfileLevelStatus = false;
+  bool _hasError = false;
+  bool _signedOut = false;
 
-  // ✅ Web Scroll Controller
+  // true while a status change / role switch is running (blocks double taps)
+  bool _busy = false;
+
+  // Stale-response guard
+  int _loadSeq = 0;
+
+  // Web scroll controller
   final ScrollController _scrollController = ScrollController();
 
   @override
@@ -36,26 +79,59 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
     super.dispose();
   }
 
+  void _snack(String text, {Color? color, int seconds = 3}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(text),
+          backgroundColor: color,
+          duration: Duration(seconds: seconds),
+        ),
+      );
+  }
+
+  String _friendly(Object e, String fallback) {
+    if (e is _ProfileActionError) return e.message;
+    return fallback;
+  }
+
   // ============================================================
-  // 🔥 LOAD PROFILES FROM DATABASE
+  // LOAD PROFILES FROM DATABASE
   // ============================================================
-  Future<void> _loadProfiles() async {
-    setState(() => _isLoading = true);
+
+  /// [showLoader] false = silent refresh (list stays on screen; a snackbar is
+  /// shown if the refresh fails).
+  Future<bool> _loadProfiles({bool showLoader = true}) async {
+    if (!mounted) return false;
+
+    final seq = ++_loadSeq;
+
+    if (showLoader) {
+      setState(() {
+        _isLoading = true;
+        _hasError = false;
+        _signedOut = false;
+      });
+    }
 
     try {
       final supabase = Supabase.instance.client;
       final user = supabase.auth.currentUser;
 
       if (user == null) {
-        setState(() => _isLoading = false);
-        return;
+        if (!mounted || seq != _loadSeq) return false;
+        setState(() {
+          _profiles = [];
+          _signedOut = true;
+          _hasError = false;
+          _isLoading = false;
+        });
+        return false;
       }
 
-      currentUserId = user.id;
-      _currentRole = await SessionManager.getCurrentRole();
-
-      debugPrint('📋 Loading profiles for user: ${user.id}');
-      debugPrint('📋 Current role: $_currentRole');
+      final currentRole = await SessionManager.getCurrentRole();
 
       final userRolesResponse = await supabase
           .from('user_roles')
@@ -71,8 +147,6 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
             updated_at
           ''')
           .eq('user_id', user.id);
-
-      debugPrint('📋 User roles response: $userRolesResponse');
 
       final profileResponse = await supabase
           .from('profiles')
@@ -90,20 +164,21 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
           .eq('id', user.id)
           .maybeSingle();
 
+      if (!mounted || seq != _loadSeq) return false;
+
       if (profileResponse == null) {
         debugPrint('⚠️ No profile found for user');
         setState(() {
           _profiles = [];
+          _signedOut = false;
+          _hasError = false;
           _isLoading = false;
         });
-        return;
+        return true;
       }
 
-      final extraData =
-          profileResponse['extra_data'] as Map<String, dynamic>? ?? {};
-      debugPrint('📋 Extra data: $extraData');
-
-      _isProfileLevelStatus = extraData.containsKey('profile_status');
+      final extraData = _asMap(profileResponse['extra_data']);
+      final isProfileLevelStatus = extraData.containsKey('profile_status');
 
       final List<ProfileData> profileList = [];
 
@@ -111,68 +186,68 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
       DateTime? profileDeletionDueDate;
       int profileGracePeriodDays = 90;
 
-      if (_isProfileLevelStatus) {
-        final profileStatus =
-            extraData['profile_status'] as Map<String, dynamic>? ?? {};
-        profileLevelStatus = profileStatus['status'] as String? ?? 'active';
+      if (isProfileLevelStatus) {
+        final profileStatus = _asMap(extraData['profile_status']);
+        profileLevelStatus = _asStr(profileStatus['status']) ?? 'active';
 
         if (profileLevelStatus == 'scheduled_for_deletion') {
-          final dueDateStr = profileStatus['deletion_due_date'] as String?;
-          if (dueDateStr != null) {
-            profileDeletionDueDate = DateTime.parse(dueDateStr);
-          }
+          profileDeletionDueDate = _parseDate(
+            profileStatus['deletion_due_date'],
+          );
           profileGracePeriodDays =
-              profileStatus['grace_period_days'] as int? ?? 90;
+              _asInt(profileStatus['grace_period_days']) ?? 90;
         }
       }
 
-      for (var roleEntry in userRolesResponse) {
-        final role = roleEntry['roles'] as Map?;
+      // Display name: first non-empty value.
+      final displayName =
+          _asStr(profileResponse['full_name']) ??
+          _asStr(extraData['full_name']) ??
+          _asStr(user.email?.split('@').first) ??
+          'User';
+
+      final email = _asStr(profileResponse['email']) ?? user.email ?? '';
+      final isBlocked = profileResponse['is_blocked'] == true;
+
+      for (final roleEntry in userRolesResponse) {
+        // 'roles' can come back as a Map or as a one-item List.
+        final rawRole = roleEntry['roles'];
+        final Map? role = rawRole is Map
+            ? rawRole
+            : (rawRole is List && rawRole.isNotEmpty && rawRole.first is Map
+                  ? rawRole.first as Map
+                  : null);
         if (role == null) continue;
 
-        // ✅ FIX: purge වෙලා 'deleted' වුණ roles card එකක් විදිහට පෙන්වන්න එපා
-        if ((roleEntry['status'] as String?) == 'deleted') continue;
+        // Roles that were purged ('deleted') are not shown as cards.
+        if (_asStr(roleEntry['status']) == 'deleted') continue;
 
-        final roleName = role['name'] as String;
-        String roleStatus = roleEntry['status'] as String? ?? 'active';
+        final roleName = _asStr(role['name']);
+        if (roleName == null) continue;
+
+        String roleStatus = _asStr(roleEntry['status']) ?? 'active';
         final roleKey = 'profile_$roleName';
 
-        // ✅ FIX (MAIN BUG): කලින් මෙතන `if (_isProfileLevelStatus)`
-        // කියලා තිබුණා. handle_new_user trigger එකෙන් හැම user කෙනෙකුටම
-        // profile_status එකතු වෙන නිසා ඒක හැමවිටම true වෙලා, හැම role
-        // එකකම status එක account එකේ status එකෙන් override වුණා.
-        // දැන් override වෙන්නේ මුළු account එකම active නැති වෙලාවට විතරයි.
-        // නැත්නම් user_roles table එකේ ඒ role එකේ තමන්ගේම status එක පාවිච්චි වෙනවා.
+        // The role's own status (user_roles) is used, unless the WHOLE
+        // account is not active - then the account status wins.
         final accountLevelNotActive =
-            _isProfileLevelStatus && profileLevelStatus != 'active';
+            isProfileLevelStatus && profileLevelStatus != 'active';
 
         if (accountLevelNotActive) {
           roleStatus = profileLevelStatus;
         }
-
-        String displayName =
-            profileResponse['full_name'] ??
-            extraData['full_name'] ??
-            user.email?.split('@').first ??
-            'User';
 
         DateTime? deletionDueDate;
         DateTime? scheduledAt;
         int gracePeriodDays = 90;
 
         if (extraData.containsKey(roleKey)) {
-          final roleData = extraData[roleKey] as Map<String, dynamic>? ?? {};
+          final roleData = _asMap(extraData[roleKey]);
 
           if (roleStatus == 'scheduled_for_deletion') {
-            final dueDateStr = roleData['deletion_due_date'] as String?;
-            if (dueDateStr != null) {
-              deletionDueDate = DateTime.parse(dueDateStr);
-            }
-            final scheduledAtStr = roleData['deletion_scheduled_at'] as String?;
-            if (scheduledAtStr != null) {
-              scheduledAt = DateTime.parse(scheduledAtStr);
-            }
-            gracePeriodDays = roleData['grace_period_days'] as int? ?? 90;
+            deletionDueDate = _parseDate(roleData['deletion_due_date']);
+            scheduledAt = _parseDate(roleData['deletion_scheduled_at']);
+            gracePeriodDays = _asInt(roleData['grace_period_days']) ?? 90;
           }
         }
 
@@ -182,26 +257,22 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
           gracePeriodDays = profileGracePeriodDays;
         }
 
-        final isCurrent = roleName == _currentRole;
-        final isActive = roleStatus == 'active';
-        final isBlocked = profileResponse['is_blocked'] ?? false;
-
         profileList.add(
           ProfileData(
             role: roleName,
-            roleId: roleEntry['role_id'],
+            roleId: _asInt(roleEntry['role_id']) ?? 0,
             displayName: displayName,
-            email: profileResponse['email'] ?? user.email ?? '',
-            avatarUrl: profileResponse['avatar_url'],
+            email: email,
+            avatarUrl: _asStr(profileResponse['avatar_url']),
             status: roleStatus,
-            isCurrent: isCurrent,
-            isActive: isActive,
+            isCurrent: roleName == currentRole,
+            isActive: roleStatus == 'active',
             isBlocked: isBlocked,
             deletionDueDate: deletionDueDate,
             scheduledAt: scheduledAt,
             gracePeriodDays: gracePeriodDays,
             extraData: extraData,
-            isProfileLevel: _isProfileLevelStatus,
+            isProfileLevel: isProfileLevelStatus,
             profileLevelStatus: profileLevelStatus,
           ),
         );
@@ -211,177 +282,93 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
 
       setState(() {
         _profiles = profileList;
+        _signedOut = false;
+        _hasError = false;
         _isLoading = false;
       });
+      return true;
     } catch (e) {
       debugPrint('❌ Error loading profiles: $e');
-      setState(() => _isLoading = false);
+      if (!mounted || seq != _loadSeq) return false;
+
+      if (_profiles.isNotEmpty && !showLoader) {
+        // keep what the user already sees
+        setState(() => _isLoading = false);
+        _snack(
+          'Could not refresh your profiles. Please try again.',
+          color: Colors.orange,
+        );
+      } else {
+        setState(() {
+          _hasError = true;
+          _isLoading = false;
+        });
+      }
+      return false;
     }
   }
 
   // ============================================================
-  // 🔥 UPDATE ROLE STATUS
+  // STATUS UPDATES
   // ============================================================
+
+  /// Reload profiles + app state after a successful change. A failure here
+  /// does not turn a successful change into an error.
+  Future<void> _afterChange() async {
+    await _loadProfiles(showLoader: false);
+    try {
+      await appState.refreshState();
+    } catch (e) {
+      debugPrint('⚠️ appState.refreshState failed: $e');
+    }
+  }
+
   Future<void> _updateRoleStatus(ProfileData profile, String status) async {
-    setState(() => _isLoading = true);
+    if (_busy) return;
+    setState(() => _busy = true);
 
     try {
       debugPrint('📝 Updating role status: ${profile.role} -> $status');
 
-      // ✅ FIX (MAIN BUG): කලින් `profile.isProfileLevel` (හැමවිටම true)
-      // නිසා හැම role action එකක්ම මුළු account එකටම යනවා වුණා.
-      // දැන් profile-level RPC එක පාවිච්චි වෙන්නේ මුළු account එකම
-      // inactive / scheduled_for_deletion නම් විතරයි (restore කරන්න).
-      // සාමාන්‍ය තත්ත්වයේදී update_role_status RPC එකෙන් ඒ role එකට විතරයි.
+      // The profile-level RPC is used only when the WHOLE account is
+      // inactive / scheduled for deletion (restore). Normally only this
+      // role is changed.
+      final bool success;
       if (profile.accountLevelNotActive) {
-        final success = await SessionManager.updateProfileLevelStatus(
+        success = await SessionManager.updateProfileLevelStatus(
           email: profile.email,
           status: status,
           gracePeriodDays: 90,
         );
-
-        if (!success) {
-          throw Exception('Failed to update profile status');
-        }
       } else {
-        final success = await SessionManager.updateRoleStatus(
+        success = await SessionManager.updateRoleStatus(
           email: profile.email,
           role: profile.role,
           status: status,
           gracePeriodDays: 90,
         );
-
-        if (!success) {
-          throw Exception('Failed to update role status');
-        }
       }
 
-      debugPrint('✅ Status updated successfully');
-
-      await _loadProfiles();
-      await appState.refreshState();
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(_getStatusMessage(profile.role, status)),
-            backgroundColor: status == 'active' ? Colors.green : Colors.orange,
-            duration: const Duration(seconds: 3),
-          ),
+      if (!success) {
+        throw const _ProfileActionError(
+          'Could not update this role. Please try again.',
         );
       }
+
+      await _afterChange();
+
+      _snack(
+        _getStatusMessage(profile.role, status),
+        color: status == 'active' ? Colors.green : Colors.orange,
+      );
     } catch (e) {
       debugPrint('❌ Error updating status: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
-        );
-      }
+      _snack(
+        _friendly(e, 'Could not update this role. Please try again.'),
+        color: Colors.red,
+      );
     } finally {
-      if (mounted) setState(() => _isLoading = false);
-    }
-  }
-
-  // ============================================================
-  // 🔥 PROFILE LEVEL ACTIONS
-  // ============================================================
-
-  Future<void> _deactivateCompleteProfile(ProfileData profile) async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: context.backgroundColor,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text(
-          'Deactivate Complete Profile?',
-          style: context.titleLarge.copyWith(color: context.textColor),
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Are you sure you want to deactivate your entire profile?',
-              style: context.bodyMedium.copyWith(color: context.textColor),
-            ),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Colors.orange.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Colors.orange.withValues(alpha: 0.3)),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.info_outline, color: Colors.orange),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'All your roles will be deactivated. You can reactivate anytime.',
-                      style: context.bodySmall.copyWith(color: Colors.orange),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(context, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.orange,
-              foregroundColor: Colors.white,
-            ),
-            child: const Text('Deactivate All'),
-          ),
-        ],
-      ),
-    );
-
-    if (confirm == true) {
-      await _updateProfileLevelStatus(profile, 'inactive');
-    }
-  }
-
-  Future<void> _reactivateCompleteProfile(ProfileData profile) async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: context.backgroundColor,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text(
-          'Reactivate Complete Profile?',
-          style: context.titleLarge.copyWith(color: context.textColor),
-        ),
-        content: Text(
-          'Your entire profile will be reactivated immediately.',
-          style: context.bodyMedium.copyWith(color: context.textColor),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(context, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.green,
-              foregroundColor: Colors.white,
-            ),
-            child: const Text('Reactivate All'),
-          ),
-        ],
-      ),
-    );
-
-    if (confirm == true) {
-      await _updateProfileLevelStatus(profile, 'active');
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -389,7 +376,8 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
     ProfileData profile,
     String status,
   ) async {
-    setState(() => _isLoading = true);
+    if (_busy) return;
+    setState(() => _busy = true);
 
     try {
       debugPrint('📝 Updating profile level status: $status');
@@ -401,339 +389,297 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
       );
 
       if (!success) {
-        throw Exception('Failed to update profile status');
-      }
-
-      debugPrint('✅ Profile level status updated successfully');
-
-      await _loadProfiles();
-      await appState.refreshState();
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(_getProfileStatusMessage(status)),
-            backgroundColor: status == 'active' ? Colors.green : Colors.orange,
-            duration: const Duration(seconds: 3),
-          ),
+        throw const _ProfileActionError(
+          'Could not update your profile. Please try again.',
         );
       }
+
+      await _afterChange();
+
+      _snack(
+        _getProfileStatusMessage(status),
+        color: status == 'active' ? Colors.green : Colors.orange,
+      );
     } catch (e) {
       debugPrint('❌ Error updating profile level status: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
-        );
-      }
+      _snack(
+        _friendly(e, 'Could not update your profile. Please try again.'),
+        color: Colors.red,
+      );
     } finally {
-      if (mounted) setState(() => _isLoading = false);
+      if (mounted) setState(() => _busy = false);
     }
   }
 
   // ============================================================
-  // 🔥 PROFILE ACTIONS
+  // DIALOG HELPERS
   // ============================================================
 
-  Future<void> _switchProfile(ProfileData profile) async {
-    final confirm = await showDialog<bool>(
+  Widget _iconNotice(IconData icon, Color color, String text) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: color.withValues(alpha: 0.3)),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, color: color),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(text, style: context.bodySmall.copyWith(color: color)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Generic confirm dialog. Returns true only when the user confirmed AND the
+  /// screen is still alive.
+  Future<bool> _confirm({
+    required String title,
+    required List<Widget> content,
+    required String confirmLabel,
+    required Color confirmColor,
+    Color? confirmForeground,
+  }) async {
+    if (!mounted) return false;
+
+    final result = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: context.backgroundColor,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: dialogContext.backgroundColor,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Text(
-          'Switch to ${_getRoleDisplayName(profile.role)}?',
-          style: context.titleLarge.copyWith(color: context.textColor),
+          title,
+          style: dialogContext.titleLarge.copyWith(
+            color: dialogContext.textColor,
+          ),
         ),
-        content: Text(
-          'You are switching to your ${_getRoleDisplayName(profile.role)} profile.',
-          style: context.bodyMedium.copyWith(color: context.textColor),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: content,
+          ),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context, false),
+            onPressed: () => Navigator.pop(dialogContext, false),
             child: const Text('Cancel'),
           ),
           ElevatedButton(
-            onPressed: () => Navigator.pop(context, true),
+            onPressed: () => Navigator.pop(dialogContext, true),
             style: ElevatedButton.styleFrom(
-              backgroundColor: AppTheme.primary,
-              foregroundColor: Colors.white,
+              backgroundColor: confirmColor,
+              foregroundColor: confirmForeground ?? Colors.white,
             ),
-            child: const Text('Switch'),
+            child: Text(confirmLabel),
           ),
         ],
       ),
     );
 
-    if (confirm == true) {
-      setState(() => _isLoading = true);
+    return result == true && mounted;
+  }
+
+  Widget _dialogText(String text) {
+    return Text(
+      text,
+      style: context.bodyMedium.copyWith(color: context.textColor),
+    );
+  }
+
+  // ============================================================
+  // PROFILE LEVEL ACTIONS
+  // ============================================================
+
+  Future<void> _deactivateCompleteProfile(ProfileData profile) async {
+    if (_busy) return;
+    final ok = await _confirm(
+      title: 'Deactivate Complete Profile?',
+      content: [
+        _dialogText('Are you sure you want to deactivate your entire profile?'),
+        const SizedBox(height: 12),
+        _iconNotice(
+          Icons.info_outline,
+          Colors.orange,
+          'All your roles will be deactivated. You can reactivate anytime.',
+        ),
+      ],
+      confirmLabel: 'Deactivate All',
+      confirmColor: Colors.orange,
+    );
+    if (ok) await _updateProfileLevelStatus(profile, 'inactive');
+  }
+
+  Future<void> _reactivateCompleteProfile(ProfileData profile) async {
+    if (_busy) return;
+    final ok = await _confirm(
+      title: 'Reactivate Complete Profile?',
+      content: [
+        _dialogText('Your entire profile will be reactivated immediately.'),
+      ],
+      confirmLabel: 'Reactivate All',
+      confirmColor: Colors.green,
+    );
+    if (ok) await _updateProfileLevelStatus(profile, 'active');
+  }
+
+  // ============================================================
+  // ROLE ACTIONS
+  // ============================================================
+
+  Future<void> _switchProfile(ProfileData profile) async {
+    if (_busy) return;
+    final roleName = _getRoleDisplayName(profile.role);
+
+    final ok = await _confirm(
+      title: 'Switch to $roleName?',
+      content: [_dialogText('You are switching to your $roleName profile.')],
+      confirmLabel: 'Switch',
+      confirmColor: AppTheme.primary,
+    );
+    if (!ok) return;
+
+    setState(() => _busy = true);
+
+    try {
+      await SessionManager.updateUserRole(profile.role);
+
+      final supabase = Supabase.instance.client;
+      final user = supabase.auth.currentUser;
+      if (user != null) {
+        await supabase.auth.updateUser(
+          UserAttributes(
+            data: {...?user.userMetadata, 'current_role': profile.role},
+          ),
+        );
+      }
 
       try {
-        await SessionManager.updateUserRole(profile.role);
-
-        final supabase = Supabase.instance.client;
-        final user = supabase.auth.currentUser;
-        if (user != null) {
-          await supabase.auth.updateUser(
-            UserAttributes(
-              data: {...?user.userMetadata, 'current_role': profile.role},
-            ),
-          );
-        }
-
         await appState.refreshState();
-
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                'Switched to ${_getRoleDisplayName(profile.role)} profile',
-              ),
-              backgroundColor: Colors.green,
-            ),
-          );
-          await _loadProfiles();
-          _navigateToDashboard(profile.role);
-        }
       } catch (e) {
-        debugPrint('❌ Error switching profile: $e');
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
-          );
-        }
-      } finally {
-        if (mounted) setState(() => _isLoading = false);
+        debugPrint('⚠️ appState.refreshState failed: $e');
       }
+
+      if (!mounted) return;
+
+      _snack('Switched to $roleName profile', color: Colors.green);
+      await _loadProfiles(showLoader: false);
+      _navigateToDashboard(profile.role);
+    } catch (e) {
+      debugPrint('❌ Error switching profile: $e');
+      _snack('Could not switch profile. Please try again.', color: Colors.red);
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
   Future<void> _deactivateProfile(ProfileData profile) async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: context.backgroundColor,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text(
-          'Deactivate Role?',
-          style: context.titleLarge.copyWith(color: context.textColor),
+    if (_busy) return;
+    final ok = await _confirm(
+      title: 'Deactivate Role?',
+      content: [
+        _dialogText(
+          'Are you sure you want to deactivate your ${_getRoleDisplayName(profile.role)} role?',
         ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Are you sure you want to deactivate your ${_getRoleDisplayName(profile.role)} role?',
-              style: context.bodyMedium.copyWith(color: context.textColor),
-            ),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Colors.orange.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Colors.orange.withValues(alpha: 0.3)),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.info_outline, color: Colors.orange),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'You can reactivate this role anytime from settings.',
-                      style: context.bodySmall.copyWith(color: Colors.orange),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
+        const SizedBox(height: 12),
+        _iconNotice(
+          Icons.info_outline,
+          Colors.orange,
+          'You can reactivate this role anytime from settings.',
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(context, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.orange,
-              foregroundColor: Colors.white,
-            ),
-            child: const Text('Deactivate'),
-          ),
-        ],
-      ),
+      ],
+      confirmLabel: 'Deactivate',
+      confirmColor: Colors.orange,
     );
-
-    if (confirm == true) {
-      await _updateRoleStatus(profile, 'inactive');
-    }
+    if (ok) await _updateRoleStatus(profile, 'inactive');
   }
 
   Future<void> _scheduleDeletion(ProfileData profile) async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: context.backgroundColor,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text(
-          'Delete Role?',
-          style: context.titleLarge.copyWith(color: context.textColor),
+    if (_busy) return;
+    final ok = await _confirm(
+      title: 'Delete Role?',
+      content: [
+        _dialogText(
+          'Are you sure you want to delete your ${_getRoleDisplayName(profile.role)} role?',
         ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Are you sure you want to delete your ${_getRoleDisplayName(profile.role)} role?',
-              style: context.bodyMedium.copyWith(color: context.textColor),
-            ),
-            const SizedBox(height: 16),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Colors.blue.withValues(alpha: 0.05),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.blue.withValues(alpha: 0.2)),
+        const SizedBox(height: 16),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: Colors.blue.withValues(alpha: 0.05),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: Colors.blue.withValues(alpha: 0.2)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '📌 What happens next?',
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 14,
+                  color: context.textColor,
+                ),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: const [
-                  Text(
-                    '📌 What happens next?',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                  ),
-                  SizedBox(height: 8),
-                  Text(
-                    '• Your role will be deactivated immediately\n'
-                    '• You have 90 days to reactivate it\n'
-                    '• After 90 days, it will be permanently deleted\n'
-                    '• Your other roles will not be affected',
-                    style: TextStyle(fontSize: 13, height: 1.5),
-                  ),
-                ],
+              const SizedBox(height: 8),
+              Text(
+                '• Your role will be deactivated immediately\n'
+                '• You have 90 days to reactivate it\n'
+                '• After 90 days, it will be permanently deleted\n'
+                '• Your other roles will not be affected',
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.5,
+                  color: context.textColor,
+                ),
               ),
-            ),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Colors.green.withValues(alpha: 0.05),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.green.withValues(alpha: 0.2)),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.restore, color: Colors.green),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'You can restore this role at any time within 90 days by logging in or clicking "Reactivate".',
-                      style: context.bodySmall.copyWith(color: Colors.green),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(context, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.red,
-              foregroundColor: Colors.white,
-            ),
-            child: const Text('Schedule Deletion'),
-          ),
-        ],
-      ),
+        const SizedBox(height: 12),
+        _iconNotice(
+          Icons.restore,
+          Colors.green,
+          'You can restore this role at any time within 90 days by logging in or clicking "Reactivate".',
+        ),
+      ],
+      confirmLabel: 'Schedule Deletion',
+      confirmColor: Colors.red,
     );
-
-    if (confirm == true) {
-      await _updateRoleStatus(profile, 'scheduled_for_deletion');
-    }
+    if (ok) await _updateRoleStatus(profile, 'scheduled_for_deletion');
   }
 
   Future<void> _reactivateProfile(ProfileData profile) async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: context.backgroundColor,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text(
-          'Reactivate ${_getRoleDisplayName(profile.role)}?',
-          style: context.titleLarge.copyWith(color: context.textColor),
-        ),
-        content: Text(
-          'Your role will be reactivated immediately.',
-          style: context.bodyMedium.copyWith(color: context.textColor),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(context, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.green,
-              foregroundColor: Colors.white,
-            ),
-            child: const Text('Reactivate'),
-          ),
-        ],
-      ),
+    if (_busy) return;
+    final ok = await _confirm(
+      title: 'Reactivate ${_getRoleDisplayName(profile.role)}?',
+      content: [_dialogText('Your role will be reactivated immediately.')],
+      confirmLabel: 'Reactivate',
+      confirmColor: Colors.green,
     );
-
-    if (confirm == true) {
-      await _updateRoleStatus(profile, 'active');
-    }
+    if (ok) await _updateRoleStatus(profile, 'active');
   }
 
   Future<void> _cancelDeletion(ProfileData profile) async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: context.backgroundColor,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text(
-          'Cancel Deletion?',
-          style: context.titleLarge.copyWith(color: context.textColor),
-        ),
-        content: Text(
-          'Your role will be reactivated and will not be deleted.',
-          style: context.bodyMedium.copyWith(color: context.textColor),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(context, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.green,
-              foregroundColor: Colors.white,
-            ),
-            child: const Text('Cancel Deletion'),
-          ),
-        ],
-      ),
+    if (_busy) return;
+    final ok = await _confirm(
+      title: 'Cancel Deletion?',
+      content: [
+        _dialogText('Your role will be reactivated and will not be deleted.'),
+      ],
+      confirmLabel: 'Cancel Deletion',
+      confirmColor: Colors.green,
     );
-
-    if (confirm == true) {
-      await _updateRoleStatus(profile, 'active');
-    }
+    if (ok) await _updateRoleStatus(profile, 'active');
   }
 
   // ============================================================
-  // 🔥 NAVIGATION
+  // NAVIGATION
   // ============================================================
 
   void _navigateToDashboard(String role) {
@@ -759,7 +705,7 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
   }
 
   // ============================================================
-  // 🔥 HELPER METHODS
+  // HELPER METHODS
   // ============================================================
 
   String _getStatusMessage(String role, String status) {
@@ -789,15 +735,18 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
     }
   }
 
-  String _getDeletionStatusText(DateTime dueDate) {
-    final now = DateTime.now();
-    final daysRemaining = dueDate.difference(now).inDays;
+  String _getDeletionStatusText(DateTime? dueDate) {
+    if (dueDate == null) return 'Deletion date not available';
 
-    if (daysRemaining > 0) {
-      return 'Will be permanently deleted in $daysRemaining days';
-    } else {
-      return 'Pending deletion...';
+    final remaining = dueDate.difference(DateTime.now());
+
+    if (remaining.inDays >= 1) {
+      final d = remaining.inDays;
+      return 'Will be permanently deleted in $d ${d == 1 ? 'day' : 'days'}';
+    } else if (remaining.inSeconds > 0) {
+      return 'Will be permanently deleted in less than a day';
     }
+    return 'Pending deletion...';
   }
 
   IconData _getRoleIcon(String role) {
@@ -829,9 +778,9 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
   String _getRoleDisplayName(String role) {
     switch (role) {
       case 'owner':
-        return 'Owner';
+        return 'Business Owner';
       case 'barber':
-        return 'Barber';
+        return 'Employee';
       case 'customer':
         return 'Customer';
       default:
@@ -839,8 +788,21 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
     }
   }
 
+  /// 'some_status' -> 'Some status'
+  String _prettyStatus(String s) {
+    final t = s.replaceAll('_', ' ').trim();
+    if (t.isEmpty) return 'Unknown';
+    return t[0].toUpperCase() + t.substring(1);
+  }
+
+  String _initial(String name) {
+    final n = name.trim();
+    if (n.isEmpty) return 'U';
+    return String.fromCharCode(n.runes.first).toUpperCase();
+  }
+
   // ============================================================
-  // 🔥 UI BUILDERS
+  // UI BUILDERS
   // ============================================================
 
   Widget _buildActionButton({
@@ -848,12 +810,12 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
     required String label,
     required Color color,
     required VoidCallback onPressed,
-    bool isDestructive = false,
   }) {
     final isDark = context.isDarkMode;
 
     return ElevatedButton.icon(
-      onPressed: onPressed,
+      // disabled while another action is running (no double taps)
+      onPressed: _busy ? null : onPressed,
       icon: Icon(icon, size: 18),
       label: Text(
         label,
@@ -883,7 +845,43 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
     );
   }
 
-  // ✅ FIXED: Profile Card with Responsive Wrap
+  Widget _buildAvatar(ProfileData profile) {
+    final color = _getRoleColor(profile.role);
+    final url = profile.avatarUrl?.trim();
+
+    final letter = Center(
+      child: Text(
+        _initial(profile.displayName),
+        style: TextStyle(
+          fontSize: 22,
+          fontWeight: FontWeight.bold,
+          color: color,
+        ),
+      ),
+    );
+
+    return Container(
+      width: 56,
+      height: 56,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: color.withValues(alpha: 0.1),
+      ),
+      child: (url == null || url.isEmpty)
+          ? letter
+          : ClipOval(
+              child: Image.network(
+                url,
+                width: 56,
+                height: 56,
+                fit: BoxFit.cover,
+                // A broken image falls back to the first letter
+                errorBuilder: (_, _, _) => letter,
+              ),
+            ),
+    );
+  }
+
   Widget _buildProfileCard(ProfileData profile) {
     final isDark = context.isDarkMode;
     final isCurrent = profile.isCurrent;
@@ -893,8 +891,16 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
     final isBlocked = profile.isBlocked;
     final isProfileLevel = profile.isProfileLevel;
 
-    // ✅ NEW: මුළු account එකම active නැත්නම් විතරයි true
+    // true only when the WHOLE account is not active
     final accountNotActive = profile.accountLevelNotActive;
+
+    // A scheduled deletion can be cancelled while the due date is in the
+    // future (or unknown).
+    final due = profile.deletionDueDate;
+    final canRestoreScheduled =
+        isScheduledForDeletion &&
+        !isBlocked &&
+        (due == null || due.isAfter(DateTime.now()));
 
     Color statusColor;
     String statusText;
@@ -918,7 +924,7 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
       statusIcon = Icons.pause_circle_outline;
     } else {
       statusColor = Colors.red;
-      statusText = profile.status;
+      statusText = _prettyStatus(profile.status);
       statusIcon = Icons.error_outline;
     }
 
@@ -940,37 +946,7 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
             // Header Row
             Row(
               children: [
-                // Avatar
-                Container(
-                  width: 56,
-                  height: 56,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: _getRoleColor(profile.role).withValues(alpha: 0.1),
-                    image:
-                        profile.avatarUrl != null &&
-                            profile.avatarUrl!.isNotEmpty
-                        ? DecorationImage(
-                            image: NetworkImage(profile.avatarUrl!),
-                            fit: BoxFit.cover,
-                          )
-                        : null,
-                  ),
-                  child: profile.avatarUrl == null || profile.avatarUrl!.isEmpty
-                      ? Center(
-                          child: Text(
-                            profile.displayName.isNotEmpty
-                                ? profile.displayName[0].toUpperCase()
-                                : 'U',
-                            style: TextStyle(
-                              fontSize: 22,
-                              fontWeight: FontWeight.bold,
-                              color: _getRoleColor(profile.role),
-                            ),
-                          ),
-                        )
-                      : null,
-                ),
+                _buildAvatar(profile),
                 const SizedBox(width: 16),
                 // Name and Role
                 Expanded(
@@ -993,6 +969,7 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
                           ),
                           if (isCurrent)
                             Container(
+                              margin: const EdgeInsets.only(left: 8),
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 8,
                                 vertical: 4,
@@ -1001,8 +978,8 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
                                 color: AppTheme.primary,
                                 borderRadius: BorderRadius.circular(12),
                               ),
-                              child: Text(
-                                'Active',
+                              child: const Text(
+                                'Current',
                                 style: TextStyle(
                                   fontSize: 10,
                                   color: Colors.white,
@@ -1013,7 +990,6 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
                         ],
                       ),
                       const SizedBox(height: 4),
-                      // ✅ FIXED: Use Wrap instead of Row for status badges
                       Wrap(
                         spacing: 8,
                         runSpacing: 4,
@@ -1069,7 +1045,7 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
                               ],
                             ),
                           ),
-                          // Profile level badge (මුළු account එකම active නැති විට පමණි)
+                          // Only when the whole account is not active
                           if (accountNotActive)
                             Container(
                               padding: const EdgeInsets.symmetric(
@@ -1086,7 +1062,7 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
                               child: Text(
                                 'Profile Level',
                                 style: TextStyle(
-                                  fontSize: 8,
+                                  fontSize: 9,
                                   color: isDark
                                       ? Colors.purple[300]
                                       : Colors.purple,
@@ -1113,7 +1089,7 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
             ),
 
             // Status Info
-            if (isScheduledForDeletion && profile.deletionDueDate != null) ...[
+            if (isScheduledForDeletion) ...[
               const SizedBox(height: 12),
               Container(
                 padding: const EdgeInsets.all(12),
@@ -1147,7 +1123,7 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
                             ),
                           ),
                           Text(
-                            _getDeletionStatusText(profile.deletionDueDate!),
+                            _getDeletionStatusText(due),
                             style: TextStyle(
                               fontSize: 12,
                               color: Colors.orange[600],
@@ -1202,7 +1178,7 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
 
             const SizedBox(height: 16),
 
-            // ✅ FIXED: Action Buttons - Wrap with proper spacing
+            // Action Buttons
             Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -1224,10 +1200,7 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
                     onPressed: () => _reactivateProfile(profile),
                   ),
 
-                if (isScheduledForDeletion &&
-                    profile.deletionDueDate != null &&
-                    profile.deletionDueDate!.isAfter(DateTime.now()) &&
-                    !isBlocked)
+                if (canRestoreScheduled)
                   _buildActionButton(
                     icon: Icons.restore,
                     label: 'Reactivate',
@@ -1248,14 +1221,10 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
                     icon: Icons.delete_outline,
                     label: 'Delete Role',
                     color: Colors.red,
-                    isDestructive: true,
                     onPressed: () => _scheduleDeletion(profile),
                   ),
 
-                if (isScheduledForDeletion &&
-                    profile.deletionDueDate != null &&
-                    profile.deletionDueDate!.isAfter(DateTime.now()) &&
-                    !isBlocked)
+                if (canRestoreScheduled)
                   _buildActionButton(
                     icon: Icons.cancel_outlined,
                     label: 'Cancel Deletion',
@@ -1264,7 +1233,7 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
                   ),
 
                 if (isProfileLevel) ...[
-                  // "Deactivate All" - account active නම් පෙන්වන්න
+                  // "Deactivate All" - while the account is active
                   if (isActive && !accountNotActive && !isBlocked)
                     _buildActionButton(
                       icon: Icons.pause_circle_filled,
@@ -1273,7 +1242,8 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
                       onPressed: () => _deactivateCompleteProfile(profile),
                     ),
 
-                  // "Reactivate All" - මුළු account එකම inactive / scheduled නම් විතරයි
+                  // "Reactivate All" - only when the WHOLE account is
+                  // inactive / scheduled for deletion
                   if (accountNotActive && !isBlocked)
                     _buildActionButton(
                       icon: Icons.restore,
@@ -1305,18 +1275,98 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
   }
 
   // ============================================================
-  // ✅ BUILD METHOD - WITH WEB FRAME
+  // BUILD METHOD - WITH WEB FRAME
   // ============================================================
+
+  /// Centered message that stays scrollable (pull-to-refresh friendly, no
+  /// overflow on small screens).
+  Widget _centeredMessage({
+    required IconData icon,
+    required String text,
+    Widget? action,
+  }) {
+    final isDark = context.isDarkMode;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: constraints.maxHeight.isFinite
+                  ? constraints.maxHeight
+                  : 0,
+            ),
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      icon,
+                      size: 64,
+                      color: isDark ? Colors.white70 : Colors.grey,
+                    ),
+                    const SizedBox(height: 16),
+                    Text(
+                      text,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 18,
+                        color: isDark ? Colors.white70 : Colors.grey,
+                      ),
+                    ),
+                    if (action != null) ...[const SizedBox(height: 20), action],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDark = context.isDarkMode;
-    final screenWidth = MediaQuery.of(context).size.width;
-    final isWeb = screenWidth > 800;
+    final isWeb = MediaQuery.sizeOf(context).width > 800;
+
+    Widget body;
+    if (_isLoading) {
+      body = Center(child: CircularProgressIndicator(color: AppTheme.primary));
+    } else if (_hasError) {
+      body = _centeredMessage(
+        icon: Icons.error_outline,
+        text:
+            'Could not load your profiles.\nPlease check your connection and try again.',
+        action: ElevatedButton(
+          onPressed: () => _loadProfiles(),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppTheme.primary,
+            foregroundColor: Colors.white,
+          ),
+          child: const Text('Try Again'),
+        ),
+      );
+    } else if (_signedOut) {
+      body = _centeredMessage(
+        icon: Icons.lock_outline,
+        text: 'Please sign in to manage your profiles.',
+      );
+    } else if (_profiles.isEmpty) {
+      body = _centeredMessage(
+        icon: Icons.person_off_outlined,
+        text: 'No profiles found',
+      );
+    } else {
+      body = isWeb ? _buildWebLayout() : _buildMobileLayout();
+    }
 
     return Scaffold(
       backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
       appBar: AppBar(
-        title: Text(
+        title: const Text(
           'Profile Management',
           style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
         ),
@@ -1326,49 +1376,30 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
         centerTitle: isWeb,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: Colors.white),
-          onPressed: () => Navigator.pop(context),
+          onPressed: () => Navigator.of(context).maybePop(),
           tooltip: 'Back',
         ),
         actions: [
           IconButton(
-            icon: Icon(Icons.refresh, color: Colors.white),
-            onPressed: _loadProfiles,
+            icon: const Icon(Icons.refresh, color: Colors.white),
+            tooltip: 'Refresh',
+            onPressed: (_isLoading || _busy) ? null : () => _loadProfiles(),
           ),
         ],
       ),
-      // ✅ EDGE-TO-EDGE: SafeArea with Web Frame
       body: SafeArea(
-        child: _isLoading
-            ? Center(child: CircularProgressIndicator(color: AppTheme.primary))
-            : _profiles.isEmpty
-            ? Center(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      Icons.person_off_outlined,
-                      size: 64,
-                      color: isDark ? Colors.white70 : Colors.grey,
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      'No profiles found',
-                      style: TextStyle(
-                        fontSize: 18,
-                        color: isDark ? Colors.white70 : Colors.grey,
-                      ),
-                    ),
-                  ],
-                ),
-              )
-            : isWeb
-            ? _buildWebLayout()
-            : _buildMobileLayout(),
+        child: Column(
+          children: [
+            // Shown while a status change / switch is running
+            if (_busy) const LinearProgressIndicator(minHeight: 3),
+            Expanded(child: body),
+          ],
+        ),
       ),
     );
   }
 
-  // ✅ WEB LAYOUT - Centered with Scrollbar
+  // WEB LAYOUT - Centered with Scrollbar
   Widget _buildWebLayout() {
     final isDark = context.isDarkMode;
 
@@ -1410,16 +1441,20 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
     );
   }
 
-  // ✅ MOBILE LAYOUT
+  // MOBILE LAYOUT (pull to refresh keeps the list on screen)
   Widget _buildMobileLayout() {
-    return SingleChildScrollView(
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.all(16),
-      child: _buildContent(),
+    return RefreshIndicator(
+      onRefresh: () async {
+        await _loadProfiles(showLoader: false);
+      },
+      child: SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(16),
+        child: _buildContent(),
+      ),
     );
   }
 
-  // ✅ CONTENT
   Widget _buildContent() {
     return Column(
       children: [
@@ -1431,7 +1466,7 @@ class _ProfileManagementScreenState extends State<ProfileManagementScreen> {
 }
 
 // ============================================================
-// 🔥 PROFILE DATA MODEL
+// PROFILE DATA MODEL
 // ============================================================
 class ProfileData {
   final String role;
@@ -1468,9 +1503,9 @@ class ProfileData {
     this.profileLevelStatus,
   });
 
-  /// ✅ NEW: මුළු account (profile_status) එකම inactive / scheduled_for_deletion
-  /// නම් විතරයි true. profile_status 'active' නම් false - එවිට role actions
-  /// ඒ role එකට විතරක් බලපානවා.
+  /// true only when the WHOLE account (profile_status) is inactive /
+  /// scheduled_for_deletion. When profile_status is 'active' this is false
+  /// and role actions affect only that role.
   bool get accountLevelNotActive =>
       isProfileLevel &&
       profileLevelStatus != null &&

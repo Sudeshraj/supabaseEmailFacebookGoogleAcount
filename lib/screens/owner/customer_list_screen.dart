@@ -6,11 +6,27 @@
 // Uses widgets/appointment_ui.dart (ApptList) for the card grid.
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter_application_1/extensions/context_extensions.dart';
 import 'package:flutter_application_1/theme/app_theme.dart';
 import 'package:flutter_application_1/widgets/appointment_ui.dart';
+
+/// Error whose message is safe to show to the user.
+class _CustomersError implements Exception {
+  final String message;
+  const _CustomersError(this.message);
+  @override
+  String toString() => message;
+}
+
+class _CustomerData {
+  final List<Map<String, dynamic>> customers;
+  final int followers;
+  final int bookings;
+  const _CustomerData(this.customers, this.followers, this.bookings);
+}
 
 class CustomerListScreen extends StatefulWidget {
   final String? salonId;
@@ -28,8 +44,12 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
   // max content width on web (header + cards are centered inside this)
   static const double _kMaxContentWidth = 1300;
 
+  static const int _kPageSize = 1000;
+
   List<Map<String, dynamic>> _customers = [];
   bool _isLoading = true;
+  bool _hasData = false;
+  int _loadSeq = 0; // stale-response guard
   String? _errorMessage;
   String _searchQuery = '';
   String? _selectedSalonName;
@@ -61,146 +81,208 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
     super.dispose();
   }
 
-  Future<void> _loadData() async {
+  void _snack(String message) {
     if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          backgroundColor: Colors.red[700],
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+  }
 
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
+  String _friendlyError(Object e) {
+    if (e is _CustomersError) return e.message;
+    return 'Could not load customers. Please check your connection and try again.';
+  }
+
+  /// Returns true on success (or when superseded by a newer load).
+  /// [showLoader] = full-screen spinner; otherwise old data stays visible.
+  /// [keepOnError] = on failure keep old data and show a snackbar.
+  Future<bool> _loadData({
+    bool showLoader = true,
+    bool keepOnError = false,
+  }) async {
+    if (!mounted) return true;
+    final seq = ++_loadSeq;
+
+    if (showLoader) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    }
 
     try {
       final currentUser = supabase.auth.currentUser;
       if (currentUser == null) {
-        if (!mounted) return;
-        setState(() {
-          _errorMessage = 'Please login to view customers';
-          _isLoading = false;
-        });
-        return;
+        throw const _CustomersError('Please login to view customers');
       }
 
-      // Get salon name if salonId is provided
-      if (widget.salonId != null) {
-        final salonIdInt = int.tryParse(widget.salonId!);
+      final role = widget.role;
+      if (role != 'owner' && role != 'barber' && role != 'customer') {
+        throw const _CustomersError(
+          'Customers are not available for this account',
+        );
+      }
+
+      int? salonIdInt;
+      final rawSalonId = widget.salonId;
+      if (rawSalonId != null && rawSalonId.isNotEmpty) {
+        salonIdInt = int.tryParse(rawSalonId);
         if (salonIdInt == null) {
-          if (!mounted) return;
-          setState(() {
-            _errorMessage = 'Invalid salon ID';
-            _isLoading = false;
-          });
-          return;
+          throw const _CustomersError('Invalid business ID');
         }
+      }
+      if (role == 'owner' && salonIdInt == null) {
+        throw const _CustomersError('No business selected');
+      }
 
-        final salonResponse = await supabase
-            .from('salons')
-            .select('name')
-            .eq('id', salonIdInt)
-            .maybeSingle();
-
-        if (salonResponse != null) {
-          final name = salonResponse['name'] as String?;
-          if (name != null && name.isNotEmpty) {
-            _selectedSalonName = name;
-          }
+      // Business name (not critical - ignore failures)
+      String? salonName;
+      if (salonIdInt != null) {
+        try {
+          final salonResponse = await supabase
+              .from('salons')
+              .select('name')
+              .eq('id', salonIdInt)
+              .maybeSingle();
+          final name = salonResponse?['name']?.toString();
+          if (name != null && name.isNotEmpty) salonName = name;
+        } catch (e) {
+          debugPrint('Could not load business name: $e');
         }
       }
 
-      if (widget.role == 'customer') {
-        await _loadCustomerData(currentUser.id);
-      } else if (widget.role == 'barber') {
-        await _loadBarberCustomers(currentUser.id);
-      } else if (widget.role == 'owner') {
-        if (widget.salonId != null) {
-          await _loadSalonCustomers(widget.salonId!);
-        } else {
-          if (!mounted) return;
-          setState(() {
-            _errorMessage = 'No salon selected';
-            _isLoading = false;
-          });
-        }
+      final _CustomerData data;
+      if (role == 'customer') {
+        data = await _loadCustomerData(currentUser.id);
+      } else if (role == 'barber') {
+        data = await _loadBarberCustomers(currentUser.id, salonIdInt);
+      } else {
+        data = await _loadSalonCustomers(salonIdInt!);
       }
-    } catch (e) {
-      if (!mounted) return;
+
+      if (seq != _loadSeq) return true;
+      if (!mounted) return true;
+
       setState(() {
-        _errorMessage = 'Error loading customers: ${e.toString()}';
+        if (salonName != null) _selectedSalonName = salonName;
+        _customers = data.customers;
+        _totalCustomers = data.customers.length;
+        _totalFollowers = data.followers;
+        _totalBookings = data.bookings;
+        _hasData = true;
+        _errorMessage = null;
         _isLoading = false;
       });
+      return true;
+    } catch (e) {
+      debugPrint('Customers load error: $e');
+      if (!mounted) return true;
+      if (seq != _loadSeq) return true;
+
+      final message = _friendlyError(e);
+      if (keepOnError && _hasData) {
+        setState(() => _isLoading = false);
+        _snack(message);
+      } else {
+        setState(() {
+          _errorMessage = message;
+          _hasData = false;
+          _customers = [];
+          _totalCustomers = 0;
+          _totalFollowers = 0;
+          _totalBookings = 0;
+          _isLoading = false;
+        });
+      }
+      return false;
     }
+  }
+
+  // Supabase returns max 1000 rows per request -> read page by page
+  Future<List<Map<String, dynamic>>> _fetchAll(
+    dynamic Function(int from, int to) build,
+  ) async {
+    final all = <Map<String, dynamic>>[];
+    var from = 0;
+    while (true) {
+      final res = await build(from, from + _kPageSize - 1);
+      final page = res is List ? res : const [];
+      for (final r in page) {
+        if (r is Map) all.add(Map<String, dynamic>.from(r));
+      }
+      if (page.length < _kPageSize) break;
+      from += _kPageSize;
+      if (from > 100000) break; // safety stop
+    }
+    return all;
   }
 
   // ============================================================
   // LOAD CUSTOMER DATA (for customer role)
   // ============================================================
-  Future<void> _loadCustomerData(String userId) async {
-    try {
-      final response = await supabase
-          .from('profiles')
-          .select('''
-            id,
-            full_name,
-            email,
-            phone,
-            avatar_url,
-            created_at,
-            extra_data
-          ''')
-          .eq('id', userId)
-          .maybeSingle();
+  Future<_CustomerData> _loadCustomerData(String userId) async {
+    final response = await supabase
+        .from('profiles')
+        .select('''
+          id,
+          full_name,
+          email,
+          phone,
+          avatar_url,
+          created_at,
+          extra_data
+        ''')
+        .eq('id', userId)
+        .maybeSingle();
 
-      if (response != null) {
-        final bookingsResponse = await supabase
-            .from('appointments')
-            .select('id')
-            .eq('customer_id', userId)
-            .eq('status', 'completed');
-
-        if (!mounted) return;
-        setState(() {
-          _customers = [
-            {
-              'id': response['id'],
-              'full_name': response['full_name'] ?? 'Unknown',
-              'email': response['email'] ?? '',
-              'phone': response['phone'] ?? '',
-              'avatar_url': response['avatar_url'],
-              'created_at': response['created_at'],
-              'booking_count': bookingsResponse.length,
-              'is_current_user': true,
-              'is_follower': false,
-              'followed_at': null,
-            },
-          ];
-          _totalCustomers = 1;
-          _totalBookings = bookingsResponse.length;
-          _isLoading = false;
-        });
-      } else {
-        if (!mounted) return;
-        setState(() {
-          _errorMessage = 'Profile not found';
-          _isLoading = false;
-        });
-      }
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _errorMessage = 'Error loading profile: ${e.toString()}';
-        _isLoading = false;
-      });
+    if (response == null) {
+      throw const _CustomersError('Profile not found');
     }
+
+    final bookingsResponse = await supabase
+        .from('appointments')
+        .select('id')
+        .eq('customer_id', userId)
+        .eq('status', 'completed');
+
+    final bookingCount = bookingsResponse.length;
+
+    return _CustomerData(
+      [
+        {
+          'id': response['id'],
+          'full_name': response['full_name'] ?? 'Unknown',
+          'email': response['email'] ?? '',
+          'phone': response['phone'] ?? '',
+          'avatar_url': response['avatar_url'],
+          'created_at': response['created_at'],
+          'booking_count': bookingCount,
+          'is_current_user': true,
+          'is_follower': false,
+          'followed_at': null,
+        },
+      ],
+      0,
+      bookingCount,
+    );
   }
 
   // ============================================================
-  // LOAD BARBER CUSTOMERS
-  //  - customers of this barber's completed appointments
-  //  - no followers for a barber
+  // LOAD EMPLOYEE CUSTOMERS
+  //  - customers of this employee's completed appointments
+  //  - no followers for an employee
   // ============================================================
-  Future<void> _loadBarberCustomers(String barberId) async {
-    try {
-      final salonId = widget.salonId;
-
+  Future<_CustomerData> _loadBarberCustomers(
+    String barberId,
+    int? salonIdInt,
+  ) async {
+    final rows = await _fetchAll((from, to) {
       var query = supabase
           .from('appointments')
           .select('''
@@ -219,146 +301,107 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
           .eq('barber_id', barberId)
           .eq('status', 'completed');
 
-      // ✅ Salon filter — only the salon passed from the dashboard
-      if (salonId != null && salonId.isNotEmpty) {
-        final salonIdInt = int.tryParse(salonId);
-        if (salonIdInt != null) {
-          query = query.eq('salon_id', salonIdInt);
-        }
+      // Only the business passed from the dashboard
+      if (salonIdInt != null) {
+        query = query.eq('salon_id', salonIdInt);
       }
 
-      final response = await query.order(
-        'appointment_date',
-        ascending: false,
+      return query
+          .order('appointment_date', ascending: false)
+          .order('id', ascending: false)
+          .range(from, to);
+    });
+
+    final Map<String, Map<String, dynamic>> customerMap = {};
+
+    for (final appointment in rows) {
+      final profile = appointment['profiles'];
+      if (profile is! Map) continue;
+
+      final customerId = (profile['id'] ?? appointment['customer_id'])
+          ?.toString();
+      if (customerId == null || customerId.isEmpty) continue;
+
+      final entry = customerMap.putIfAbsent(
+        customerId,
+        () => {
+          'id': customerId,
+          'full_name': profile['full_name'] ?? 'Unknown',
+          'email': profile['email'] ?? '',
+          'phone': profile['phone'] ?? '',
+          'avatar_url': profile['avatar_url'],
+          'created_at': profile['created_at'],
+          'booking_count': 0,
+          'is_follower': false,
+          'followed_at': null,
+        },
+      );
+      entry['booking_count'] = (entry['booking_count'] as int) + 1;
+    }
+
+    final customers = customerMap.values.toList()
+      ..sort(
+        (a, b) =>
+            (b['booking_count'] as int).compareTo(a['booking_count'] as int),
       );
 
-      final Map<String, Map<String, dynamic>> customerMap = {};
+    final totalBookings = customers.fold<int>(
+      0,
+      (sum, c) => sum + (c['booking_count'] as int),
+    );
 
-      for (var appointment in response) {
-        final profile = appointment['profiles'] as Map?;
-        if (profile == null) continue;
-
-        final customerId = profile['id'] as String;
-
-        if (!customerMap.containsKey(customerId)) {
-          customerMap[customerId] = {
-            'id': customerId,
-            'full_name': profile['full_name'] ?? 'Unknown',
-            'email': profile['email'] ?? '',
-            'phone': profile['phone'] ?? '',
-            'avatar_url': profile['avatar_url'],
-            'created_at': profile['created_at'],
-            'booking_count': 0,
-            'is_follower': false,
-            'followed_at': null,
-          };
-        }
-        customerMap[customerId]!['booking_count'] =
-            (customerMap[customerId]!['booking_count'] as int) + 1;
-      }
-
-      final customers = customerMap.values.toList()
-        ..sort(
-          (a, b) =>
-              (b['booking_count'] as int).compareTo(a['booking_count'] as int),
-        );
-
-      if (!mounted) return;
-      setState(() {
-        _customers = customers;
-        _totalCustomers = customers.length;
-        _totalFollowers = 0;
-        _totalBookings = customers.fold(
-          0,
-          (sum, c) => sum + (c['booking_count'] as int),
-        );
-        _isLoading = false;
-      });
-
-      debugPrint('✅ Loaded ${customers.length} customers for barber');
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _errorMessage = 'Error loading customers: ${e.toString()}';
-        _isLoading = false;
-      });
-    }
+    return _CustomerData(customers, 0, totalBookings);
   }
 
   // ============================================================
-  // LOAD SALON CUSTOMERS (for owner) — uses RPC
+  // LOAD BUSINESS CUSTOMERS (for owner) - uses RPC
   // ============================================================
-  Future<void> _loadSalonCustomers(String salonId) async {
-    try {
-      final salonIdInt = int.tryParse(salonId);
-      if (salonIdInt == null) {
-        if (!mounted) return;
-        setState(() {
-          _errorMessage = 'Invalid salon ID';
-          _isLoading = false;
-        });
-        return;
-      }
+  Future<_CustomerData> _loadSalonCustomers(int salonIdInt) async {
+    // Single RPC call - returns all customers with aggregates
+    final response = await supabase.rpc(
+      'get_salon_customers',
+      params: {'p_salon_id': salonIdInt},
+    );
 
-      // ✅ Single RPC call — returns all customers with aggregates
-      final response = await supabase.rpc(
-        'get_salon_customers',
-        params: {'p_salon_id': salonIdInt},
-      );
+    final List<Map<String, dynamic>> customers = [];
+    int followerCount = 0;
+    int totalBookings = 0;
 
-      final List<Map<String, dynamic>> customers = [];
+    final list = response is List ? response : const [];
+    for (final row in list) {
+      if (row is! Map) continue;
 
-      int followerCount = 0;
-      int totalBookings = 0;
+      final bookingCount = (row['booking_count'] as num?)?.toInt() ?? 0;
+      final isFollower = row['is_follower'] == true;
 
-      for (final row in (response as List)) {
-        final bookingCount = (row['booking_count'] as num?)?.toInt() ?? 0;
-        final isFollower = row['is_follower'] == true;
+      if (isFollower) followerCount++;
+      totalBookings += bookingCount;
 
-        if (isFollower) followerCount++;
-        totalBookings += bookingCount;
-
-        customers.add({
-          'id': row['customer_id'],
-          'full_name': row['full_name'] ?? 'Unknown',
-          'email': row['email'] ?? '',
-          'phone': row['phone'] ?? '',
-          'avatar_url': row['avatar_url'],
-          'created_at': row['created_at'],
-          'booking_count': bookingCount,
-          'is_follower': isFollower,
-          'followed_at': row['followed_at'],
-        });
-      }
-
-      // ✅ Sort: bookings desc → followers first
-      customers.sort((a, b) {
-        final bookingCompare = (b['booking_count'] as int).compareTo(
-          a['booking_count'] as int,
-        );
-        if (bookingCompare != 0) return bookingCompare;
-        if (a['is_follower'] == true && b['is_follower'] == false) return -1;
-        if (a['is_follower'] == false && b['is_follower'] == true) return 1;
-        return 0;
-      });
-
-      if (!mounted) return;
-      setState(() {
-        _customers = customers;
-        _totalCustomers = customers.length;
-        _totalFollowers = followerCount;
-        _totalBookings = totalBookings;
-        _isLoading = false;
-      });
-
-      debugPrint('✅ Loaded ${customers.length} customers for salon $salonId');
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _errorMessage = 'Error loading customers: ${e.toString()}';
-        _isLoading = false;
+      customers.add({
+        'id': row['customer_id'],
+        'full_name': row['full_name'] ?? 'Unknown',
+        'email': row['email'] ?? '',
+        'phone': row['phone'] ?? '',
+        'avatar_url': row['avatar_url'],
+        'created_at': row['created_at'],
+        'booking_count': bookingCount,
+        'is_follower': isFollower,
+        'followed_at': row['followed_at'],
       });
     }
+
+    // Sort: bookings desc -> followers first
+    customers.sort((a, b) {
+      final bookingCompare = (b['booking_count'] as int).compareTo(
+        a['booking_count'] as int,
+      );
+      if (bookingCompare != 0) return bookingCompare;
+      if (a['is_follower'] == true && b['is_follower'] == false) return -1;
+      if (a['is_follower'] == false && b['is_follower'] == true) return 1;
+      return 0;
+    });
+
+    return _CustomerData(customers, followerCount, totalBookings);
   }
 
   // ============================================================
@@ -369,9 +412,9 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
 
     if (_searchQuery.isNotEmpty) {
       filtered = filtered.where((customer) {
-        final name = (customer['full_name'] as String?)?.toLowerCase() ?? '';
-        final email = (customer['email'] as String?)?.toLowerCase() ?? '';
-        final phone = (customer['phone'] as String?)?.toLowerCase() ?? '';
+        final name = (customer['full_name']?.toString() ?? '').toLowerCase();
+        final email = (customer['email']?.toString() ?? '').toLowerCase();
+        final phone = (customer['phone']?.toString() ?? '').toLowerCase();
         final query = _searchQuery.toLowerCase();
         return name.contains(query) ||
             email.contains(query) ||
@@ -384,13 +427,14 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
         filtered = filtered.where((c) => c['is_follower'] == true).toList();
         filtered.sort(
           (a, b) => (b['followed_at'] ?? '').toString().compareTo(
-                (a['followed_at'] ?? '').toString(),
-              ),
+            (a['followed_at'] ?? '').toString(),
+          ),
         );
         break;
       case 'Bookings':
-        filtered =
-            filtered.where((c) => (c['booking_count'] as int) > 0).toList();
+        filtered = filtered
+            .where((c) => (c['booking_count'] as int) > 0)
+            .toList();
         filtered.sort(
           (a, b) =>
               (b['booking_count'] as int).compareTo(a['booking_count'] as int),
@@ -399,8 +443,8 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
       case 'Newest':
         filtered.sort(
           (a, b) => (b['created_at'] ?? '').toString().compareTo(
-                (a['created_at'] ?? '').toString(),
-              ),
+            (a['created_at'] ?? '').toString(),
+          ),
         );
         break;
       default:
@@ -444,8 +488,9 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
       backgroundColor: isDark ? const Color(0xFF121212) : Colors.grey[100],
       appBar: AppBar(
         title: Column(
-          crossAxisAlignment:
-              isWeb ? CrossAxisAlignment.center : CrossAxisAlignment.start,
+          crossAxisAlignment: isWeb
+              ? CrossAxisAlignment.center
+              : CrossAxisAlignment.start,
           children: [
             Text(
               widget.role == 'customer' ? 'My Profile' : 'Customers',
@@ -463,6 +508,8 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
                   fontWeight: FontWeight.normal,
                   color: Colors.white70,
                 ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
           ],
         ),
@@ -472,7 +519,7 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
         centerTitle: isWeb,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: Colors.white),
-          onPressed: () => Navigator.pop(context),
+          onPressed: () => Navigator.of(context).maybePop(),
           tooltip: 'Back',
         ),
         actions: [
@@ -499,7 +546,7 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    CircularProgressIndicator(color: AppTheme.primary),
+                    const CircularProgressIndicator(color: AppTheme.primary),
                     const SizedBox(height: 16),
                     Text(
                       'Loading customers...',
@@ -511,14 +558,14 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
                 ),
               )
             : _errorMessage != null
-                ? ApptMessageView(
-                    icon: Icons.error_outline,
-                    message: _errorMessage!,
-                    isDark: isDark,
-                    buttonText: 'Retry',
-                    onPressed: _loadData,
-                  )
-                : _content(isDark, isWeb),
+            ? ApptMessageView(
+                icon: Icons.error_outline,
+                message: _errorMessage!,
+                isDark: isDark,
+                buttonText: 'Retry',
+                onPressed: () => _loadData(),
+              )
+            : _content(isDark, isWeb),
       ),
     );
   }
@@ -533,7 +580,9 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
       maxContentWidth: _kMaxContentWidth,
       items: filtered,
       isDark: dark,
-      onRefresh: _loadData,
+      onRefresh: () async {
+        await _loadData(showLoader: false, keepOnError: true);
+      },
       emptyText: _searchQuery.isNotEmpty
           ? 'No customers found matching "$_searchQuery"'
           : 'No customers yet',
@@ -581,20 +630,26 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
       child: Row(
         children: [
           const SizedBox(width: 12),
-          Icon(Icons.search,
-              size: 20, color: dark ? Colors.grey[400] : Colors.grey[500]),
+          Icon(
+            Icons.search,
+            size: 20,
+            color: dark ? Colors.grey[400] : Colors.grey[500],
+          ),
           const SizedBox(width: 8),
           Expanded(
             child: TextField(
               controller: _searchController,
               onChanged: (v) => setState(() => _searchQuery = v.trim()),
               style: TextStyle(
-                  fontSize: 14, color: dark ? Colors.white : Colors.black87),
+                fontSize: 14,
+                color: dark ? Colors.white : Colors.black87,
+              ),
               decoration: InputDecoration(
                 hintText: 'Search customers by name, email or phone...',
                 hintStyle: TextStyle(
-                    fontSize: 14,
-                    color: dark ? Colors.grey[500] : Colors.grey[400]),
+                  fontSize: 14,
+                  color: dark ? Colors.grey[500] : Colors.grey[400],
+                ),
                 border: InputBorder.none,
                 isDense: true,
                 contentPadding: const EdgeInsets.symmetric(vertical: 14),
@@ -603,8 +658,11 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
           ),
           if (_searchQuery.isNotEmpty)
             IconButton(
-              icon: Icon(Icons.close,
-                  size: 18, color: dark ? Colors.grey[400] : Colors.grey[500]),
+              icon: Icon(
+                Icons.close,
+                size: 18,
+                color: dark ? Colors.grey[400] : Colors.grey[500],
+              ),
               onPressed: () {
                 _searchController.clear();
                 setState(() => _searchQuery = '');
@@ -619,10 +677,10 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
     if (_customers.isEmpty) return const SizedBox.shrink();
 
     Widget divider() => Container(
-          width: 1,
-          height: 30,
-          color: dark ? Colors.grey[800] : Colors.grey[300],
-        );
+      width: 1,
+      height: 30,
+      color: dark ? Colors.grey[800] : Colors.grey[300],
+    );
 
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
@@ -720,16 +778,23 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
     for (var i = 0; i < opts.length; i++) {
       if (i > 0) children.add(const SizedBox(width: 8));
       final o = opts[i];
-      children.add(_pill(o.$2, o.$1, _selectedFilter == o.$1, dark, () {
-        setState(() => _selectedFilter = o.$1);
-      }));
+      children.add(
+        _pill(o.$2, o.$1, _selectedFilter == o.$1, dark, () {
+          setState(() => _selectedFilter = o.$1);
+        }),
+      );
     }
 
     return Row(children: children);
   }
 
   Widget _pill(
-      IconData icon, String text, bool sel, bool dark, VoidCallback onTap) {
+    IconData icon,
+    String text,
+    bool sel,
+    bool dark,
+    VoidCallback onTap,
+  ) {
     return Expanded(
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
@@ -742,28 +807,34 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
                 : (dark ? const Color(0xFF2A2A2A) : Colors.white),
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
-                color: sel
-                    ? AppTheme.primary
-                    : (dark ? Colors.grey[800]! : Colors.grey[300]!)),
+              color: sel
+                  ? AppTheme.primary
+                  : (dark ? Colors.grey[800]! : Colors.grey[300]!),
+            ),
           ),
           child: FittedBox(
             fit: BoxFit.scaleDown,
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(icon,
-                    size: 15,
+                Icon(
+                  icon,
+                  size: 15,
+                  color: sel
+                      ? Colors.white
+                      : (dark ? Colors.white70 : Colors.grey[700]),
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  text,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: sel ? FontWeight.w600 : FontWeight.w500,
                     color: sel
                         ? Colors.white
-                        : (dark ? Colors.white70 : Colors.grey[700])),
-                const SizedBox(width: 5),
-                Text(text,
-                    style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: sel ? FontWeight.w600 : FontWeight.w500,
-                        color: sel
-                            ? Colors.white
-                            : (dark ? Colors.white70 : Colors.grey[700]))),
+                        : (dark ? Colors.white70 : Colors.grey[700]),
+                  ),
+                ),
               ],
             ),
           ),
@@ -818,21 +889,21 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
     final Color accent = (hasBookings && isFollower)
         ? Colors.green
         : hasBookings
-            ? Colors.blue.shade400
-            : isFollower
-                ? Colors.orange
-                : (isDark ? Colors.grey.shade700 : Colors.grey.shade400);
+        ? Colors.blue.shade400
+        : isFollower
+        ? Colors.orange
+        : (isDark ? Colors.grey.shade700 : Colors.grey.shade400);
 
     Widget initial() => Center(
-          child: Text(
-            name.isNotEmpty ? name[0].toUpperCase() : '?',
-            style: TextStyle(
-              fontSize: 24,
-              fontWeight: FontWeight.bold,
-              color: AppTheme.primary,
-            ),
-          ),
-        );
+      child: Text(
+        name.isNotEmpty ? name[0].toUpperCase() : '?',
+        style: TextStyle(
+          fontSize: 24,
+          fontWeight: FontWeight.bold,
+          color: AppTheme.primary,
+        ),
+      ),
+    );
 
     return Card(
       margin: EdgeInsets.zero,
@@ -870,8 +941,7 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
                                 width: 55,
                                 height: 55,
                                 placeholder: (context, url) => initial(),
-                                errorWidget: (context, url, error) =>
-                                    initial(),
+                                errorWidget: (context, url, error) => initial(),
                               ),
                             )
                           : initial(),
@@ -894,8 +964,9 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
                                   style: TextStyle(
                                     fontSize: 16,
                                     fontWeight: FontWeight.bold,
-                                    color:
-                                        isDark ? Colors.white : Colors.black87,
+                                    color: isDark
+                                        ? Colors.white
+                                        : Colors.black87,
                                   ),
                                 ),
                               ),
@@ -939,9 +1010,10 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
                                   color: hasBookings
                                       ? Colors.blue.withValues(alpha: 0.1)
                                       : (isDark
-                                          ? Colors.grey[800]
-                                          : Colors.grey
-                                              .withValues(alpha: 0.1)),
+                                            ? Colors.grey[800]
+                                            : Colors.grey.withValues(
+                                                alpha: 0.1,
+                                              )),
                                   borderRadius: BorderRadius.circular(12),
                                 ),
                                 child: Row(
@@ -953,19 +1025,19 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
                                       color: hasBookings
                                           ? Colors.blue
                                           : (isDark
-                                              ? Colors.white70
-                                              : Colors.grey),
+                                                ? Colors.white70
+                                                : Colors.grey),
                                     ),
                                     const SizedBox(width: 4),
                                     Text(
-                                      '$bookingCount booking${bookingCount > 1 ? 's' : ''}',
+                                      '$bookingCount booking${bookingCount != 1 ? 's' : ''}',
                                       style: TextStyle(
                                         fontSize: 11,
                                         color: hasBookings
                                             ? Colors.blue
                                             : (isDark
-                                                ? Colors.white70
-                                                : Colors.grey),
+                                                  ? Colors.white70
+                                                  : Colors.grey),
                                         fontWeight: hasBookings
                                             ? FontWeight.w500
                                             : FontWeight.normal,
@@ -981,8 +1053,7 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
                                     vertical: 2,
                                   ),
                                   decoration: BoxDecoration(
-                                    color:
-                                        Colors.orange.withValues(alpha: 0.1),
+                                    color: Colors.orange.withValues(alpha: 0.1),
                                     borderRadius: BorderRadius.circular(12),
                                   ),
                                   child: Row(
@@ -1217,7 +1288,7 @@ class CustomerDetailsSheet extends StatelessWidget {
                                 borderRadius: BorderRadius.circular(20),
                               ),
                               child: Text(
-                                '$bookingCount booking${bookingCount > 1 ? 's' : ''}',
+                                '$bookingCount booking${bookingCount != 1 ? 's' : ''}',
                                 style: TextStyle(
                                   fontSize: 12,
                                   color: Colors.blue[700],
@@ -1300,7 +1371,7 @@ class CustomerDetailsSheet extends StatelessWidget {
                             child: const Icon(Icons.email, color: Colors.blue),
                           ),
                           title: Text(
-                            'Send Email',
+                            'Copy Email',
                             style: TextStyle(
                               color: isDark ? Colors.white : Colors.black87,
                             ),
@@ -1311,9 +1382,7 @@ class CustomerDetailsSheet extends StatelessWidget {
                               color: isDark ? Colors.white60 : Colors.grey[600],
                             ),
                           ),
-                          onTap: () {
-                            // Implement email
-                          },
+                          onTap: () => _copy(context, email, 'Email'),
                         ),
                       ),
                     if (phone.isNotEmpty)
@@ -1329,7 +1398,7 @@ class CustomerDetailsSheet extends StatelessWidget {
                             child: const Icon(Icons.phone, color: Colors.green),
                           ),
                           title: Text(
-                            'Call Customer',
+                            'Copy Phone Number',
                             style: TextStyle(
                               color: isDark ? Colors.white : Colors.black87,
                             ),
@@ -1340,70 +1409,9 @@ class CustomerDetailsSheet extends StatelessWidget {
                               color: isDark ? Colors.white60 : Colors.grey[600],
                             ),
                           ),
-                          onTap: () {
-                            // Implement call
-                          },
+                          onTap: () => _copy(context, phone, 'Phone number'),
                         ),
                       ),
-                    Material(
-                      color: Colors.transparent,
-                      child: ListTile(
-                        leading: Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: Colors.orange.withValues(alpha: 0.1),
-                            shape: BoxShape.circle,
-                          ),
-                          child: const Icon(
-                            Icons.history,
-                            color: Colors.orange,
-                          ),
-                        ),
-                        title: Text(
-                          'Booking History',
-                          style: TextStyle(
-                            color: isDark ? Colors.white : Colors.black87,
-                          ),
-                        ),
-                        subtitle: Text(
-                          'View all bookings',
-                          style: TextStyle(
-                            color: isDark ? Colors.white60 : Colors.grey[600],
-                          ),
-                        ),
-                        onTap: () {
-                          Navigator.pop(context);
-                        },
-                      ),
-                    ),
-                    Material(
-                      color: Colors.transparent,
-                      child: ListTile(
-                        leading: Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: Colors.purple.withValues(alpha: 0.1),
-                            shape: BoxShape.circle,
-                          ),
-                          child: const Icon(Icons.star, color: Colors.purple),
-                        ),
-                        title: Text(
-                          'Reviews',
-                          style: TextStyle(
-                            color: isDark ? Colors.white : Colors.black87,
-                          ),
-                        ),
-                        subtitle: Text(
-                          'View customer reviews',
-                          style: TextStyle(
-                            color: isDark ? Colors.white60 : Colors.grey[600],
-                          ),
-                        ),
-                        onTap: () {
-                          Navigator.pop(context);
-                        },
-                      ),
-                    ),
                   ],
                 ),
               ),
@@ -1414,9 +1422,33 @@ class CustomerDetailsSheet extends StatelessWidget {
     );
   }
 
+  Future<void> _copy(BuildContext context, String text, String label) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+      navigator.pop();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('$label copied'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } catch (e) {
+      debugPrint('Copy failed: $e');
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Could not copy $label'),
+          backgroundColor: Colors.red[700],
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
   String _formatDate(String dateStr) {
     try {
-      final date = DateTime.parse(dateStr);
+      final date = DateTime.parse(dateStr).toLocal();
       final now = DateTime.now();
       final difference = now.difference(date);
 

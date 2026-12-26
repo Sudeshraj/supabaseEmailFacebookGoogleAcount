@@ -15,10 +15,7 @@ import '../../theme/app_theme.dart';
 class NotificationScreen extends StatefulWidget {
   final String? role;
 
-  const NotificationScreen({
-    super.key,
-    this.role = 'customer',
-  });
+  const NotificationScreen({super.key, this.role = 'customer'});
 
   @override
   State<NotificationScreen> createState() => _NotificationScreenState();
@@ -41,18 +38,29 @@ class _NotificationScreenState extends State<NotificationScreen> {
 
   bool _isLoadingMore = false;
   bool _hasMore = true;
-  int _currentPage = 0;
   static const int _pageSize = 20;
 
-  // ✅ Scroll Controller
+  // Stale-response guard: every (re)load gets a new number, older
+  // responses are ignored.
+  int _loadSeq = 0;
+
+  // How many times the "read" filter auto-loaded more pages in a row.
+  int _fillTries = 0;
+
+  // true once anything changed (read / deleted / cleared). The previous
+  // screen gets `true` when this screen closes, so its badge can refresh.
+  bool _changed = false;
+
+  // Guards against double taps.
+  bool _bulkBusy = false;
+  bool _navigating = false;
+
   final ScrollController _scrollController = ScrollController();
 
   bool _isTimezoneLoaded = false;
 
-  // ✅ Responsive variables
-  bool _isWeb = false;
-  bool _isTablet = false;
-  bool _isLargeScreen = false;
+  /// Role with a safe default (the widget's role can be null).
+  String get _role => widget.role ?? 'customer';
 
   @override
   void initState() {
@@ -63,29 +71,47 @@ class _NotificationScreenState extends State<NotificationScreen> {
   }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _checkScreenSize();
-  }
-
-  @override
   void dispose() {
     _scrollController.dispose();
     super.dispose();
   }
 
-  void _checkScreenSize() {
-    final size = MediaQuery.of(context).size;
-    final isWeb = size.width > 800;
-    final isTablet = size.shortestSide >= 600;
-    final isLarge = size.width > 800 || size.height > 800;
+  // ============================================
+  // SMALL HELPERS
+  // ============================================
 
-    if (_isWeb != isWeb || _isTablet != isTablet || _isLargeScreen != isLarge) {
-      setState(() {
-        _isWeb = isWeb;
-        _isTablet = isTablet;
-        _isLargeScreen = isLarge;
-      });
+  int? _asInt(dynamic v) {
+    if (v is int) return v;
+    if (v is num) return v.toInt();
+    return int.tryParse(v?.toString() ?? '');
+  }
+
+  void _snack(String text, {Color? color, int seconds = 3}) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(text),
+          backgroundColor: color,
+          behavior: SnackBarBehavior.floating,
+          duration: Duration(seconds: seconds),
+        ),
+      );
+  }
+
+  void _markChanged() {
+    if (_changed || !mounted) return;
+    setState(() => _changed = true);
+  }
+
+  void _goBack() {
+    final nav = Navigator.of(context);
+    if (_changed && nav.canPop()) {
+      nav.pop(true);
+    } else {
+      nav.maybePop();
     }
   }
 
@@ -94,24 +120,29 @@ class _NotificationScreenState extends State<NotificationScreen> {
   // ============================================
 
   Future<void> _checkPermission() async {
-    _hasPermission = await _notificationService.hasPermission();
+    try {
+      _hasPermission = await _notificationService.hasPermission();
 
-    if (!_hasPermission) {
-      _showPermissionCard = await _permissionManager.shouldShowPermissionCard(
-        screen: 'notifications',
-        action: 'notification',
-      );
+      if (!_hasPermission) {
+        _showPermissionCard = await _permissionManager.shouldShowPermissionCard(
+          screen: 'notifications',
+          action: 'notification',
+        );
 
-      if (UniversalPlatform.isWeb && _showPermissionCard) {
-        final status = await _notificationService.getWebPermissionStatus();
-        if (status == 'denied') {
-          _showPermissionCard = false;
-          if (mounted) {
-            _showWebPermissionHelp();
+        if (UniversalPlatform.isWeb && _showPermissionCard) {
+          final status = await _notificationService.getWebPermissionStatus();
+          if (status == 'denied') {
+            _showPermissionCard = false;
+            if (mounted) {
+              _showWebPermissionHelp();
+            }
           }
         }
+      } else {
+        _showPermissionCard = false;
       }
-    } else {
+    } catch (e) {
+      debugPrint('❌ Permission check failed: $e');
       _showPermissionCard = false;
     }
 
@@ -119,6 +150,7 @@ class _NotificationScreenState extends State<NotificationScreen> {
   }
 
   Future<void> _enableNotifications({String? action}) async {
+    if (!mounted) return;
     setState(() => _showPermissionCard = false);
 
     try {
@@ -148,7 +180,9 @@ class _NotificationScreenState extends State<NotificationScreen> {
         context: context,
         action: action ?? 'notifications',
         customTitle: _permissionManager.getPermissionCardTitle(action: action),
-        customMessage: _permissionManager.getPermissionCardMessage(action: action),
+        customMessage: _permissionManager.getPermissionCardMessage(
+          action: action,
+        ),
         onGranted: () async {
           debugPrint('✅ Permission granted callback');
           await _permissionManager.markPermissionGranted();
@@ -159,50 +193,34 @@ class _NotificationScreenState extends State<NotificationScreen> {
               _showPermissionCard = false;
             });
 
-            final message = isWeb
-                ? '✅ Notifications enabled in browser!'
-                : '✅ Notifications enabled!';
-
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(message),
-                backgroundColor: Colors.green,
-                duration: const Duration(seconds: 3),
-              ),
+            _snack(
+              isWeb
+                  ? '✅ Notifications enabled in browser!'
+                  : '✅ Notifications enabled!',
+              color: Colors.green,
             );
 
-            await _loadNotifications();
+            await _loadNotifications(showLoader: false);
           }
         },
         onDenied: () async {
           debugPrint('❌ Permission denied callback');
           await _permissionManager.markPermissionDenied(permanent: false);
 
-          if (mounted) {
-            final message = isWeb
+          _snack(
+            isWeb
                 ? 'You can enable notifications later from browser settings'
-                : 'You can enable later from settings';
-
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(message),
-                backgroundColor: Colors.orange,
-                duration: const Duration(seconds: 3),
-              ),
-            );
-          }
+                : 'You can enable later from settings',
+            color: Colors.orange,
+          );
         },
       );
     } catch (e) {
       debugPrint('❌ Error enabling notifications: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
+      _snack(
+        'Could not enable notifications. Please try again.',
+        color: Colors.red,
+      );
     }
   }
 
@@ -219,50 +237,52 @@ class _NotificationScreenState extends State<NotificationScreen> {
           children: [
             Text('🌐'),
             SizedBox(width: 8),
-            Text('Browser Notification Settings'),
+            Expanded(child: Text('Browser Notification Settings')),
           ],
         ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'To enable notifications, please follow these steps:',
-              style: TextStyle(fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 16),
-            _buildWebStep('1', 'Click the 🔒 lock icon in the address bar'),
-            const SizedBox(height: 8),
-            _buildWebStep('2', 'Click "Site settings" or "Permissions"'),
-            const SizedBox(height: 8),
-            _buildWebStep('3', 'Find "Notifications" and select "Allow"'),
-            const SizedBox(height: 8),
-            _buildWebStep('4', 'Refresh the page'),
-            const SizedBox(height: 16),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Colors.amber.shade50,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Colors.amber.shade200),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'To enable notifications, please follow these steps:',
+                style: TextStyle(fontWeight: FontWeight.bold),
               ),
-              child: Row(
-                children: [
-                  Icon(Icons.info_outline, color: Colors.amber.shade700),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Once enabled, you\'ll receive notifications even when the tab is not active',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Colors.amber.shade800,
+              const SizedBox(height: 16),
+              _buildWebStep('1', 'Click the 🔒 lock icon in the address bar'),
+              const SizedBox(height: 8),
+              _buildWebStep('2', 'Click "Site settings" or "Permissions"'),
+              const SizedBox(height: 8),
+              _buildWebStep('3', 'Find "Notifications" and select "Allow"'),
+              const SizedBox(height: 8),
+              _buildWebStep('4', 'Refresh the page'),
+              const SizedBox(height: 16),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.amber.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.amber.shade200),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.info_outline, color: Colors.amber.shade700),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Once enabled, you\'ll receive notifications even when the tab is not active',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Colors.amber.shade800,
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
         actions: [
           TextButton(
@@ -325,11 +345,12 @@ class _NotificationScreenState extends State<NotificationScreen> {
   }
 
   void _showSettingsDialog() {
+    if (!mounted) return;
     final isDark = context.isDarkMode;
 
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (dialogContext) => AlertDialog(
         backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
         title: const Text('🔔 Notifications Disabled'),
         content: const Text(
@@ -337,12 +358,12 @@ class _NotificationScreenState extends State<NotificationScreen> {
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () => Navigator.pop(dialogContext),
             child: const Text('Cancel'),
           ),
           ElevatedButton(
             onPressed: () {
-              Navigator.pop(context);
+              Navigator.pop(dialogContext);
               _permissionService.openAppSettings();
             },
             style: ElevatedButton.styleFrom(
@@ -357,8 +378,12 @@ class _NotificationScreenState extends State<NotificationScreen> {
   }
 
   Future<void> _handleNotNow() async {
-    setState(() => _showPermissionCard = false);
-    await _permissionManager.markPermissionShown('notifications');
+    if (mounted) setState(() => _showPermissionCard = false);
+    try {
+      await _permissionManager.markPermissionShown('notifications');
+    } catch (e) {
+      debugPrint('❌ markPermissionShown failed: $e');
+    }
   }
 
   // ============================================
@@ -366,22 +391,29 @@ class _NotificationScreenState extends State<NotificationScreen> {
   // ============================================
 
   Future<void> _initializeTimezone() async {
-    await TimezoneService.initialize();
+    try {
+      await TimezoneService.initialize();
 
-    final prefs = await SharedPreferences.getInstance();
-    final userTimezone = prefs.getString('cached_timezone') ?? TimezoneService.getCurrentTimezone();
-    await TimezoneService.setTimezone(userTimezone);
+      final prefs = await SharedPreferences.getInstance();
+      final userTimezone =
+          prefs.getString('cached_timezone') ??
+          TimezoneService.getCurrentTimezone();
+      await TimezoneService.setTimezone(userTimezone);
+    } catch (e) {
+      // Not fatal: times fall back to the device timezone.
+      debugPrint('⚠️ Timezone init failed: $e');
+    }
 
-    setState(() {
-      _isTimezoneLoaded = true;
-    });
+    if (!mounted) return;
+    setState(() => _isTimezoneLoaded = true);
 
     await _loadNotifications();
   }
 
   void _onScroll() {
-    if (_scrollController.position.pixels >=
-        _scrollController.position.maxScrollExtent - 200) {
+    if (!_scrollController.hasClients) return;
+    final pos = _scrollController.position;
+    if (pos.pixels >= pos.maxScrollExtent - 200) {
       _loadMoreNotifications();
     }
   }
@@ -390,136 +422,185 @@ class _NotificationScreenState extends State<NotificationScreen> {
   // TIME FORMATTING
   // ============================================
 
-  String _formatTime(String createdAt) {
-    try {
-      final utcDateTime = DateTime.parse(createdAt);
+  /// Parses a DB timestamp as UTC (a value without any timezone marker is
+  /// treated as UTC, not as device-local time).
+  DateTime? _parseUtc(String raw) {
+    final s = raw.trim();
+    if (s.isEmpty) return null;
+    final hasZone =
+        s.endsWith('Z') || RegExp(r'[+-]\d{2}(:?\d{2})?$').hasMatch(s);
+    return DateTime.tryParse(hasZone ? s : '${s}Z')?.toUtc();
+  }
 
-      final localDateTime = TimezoneService.utcToLocalDateTimeForDate(
-        '${utcDateTime.hour.toString().padLeft(2, '0')}:${utcDateTime.minute.toString().padLeft(2, '0')}:00',
-        utcDateTime,
-      );
+  String _formatTime(dynamic createdAt) {
+    final utc = _parseUtc(createdAt?.toString() ?? '');
+    if (utc == null) return '';
 
-      final now = DateTime.now();
-      final difference = now.difference(localDateTime);
+    // Relative time is an absolute difference between two instants, so it
+    // is correct in every timezone.
+    final difference = DateTime.now().toUtc().difference(utc);
 
-      if (difference.inDays > 7) {
-        return DateFormat('MMM dd, yyyy').format(localDateTime);
-      } else if (difference.inDays > 0) {
-        return '${difference.inDays}d ago';
-      } else if (difference.inHours > 0) {
-        return '${difference.inHours}h ago';
-      } else if (difference.inMinutes > 0) {
-        return '${difference.inMinutes}m ago';
-      } else {
-        return 'Just now';
+    if (difference.inDays > 7) {
+      DateTime shown;
+      try {
+        shown = TimezoneService.utcToLocalDateTimeForDate(
+          '${utc.hour.toString().padLeft(2, '0')}:${utc.minute.toString().padLeft(2, '0')}:00',
+          utc,
+        );
+      } catch (e) {
+        debugPrint('Error formatting time: $e');
+        shown = utc.toLocal();
       }
-    } catch (e) {
-      debugPrint('Error formatting time: $e');
-      return createdAt;
+      return DateFormat('MMM dd, yyyy').format(shown);
+    } else if (difference.inDays > 0) {
+      return '${difference.inDays}d ago';
+    } else if (difference.inHours > 0) {
+      return '${difference.inHours}h ago';
+    } else if (difference.inMinutes > 0) {
+      return '${difference.inMinutes}m ago';
     }
+    return 'Just now';
   }
 
   // ============================================
   // LOAD NOTIFICATIONS
   // ============================================
 
-  Future<void> _loadNotifications({bool refresh = false}) async {
-    if (!mounted) return;
+  /// [showLoader] false = silent refresh: the current list stays on screen
+  /// and only a snackbar is shown if the refresh fails.
+  Future<bool> _loadNotifications({bool showLoader = true}) async {
+    if (!mounted) return false;
 
-    setState(() {
-      _isLoading = true;
-      _hasError = false;
-      _currentPage = 0;
-      _hasMore = true;
-    });
+    final seq = ++_loadSeq;
+    final filter = _selectedFilter;
+    _fillTries = 0;
+
+    if (showLoader) {
+      setState(() {
+        _isLoading = true;
+        _hasError = false;
+        _hasMore = true;
+        _isLoadingMore = false;
+      });
+    }
 
     try {
       final user = supabase.auth.currentUser;
 
       if (user == null) {
-        if (!mounted) return;
+        if (!mounted || seq != _loadSeq) return false;
         setState(() {
           _hasError = true;
           _errorMessage = 'Please login to view notifications';
           _isLoading = false;
         });
-        return;
+        return false;
       }
 
       final result = await _notificationService.getNotificationsWithRole(
         userId: user.id,
-        role: widget.role!,
+        role: _role,
         limit: _pageSize,
-        unreadOnly: _selectedFilter == 'unread',
+        unreadOnly: filter == 'unread',
       );
 
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return false;
       setState(() {
-        _notifications = result;
+        _notifications = List<Map<String, dynamic>>.of(result);
         _isLoading = false;
-        _hasMore = result.length == _pageSize;
-        _currentPage = 1;
+        _hasError = false;
+        _isLoadingMore = false;
+        _hasMore = result.length >= _pageSize;
       });
+      _maybeFill();
+      return true;
     } catch (e) {
       debugPrint('❌ Error loading notifications: $e');
-      if (!mounted) return;
-      setState(() {
-        _hasError = true;
-        _errorMessage = 'Failed to load notifications: $e';
-        _isLoading = false;
-      });
+      if (!mounted || seq != _loadSeq) return false;
+
+      if (_notifications.isNotEmpty && !showLoader) {
+        // Keep what the user already sees.
+        setState(() => _isLoading = false);
+        _snack(
+          'Could not refresh notifications. Please try again.',
+          color: Colors.orange,
+        );
+      } else {
+        setState(() {
+          _hasError = true;
+          _errorMessage =
+              'Could not load notifications. Please check your connection and try again.';
+          _isLoading = false;
+        });
+      }
+      return false;
     }
   }
 
   Future<void> _loadMoreNotifications() async {
-    if (_isLoadingMore || !_hasMore || !mounted) return;
+    if (_isLoadingMore || !_hasMore || _isLoading || _hasError || !mounted) {
+      return;
+    }
 
-    setState(() {
-      _isLoadingMore = true;
-    });
+    final user = supabase.auth.currentUser;
+    if (user == null) return;
+
+    final seq = _loadSeq;
+    final filter = _selectedFilter;
+
+    setState(() => _isLoadingMore = true);
 
     try {
-      final user = supabase.auth.currentUser;
-      if (user == null) return;
+      final limit = _notifications.length + _pageSize;
 
-      final start = _currentPage * _pageSize;
-      final end = start + _pageSize - 1;
-
-      final allNotifications = await _notificationService.getNotificationsWithRole(
+      final all = await _notificationService.getNotificationsWithRole(
         userId: user.id,
-        role: widget.role!,
-        limit: end + 1,
+        role: _role,
+        limit: limit,
+        unreadOnly: filter == 'unread',
       );
 
-      if (!mounted) return;
+      // Filter changed / list reloaded while waiting -> drop this response.
+      if (!mounted || seq != _loadSeq) return;
 
-      if (allNotifications.length > _notifications.length) {
-        final newNotifications = allNotifications.sublist(_notifications.length);
-        setState(() {
-          _notifications.addAll(newNotifications);
-          _currentPage++;
-          _hasMore = newNotifications.length == _pageSize;
-        });
-      } else {
-        setState(() {
-          _hasMore = false;
-        });
-      }
+      // De-duplicate by id (never trust positions: items may have been read
+      // or deleted locally while this request was running).
+      final known = _notifications.map((n) => n['id']).toSet();
+      final fresh = all.where((n) => !known.contains(n['id'])).toList();
 
       setState(() {
-        _isLoadingMore = false;
+        _notifications.addAll(fresh);
+        _hasMore = all.length >= limit && fresh.isNotEmpty;
       });
     } catch (e) {
       debugPrint('Error loading more: $e');
-      if (!mounted) return;
-      setState(() {
-        _isLoadingMore = false;
-      });
+    } finally {
+      if (mounted) {
+        setState(() => _isLoadingMore = false);
+        _maybeFill();
+      }
     }
   }
 
+  /// The "Read" filter is applied on this device, so a page of 20 can contain
+  /// only a few read items. Keep loading (max 5 pages) until the list has
+  /// enough to scroll, otherwise "load more" could never be triggered.
+  void _maybeFill() {
+    if (!mounted ||
+        _selectedFilter != 'read' ||
+        !_hasMore ||
+        _isLoading ||
+        _isLoadingMore ||
+        _hasError) {
+      return;
+    }
+    if (_filteredNotifications.length >= 10 || _fillTries >= 5) return;
+    _fillTries++;
+    _loadMoreNotifications();
+  }
+
   Future<void> _refreshNotifications() async {
-    await _loadNotifications(refresh: true);
+    await _loadNotifications(showLoader: false);
   }
 
   List<Map<String, dynamic>> get _filteredNotifications {
@@ -531,116 +612,173 @@ class _NotificationScreenState extends State<NotificationScreen> {
     return _notifications;
   }
 
-  // ⚠️ FIX: the web-only Scrollbar needs an actual Scrollable (ListView)
-  // attached to _scrollController before it can paint. During loading /
-  // error / empty states, _buildNotificationList() returns a plain
-  // Center() with no ScrollPosition, which crashed the Scrollbar on web.
-  // This flag tells the web layout when it's safe to wrap the Scrollbar
-  // around the content.
+  // The web-only Scrollbar needs an actual Scrollable (ListView) attached to
+  // _scrollController before it can paint. Loading / error / empty states
+  // have no ListView, so the Scrollbar is only used when a real list exists.
   bool get _hasScrollableList =>
       !_isLoading && !_hasError && _filteredNotifications.isNotEmpty;
 
-  Future<void> _markAsRead(int id) async {
-    final success = await _notificationService.markAsRead(id);
+  // ============================================
+  // ACTIONS
+  // ============================================
 
-    if (success && mounted) {
-      setState(() {
-        final index = _notifications.indexWhere((n) => n['id'] == id);
-        if (index != -1) {
-          _notifications[index]['is_read'] = true;
-        }
-      });
+  Future<bool> _markAsRead(int id) async {
+    try {
+      final success = await _notificationService.markAsRead(id);
+
+      if (success && mounted) {
+        setState(() {
+          final index = _notifications.indexWhere((n) => n['id'] == id);
+          if (index != -1) {
+            _notifications[index]['is_read'] = true;
+          }
+        });
+        _markChanged();
+      }
+      return success;
+    } catch (e) {
+      debugPrint('❌ markAsRead failed: $e');
+      return false;
     }
   }
 
   Future<void> _markAllAsRead() async {
+    if (_bulkBusy) return;
     final user = supabase.auth.currentUser;
     if (user == null) return;
 
-    final success = await _notificationService.markAllAsRead(user.id);
+    _bulkBusy = true;
+    try {
+      final success = await _notificationService.markAllAsRead(user.id);
 
-    if (success && mounted) {
-      setState(() {
-        for (var notification in _notifications) {
-          notification['is_read'] = true;
-        }
-      });
+      if (!mounted) return;
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('All notifications marked as read'),
-          backgroundColor: Colors.green,
-          behavior: SnackBarBehavior.floating,
-          duration: Duration(seconds: 2),
-        ),
+      if (success) {
+        setState(() {
+          for (final notification in _notifications) {
+            notification['is_read'] = true;
+          }
+        });
+
+        _snack(
+          'All notifications marked as read',
+          color: Colors.green,
+          seconds: 2,
+        );
+
+        Navigator.of(context).pop(true);
+      } else {
+        _snack(
+          'Could not mark notifications as read. Please try again.',
+          color: Colors.red,
+        );
+      }
+    } catch (e) {
+      debugPrint('❌ markAllAsRead failed: $e');
+      _snack(
+        'Could not mark notifications as read. Please try again.',
+        color: Colors.red,
       );
-
-      Navigator.pop(context, true);
+    } finally {
+      _bulkBusy = false;
     }
   }
 
   Future<void> _clearAll() async {
     final user = supabase.auth.currentUser;
-    if (user == null) return;
+    if (user == null || !mounted || _bulkBusy) return;
 
-    if (!mounted) return;
-    showDialog(
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         backgroundColor: context.backgroundColor,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Text(
           'Clear All Notifications',
-          style: context.titleLarge.copyWith(
-            color: context.textColor,
-          ),
+          style: context.titleLarge.copyWith(color: context.textColor),
         ),
         content: Text(
           'Are you sure you want to clear all notifications? This action cannot be undone.',
-          style: context.bodyMedium.copyWith(
-            color: context.textColor,
-          ),
+          style: context.bodyMedium.copyWith(color: context.textColor),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
+            onPressed: () => Navigator.pop(dialogContext, false),
             child: const Text('Cancel'),
           ),
           TextButton(
-            onPressed: () async {
-              Navigator.pop(dialogContext);
-              final success = await _notificationService.clearAllNotifications(
-                user.id,
-              );
-              if (success && mounted) {
-                setState(() {
-                  _notifications = [];
-                });
-                Navigator.pop(context, true);
-              }
-            },
+            onPressed: () => Navigator.pop(dialogContext, true),
             style: TextButton.styleFrom(foregroundColor: Colors.red),
             child: const Text('Clear All'),
           ),
         ],
       ),
     );
+
+    if (confirmed != true || !mounted) return;
+
+    _bulkBusy = true;
+    try {
+      final success = await _notificationService.clearAllNotifications(user.id);
+      if (!mounted) return;
+
+      if (success) {
+        setState(() => _notifications = []);
+        Navigator.of(context).pop(true);
+      } else {
+        _snack(
+          'Could not clear notifications. Please try again.',
+          color: Colors.red,
+        );
+      }
+    } catch (e) {
+      debugPrint('❌ clearAll failed: $e');
+      _snack(
+        'Could not clear notifications. Please try again.',
+        color: Colors.red,
+      );
+    } finally {
+      _bulkBusy = false;
+    }
   }
 
-  Future<void> _deleteNotification(int id, int index) async {
-    final success = await _notificationService.deleteNotification(id);
-    if (success && mounted) {
-      setState(() {
-        _notifications.removeAt(index);
-      });
+  /// Called from Dismissible.onDismissed. The item is removed from the list
+  /// IMMEDIATELY (a dismissed Dismissible must not stay in the widget tree),
+  /// and put back if the server delete fails.
+  Future<void> _deleteNotification(Map<String, dynamic> notification) async {
+    final index = _notifications.indexWhere(
+      (n) => n['id'] == notification['id'],
+    );
+    if (index == -1) return;
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Notification deleted'),
-          backgroundColor: Colors.grey,
-          behavior: SnackBarBehavior.floating,
-          duration: Duration(seconds: 1),
-        ),
+    final id = _asInt(notification['id']);
+
+    setState(() => _notifications.removeAt(index));
+
+    var success = false;
+    if (id != null) {
+      try {
+        success = await _notificationService.deleteNotification(id);
+      } catch (e) {
+        debugPrint('❌ deleteNotification failed: $e');
+      }
+    }
+
+    if (!mounted) return;
+
+    if (success) {
+      _markChanged();
+      _snack('Notification deleted', color: Colors.grey, seconds: 1);
+    } else {
+      setState(() {
+        final at = index > _notifications.length
+            ? _notifications.length
+            : index;
+        _notifications.insert(at, notification);
+      });
+      _snack(
+        'Could not delete the notification. Please try again.',
+        color: Colors.red,
       );
     }
   }
@@ -649,108 +787,155 @@ class _NotificationScreenState extends State<NotificationScreen> {
   // NAVIGATION
   // ============================================
 
-  void _handleNotificationTap(Map<String, dynamic> notification) async {
-    final notificationId = notification['id'];
-    final wasUnread = notification['is_read'] == false;
-
-    if (wasUnread) {
-      await _markAsRead(notificationId);
+  Map<String, dynamic>? _dataOf(Map<String, dynamic> notification) {
+    final d = notification['data'];
+    if (d is Map) {
+      try {
+        return Map<String, dynamic>.from(d);
+      } catch (_) {
+        return null;
+      }
     }
+    return null;
+  }
 
-    if (!mounted) return;
+  String _seg(dynamic id) => Uri.encodeComponent(id.toString());
 
-    final type = notification['type'];
-    final data = notification['data'] as Map<String, dynamic>?;
-    final role = widget.role ?? 'customer';
+  /// Where a notification should take the user. `replace` = context.go.
+  ({String path, bool replace}) _targetFor(Map<String, dynamic> notification) {
+    final type = notification['type']?.toString();
+    final data = _dataOf(notification);
+    final role = _role;
+
+    String push(String p) => p;
 
     if (role == 'barber') {
       if (type == 'new_booking_assigned' || type == 'booking_reminder') {
-        final appointmentId = data?['appointmentId'] ?? data?['bookingId'];
-        if (appointmentId != null) {
-          await context.push('/barber/appointment/$appointmentId');
-        } else {
-          await context.push('/barber/appointments');
-        }
+        final id = data?['appointmentId'] ?? data?['bookingId'];
+        return (
+          path: id != null
+              ? '/barber/appointment/${_seg(id)}'
+              : '/barber/appointments',
+          replace: false,
+        );
       } else if (type == 'appointment_cancelled') {
-        await context.push('/barber/appointments');
+        return (path: '/barber/appointments', replace: false);
       } else if (type == 'appointment_reassigned') {
-        final appointmentId = data?['appointmentId'];
-        if (appointmentId != null) {
-          await context.push('/barber/appointment/$appointmentId');
-        } else {
-          await context.push('/barber/appointments');
-        }
+        final id = data?['appointmentId'];
+        return (
+          path: id != null
+              ? '/barber/appointment/${_seg(id)}'
+              : '/barber/appointments',
+          replace: false,
+        );
       } else if (type == 'leave_status_update') {
-        await context.push('/barber/leaves');
-      } else {
-        await context.push('/barber/dashboard');
+        return (path: '/barber/leaves', replace: false);
       }
-    } else if (role == 'owner') {
-      if (type == 'new_leave_request') {
-        await context.push('/owner/leaves');
-      } else if (type == 'new_follower') {
-        await context.push('/owner/salon');
-      } else if (type == 'new_review') {
-        await context.push('/owner/reviews');
-      } else if (type == 'new_booking') {
-        await context.push('/owner/bookings');
-      } else if (type == 'low_stock') {
-        await context.push('/owner/inventory');
-      } else if (type == 'daily_summary') {
-        await context.push('/owner');
-      } else if (type != null &&
-          (type.startsWith('subscription_') || type == 'salon_limit_exceeded')) {
-        // plan events -> owner dashboard (subscription tile is there)
-        context.go('/owner');
-        return;
-      } else {
-        await context.push('/owner');
-      }
-    } else {
-      if (type != null && type.startsWith('customer_pro_')) {
-        await context.push('/customer/pro');
-      } else if(type == 'appointment_confirmed' || type == 'booking_confirmed') {
-        final appointmentId = data?['appointment_id'] ?? data?['bookingId'];
-        if (appointmentId != null) {
-          await context.push('/customer/booking/$appointmentId');
-        } else {
-          await context.push('/customer/my-bookings');
-        }
-      } else if (type == 'vip_approved' || type == 'vip_pending' || type == 'vip_rejected') {
-        await context.push('/customer/vip-bookings');
-      } else if (type == 'special_offer') {
-        await context.push('/customer/offers');
-      } else if (type == 'booking_reminder') {
-        await context.push('/customer/my-bookings');
-      } else if (type == 'next_appointment_alert') {
-        await context.push('/customer/my-bookings');
-      } else if (type == 'appointment_cancelled' || type == 'appointment_moved' || type == 'appointment_reassigned') {
-        final appointmentId = data?['appointmentId'];
-        if (appointmentId != null) {
-          await context.push('/customer/booking/$appointmentId');
-        } else {
-          await context.push('/customer/my-bookings');
-        }
-      } else if (type == 'overflow_warning') {
-        await context.push('/customer/my-bookings');
-      } else if (type == 'review_reminder') {
-        await context.push('/customer/reviews');
-      } else if (type == 'loyalty_points') {
-        await context.push('/customer/loyalty');
-      } else if (type == 'waiting_list_available') {
-        await context.push('/customer/waiting-list');
-      } else {
-        final actionUrl = notification['action_url'];
-        if (actionUrl != null && actionUrl.isNotEmpty) {
-          await context.push(actionUrl);
-        } else {
-          await context.push('/customer/my-bookings');
-        }
-      }
+      return (path: '/barber/dashboard', replace: false);
     }
 
-    if (mounted && wasUnread) {
-      Navigator.pop(context, true);
+    if (role == 'owner') {
+      if (type == 'new_leave_request') {
+        return (path: '/owner/leaves', replace: false);
+      } else if (type == 'new_follower') {
+        return (path: '/owner/salon', replace: false);
+      } else if (type == 'new_review') {
+        return (path: '/owner/reviews', replace: false);
+      } else if (type == 'new_booking') {
+        return (path: '/owner/bookings', replace: false);
+      } else if (type == 'low_stock') {
+        return (path: '/owner/inventory', replace: false);
+      } else if (type == 'daily_summary') {
+        return (path: push('/owner'), replace: false);
+      } else if (type != null &&
+          (type.startsWith('subscription_') ||
+              type == 'salon_limit_exceeded')) {
+        // plan events -> owner dashboard (subscription tile is there)
+        return (path: '/owner', replace: true);
+      }
+      return (path: '/owner', replace: false);
+    }
+
+    // customer
+    if (type != null && type.startsWith('customer_pro_')) {
+      return (path: '/customer/pro', replace: false);
+    } else if (type == 'appointment_confirmed' || type == 'booking_confirmed') {
+      final id = data?['appointment_id'] ?? data?['bookingId'];
+      return (
+        path: id != null
+            ? '/customer/booking/${_seg(id)}'
+            : '/customer/my-bookings',
+        replace: false,
+      );
+    } else if (type == 'vip_approved' ||
+        type == 'vip_pending' ||
+        type == 'vip_rejected') {
+      return (path: '/customer/vip-bookings', replace: false);
+    } else if (type == 'special_offer') {
+      return (path: '/customer/offers', replace: false);
+    } else if (type == 'booking_reminder' || type == 'next_appointment_alert') {
+      return (path: '/customer/my-bookings', replace: false);
+    } else if (type == 'appointment_cancelled' ||
+        type == 'appointment_moved' ||
+        type == 'appointment_reassigned') {
+      final id = data?['appointmentId'];
+      return (
+        path: id != null
+            ? '/customer/booking/${_seg(id)}'
+            : '/customer/my-bookings',
+        replace: false,
+      );
+    } else if (type == 'overflow_warning') {
+      return (path: '/customer/my-bookings', replace: false);
+    } else if (type == 'review_reminder') {
+      return (path: '/customer/reviews', replace: false);
+    } else if (type == 'loyalty_points') {
+      return (path: '/customer/loyalty', replace: false);
+    } else if (type == 'waiting_list_available') {
+      return (path: '/customer/waiting-list', replace: false);
+    }
+
+    // Unknown type: only app-internal paths are followed.
+    final actionUrl = notification['action_url']?.toString().trim() ?? '';
+    if (actionUrl.startsWith('/') && !actionUrl.startsWith('//')) {
+      return (path: actionUrl, replace: false);
+    }
+    return (path: '/customer/my-bookings', replace: false);
+  }
+
+  Future<void> _handleNotificationTap(Map<String, dynamic> notification) async {
+    if (_navigating) return;
+    _navigating = true;
+
+    try {
+      final notificationId = _asInt(notification['id']);
+      final wasUnread = notification['is_read'] == false;
+
+      if (wasUnread && notificationId != null) {
+        await _markAsRead(notificationId);
+      }
+
+      if (!mounted) return;
+
+      final target = _targetFor(notification);
+
+      try {
+        if (target.replace) {
+          context.go(target.path);
+          return;
+        }
+        await context.push(target.path);
+      } catch (e) {
+        debugPrint('❌ Notification navigation failed: $e');
+        _snack('Could not open this notification.', color: Colors.red);
+        return;
+      }
+
+      if (mounted && wasUnread) {
+        Navigator.of(context).pop(true);
+      }
+    } finally {
+      _navigating = false;
     }
   }
 
@@ -759,18 +944,18 @@ class _NotificationScreenState extends State<NotificationScreen> {
   // ============================================
 
   String _getTitle() {
-    switch (widget.role) {
+    switch (_role) {
       case 'barber':
-        return 'Barber Notifications';
+        return 'Employee Notifications';
       case 'owner':
-        return 'Owner Notifications';
+        return 'Business Owner Notifications';
       default:
         return 'Notifications';
     }
   }
 
   Color _getAppBarColor() {
-    switch (widget.role) {
+    switch (_role) {
       case 'barber':
         return Colors.blue;
       case 'owner':
@@ -780,7 +965,23 @@ class _NotificationScreenState extends State<NotificationScreen> {
     }
   }
 
-  IconData _getNotificationIcon(String? type) {
+  /// 'approved' | 'rejected' | 'other' for leave_status_update notifications.
+  String _leaveStatus(Map<String, dynamic> n) {
+    final data = _dataOf(n);
+    final text =
+        '${data?['status'] ?? ''} ${n['title'] ?? ''} ${n['body'] ?? ''}'
+            .toLowerCase();
+    if (text.contains('approv')) return 'approved';
+    if (text.contains('reject') ||
+        text.contains('declin') ||
+        text.contains('denied')) {
+      return 'rejected';
+    }
+    return 'other';
+  }
+
+  IconData _getNotificationIcon(Map<String, dynamic> n) {
+    final type = n['type']?.toString();
     switch (type) {
       case 'appointment_confirmed':
       case 'booking_confirmed':
@@ -799,14 +1000,29 @@ class _NotificationScreenState extends State<NotificationScreen> {
         return Icons.notifications_active;
       case 'appointment_cancelled':
         return Icons.cancel;
+      case 'appointment_moved':
+        return Icons.update;
+      case 'appointment_reassigned':
+        return Icons.swap_horiz;
       case 'overflow_warning':
         return Icons.warning_amber;
+      case 'review_reminder':
+        return Icons.rate_review;
+      case 'loyalty_points':
+        return Icons.loyalty;
       case 'new_booking_assigned':
         return Icons.assignment_add;
       case 'new_leave_request':
         return Icons.event_busy;
       case 'leave_status_update':
-        return type!.contains('approved') ? Icons.check_circle : Icons.cancel;
+        switch (_leaveStatus(n)) {
+          case 'approved':
+            return Icons.check_circle;
+          case 'rejected':
+            return Icons.cancel;
+          default:
+            return Icons.event_available;
+        }
       case 'new_follower':
         return Icons.person_add;
       case 'new_review':
@@ -833,13 +1049,14 @@ class _NotificationScreenState extends State<NotificationScreen> {
       case 'customer_pro_payment_issue':
         return Icons.credit_card_off;
       case 'salon_limit_exceeded':
-        return Icons.store;      
+        return Icons.store;
       default:
         return Icons.notifications;
     }
   }
 
-  Color _getNotificationColor(String? type) {
+  Color _getNotificationColor(Map<String, dynamic> n) {
+    final type = n['type']?.toString();
     switch (type) {
       case 'appointment_confirmed':
       case 'booking_confirmed':
@@ -858,14 +1075,28 @@ class _NotificationScreenState extends State<NotificationScreen> {
         return Colors.orange;
       case 'appointment_cancelled':
         return Colors.red;
+      case 'appointment_moved':
+      case 'appointment_reassigned':
+        return Colors.blue;
       case 'overflow_warning':
         return Colors.orange;
+      case 'review_reminder':
+        return Colors.amber;
+      case 'loyalty_points':
+        return Colors.teal;
       case 'new_booking_assigned':
         return Colors.purple;
       case 'new_leave_request':
         return Colors.indigo;
       case 'leave_status_update':
-        return Colors.green;
+        switch (_leaveStatus(n)) {
+          case 'approved':
+            return Colors.green;
+          case 'rejected':
+            return Colors.red;
+          default:
+            return Colors.orange;
+        }
       case 'new_follower':
         return Colors.teal;
       case 'new_review':
@@ -905,32 +1136,29 @@ class _NotificationScreenState extends State<NotificationScreen> {
   }
 
   String _getEmptySubMessage() {
-    switch (widget.role) {
+    switch (_role) {
       case 'barber':
         return 'You will see notifications about new bookings and schedule updates here';
       case 'owner':
-        return 'You will see notifications about salon activity, reviews, and requests here';
+        return 'You will see notifications about business activity, reviews, and requests here';
       default:
         return 'When you get notifications, they will appear here';
     }
   }
 
   // ============================================
-  // ✅ SAFE CENTERED CONTENT (fixes RenderFlex overflow)
+  // SAFE CENTERED CONTENT (no RenderFlex overflow)
   // ============================================
-  // ⚠️ FIX: Loading / error / empty states used a plain Center(child:
-  // Column(...)) with fixed-size content (icons + spacing + text). When
-  // the available height shrinks (e.g. narrow browser window, small
-  // Expanded region on web), that fixed content no longer fits and
-  // Flutter throws "A RenderFlex overflowed by N pixels on the bottom."
-  // This wrapper makes that content scrollable instead: if there's
-  // enough room it still looks perfectly centered, but if there isn't,
-  // it scrolls rather than overflowing.
+  // Loading / error / empty states are scrollable: if there is enough room
+  // the content is centered, otherwise it scrolls instead of overflowing.
+  // Always-scrollable so pull-to-refresh also works on these states.
   Widget _safeCenteredContent(Widget child) {
     return LayoutBuilder(
       builder: (context, constraints) {
         return SingleChildScrollView(
-          physics: const ClampingScrollPhysics(),
+          physics: const AlwaysScrollableScrollPhysics(
+            parent: ClampingScrollPhysics(),
+          ),
           child: ConstrainedBox(
             constraints: BoxConstraints(
               minHeight: constraints.maxHeight.isFinite
@@ -945,304 +1173,228 @@ class _NotificationScreenState extends State<NotificationScreen> {
   }
 
   // ============================================
-  // ✅ MAIN BUILD
+  // MAIN BUILD
   // ============================================
 
   @override
   Widget build(BuildContext context) {
     final isDark = context.isDarkMode;
-    final isWeb = _isWeb;
-
-    _checkScreenSize();
-
-    if (!_isTimezoneLoaded) {
-      return Scaffold(
-        backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
-        appBar: AppBar(
-          title: Text(
-            _getTitle(),
-            style: const TextStyle(fontWeight: FontWeight.bold),
-          ),
-          backgroundColor: _getAppBarColor(),
-          foregroundColor: Colors.white,
-          elevation: 0,
-          leading: IconButton(
-            icon: const Icon(Icons.arrow_back, color: Colors.white),
-            onPressed: () => Navigator.pop(context),
-            tooltip: 'Back',
-          ),
-        ),
-        body: _safeCenteredContent(
-          const Column(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              CircularProgressIndicator(color: AppTheme.primary),
-              SizedBox(height: 16),
-              Text('Loading timezone...'),
-            ],
-          ),
-        ),
-      );
-    }
+    final isWeb = MediaQuery.sizeOf(context).width > 800;
 
     final unreadCount = _notifications
         .where((n) => n['is_read'] == false)
         .length;
 
-    return Scaffold(
-      backgroundColor: isDark ? const Color(0xFF121212) : Colors.grey[50],
-      appBar: AppBar(
-        title: Row(
-          children: [
-            Text(
-              _getTitle(),
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                color: Colors.white,
-              ),
-            ),
-            if (unreadCount > 0) ...[
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                  color: Colors.red,
-                  borderRadius: BorderRadius.circular(20),
-                ),
+    return PopScope(
+      // When something changed, the system back button also returns `true`
+      // so the previous screen can refresh its badge.
+      canPop: !_changed,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) Navigator.of(context).pop(true);
+      },
+      child: Scaffold(
+        backgroundColor: isDark ? const Color(0xFF121212) : Colors.grey[50],
+        appBar: AppBar(
+          title: Row(
+            children: [
+              Flexible(
                 child: Text(
-                  '$unreadCount',
+                  _getTitle(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                    fontSize: 12,
                     fontWeight: FontWeight.bold,
                     color: Colors.white,
                   ),
                 ),
               ),
-            ],
-          ],
-        ),
-        backgroundColor: _getAppBarColor(),
-        foregroundColor: Colors.white,
-        elevation: 0,
-        centerTitle: isWeb,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back, color: Colors.white),
-          onPressed: () => Navigator.pop(context),
-          tooltip: 'Back',
-        ),
-        actions: [
-          if (_notifications.isNotEmpty) ...[
-            PopupMenuButton<String>(
-              icon: const Icon(Icons.more_vert, color: Colors.white),
-              onSelected: (value) {
-                if (value == 'mark_all_read') {
-                  _markAllAsRead();
-                } else if (value == 'clear_all') {
-                  _clearAll();
-                }
-              },
-              itemBuilder: (context) => [
-                const PopupMenuItem(
-                  value: 'mark_all_read',
-                  child: Row(
-                    children: [
-                      Icon(Icons.done_all, size: 20),
-                      SizedBox(width: 12),
-                      Text('Mark all as read'),
-                    ],
+              if (unreadCount > 0) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
                   ),
-                ),
-                const PopupMenuItem(
-                  value: 'clear_all',
-                  child: Row(
-                    children: [
-                      Icon(Icons.delete_sweep, size: 20, color: Colors.red),
-                      SizedBox(width: 12),
-                      Text('Clear all', style: TextStyle(color: Colors.red)),
-                    ],
+                  decoration: BoxDecoration(
+                    color: Colors.red,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(
+                    '$unreadCount',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                    ),
                   ),
                 ),
               ],
-            ),
-          ],
-        ],
-      ),
-      body: SafeArea(
-        child: isWeb
-            ? _buildWebLayout(isDark)
-            : _buildMobileLayout(isDark),
-      ),
-    );
-  }
-
-  // ============================================
-  // ✅ WEB LAYOUT
-  // ============================================
-
-  Widget _buildWebLayout(bool isDark) {
-    return Center(
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 800),
-        child: Column(
-          children: [
-            // Permission Card
-            if (_showPermissionCard && !_hasPermission)
-              PermissionCard(
-                onEnable: () => _enableNotifications(action: 'notification'),
-                onNotNow: _handleNotNow,
-                title: _permissionManager.getPermissionCardTitle(action: 'notification'),
-                message: _permissionManager.getPermissionCardMessage(action: 'notification'),
-                compact: true,
-                iconEmoji: _permissionManager.getPermissionCardIcon(action: 'notification'),
-              ),
-
-            // Filter Bar
-            Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 12,
-              ),
-              decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-                border: Border(
-                  bottom: BorderSide(
-                    color: isDark ? Colors.grey[800]! : Colors.grey[200]!,
-                  ),
-                ),
-              ),
-              child: Row(
-                children: [
-                  _buildFilterChip('All', 'all', isDark),
-                  const SizedBox(width: 8),
-                  _buildFilterChip('Unread', 'unread', isDark),
-                  const SizedBox(width: 8),
-                  _buildFilterChip('Read', 'read', isDark),
-                  const Spacer(),
-                  if (_filteredNotifications.isEmpty &&
-                      _selectedFilter != 'all')
-                    Text(
-                      'No results',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: isDark ? Colors.white70 : Colors.grey[500],
-                      ),
+            ],
+          ),
+          backgroundColor: _getAppBarColor(),
+          foregroundColor: Colors.white,
+          elevation: 0,
+          centerTitle: isWeb,
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back, color: Colors.white),
+            onPressed: _goBack,
+            tooltip: 'Back',
+          ),
+          actions: [
+            if (_notifications.isNotEmpty)
+              PopupMenuButton<String>(
+                icon: const Icon(Icons.more_vert, color: Colors.white),
+                onSelected: (value) {
+                  if (value == 'mark_all_read') {
+                    _markAllAsRead();
+                  } else if (value == 'clear_all') {
+                    _clearAll();
+                  }
+                },
+                itemBuilder: (context) => [
+                  const PopupMenuItem(
+                    value: 'mark_all_read',
+                    child: Row(
+                      children: [
+                        Icon(Icons.done_all, size: 20),
+                        SizedBox(width: 12),
+                        Text('Mark all as read'),
+                      ],
                     ),
+                  ),
+                  const PopupMenuItem(
+                    value: 'clear_all',
+                    child: Row(
+                      children: [
+                        Icon(Icons.delete_sweep, size: 20, color: Colors.red),
+                        SizedBox(width: 12),
+                        Text('Clear all', style: TextStyle(color: Colors.red)),
+                      ],
+                    ),
+                  ),
                 ],
               ),
-            ),
-
-            // ⚠️ FIX: only wrap with Scrollbar when there's an actual
-            // ListView attached to _scrollController (i.e. notifications
-            // have finished loading and there's something to show). During
-            // loading / error / empty states there is no ScrollPosition
-            // for the Scrollbar to attach to, which was crashing the web
-            // build with "ScrollController has no ScrollPosition attached".
-            Expanded(
-              child: RefreshIndicator(
-                onRefresh: _refreshNotifications,
-                color: _getAppBarColor(),
-                child: _hasScrollableList
-                    ? Scrollbar(
-                        controller: _scrollController,
-                        thumbVisibility: true,
-                        trackVisibility: true,
-                        thickness: 8.0,
-                        radius: const Radius.circular(10),
-                        scrollbarOrientation: ScrollbarOrientation.right,
-                        child: _buildNotificationList(
-                          isDark,
-                          controller: _scrollController,
-                        ),
-                      )
-                    : _buildNotificationList(
-                        isDark,
-                        controller: _scrollController,
-                      ),
-              ),
-            ),
           ],
+        ),
+        body: SafeArea(
+          child: !_isTimezoneLoaded
+              ? _safeCenteredContent(
+                  const Column(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      CircularProgressIndicator(color: AppTheme.primary),
+                      SizedBox(height: 16),
+                      Text('Loading...'),
+                    ],
+                  ),
+                )
+              : _buildBody(isDark, isWeb),
         ),
       ),
     );
   }
 
   // ============================================
-  // ✅ MOBILE LAYOUT
+  // BODY (shared by web + mobile)
   // ============================================
 
-  Widget _buildMobileLayout(bool isDark) {
-    return Column(
+  Widget _buildBody(bool isDark, bool isWeb) {
+    final list = _buildNotificationList(isDark, controller: _scrollController);
+
+    final content = Column(
       children: [
         // Permission Card
         if (_showPermissionCard && !_hasPermission)
           PermissionCard(
             onEnable: () => _enableNotifications(action: 'notification'),
             onNotNow: _handleNotNow,
-            title: _permissionManager.getPermissionCardTitle(action: 'notification'),
-            message: _permissionManager.getPermissionCardMessage(action: 'notification'),
+            title: _permissionManager.getPermissionCardTitle(
+              action: 'notification',
+            ),
+            message: _permissionManager.getPermissionCardMessage(
+              action: 'notification',
+            ),
             compact: true,
-            iconEmoji: _permissionManager.getPermissionCardIcon(action: 'notification'),
-          ),
-
-        // Filter Bar
-        Container(
-          padding: const EdgeInsets.symmetric(
-            horizontal: 16,
-            vertical: 12,
-          ),
-          decoration: BoxDecoration(
-            color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-            border: Border(
-              bottom: BorderSide(
-                color: isDark ? Colors.grey[800]! : Colors.grey[200]!,
-              ),
+            iconEmoji: _permissionManager.getPermissionCardIcon(
+              action: 'notification',
             ),
           ),
-          child: Row(
-            children: [
-              _buildFilterChip('All', 'all', isDark),
-              const SizedBox(width: 8),
-              _buildFilterChip('Unread', 'unread', isDark),
-              const SizedBox(width: 8),
-              _buildFilterChip('Read', 'read', isDark),
-              const Spacer(),
-              if (_filteredNotifications.isEmpty &&
-                  _selectedFilter != 'all')
-                Text(
-                  'No results',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: isDark ? Colors.white70 : Colors.grey[500],
-                  ),
-                ),
-            ],
-          ),
-        ),
 
-        // Notifications List (mobile has no Scrollbar, so this path is
-        // unaffected by the web fix above)
+        _buildFilterBar(isDark),
+
         Expanded(
           child: RefreshIndicator(
             onRefresh: _refreshNotifications,
             color: _getAppBarColor(),
-            child: _buildNotificationList(
-              isDark,
-              controller: _scrollController,
-            ),
+            child: (isWeb && _hasScrollableList)
+                ? Scrollbar(
+                    controller: _scrollController,
+                    thumbVisibility: true,
+                    trackVisibility: true,
+                    thickness: 8.0,
+                    radius: const Radius.circular(10),
+                    scrollbarOrientation: ScrollbarOrientation.right,
+                    child: list,
+                  )
+                : list,
           ),
         ),
       ],
     );
+
+    if (!isWeb) return content;
+
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 800),
+        child: content,
+      ),
+    );
+  }
+
+  Widget _buildFilterBar(bool isDark) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
+        border: Border(
+          bottom: BorderSide(
+            color: isDark ? Colors.grey[800]! : Colors.grey[200]!,
+          ),
+        ),
+      ),
+      child: Row(
+        children: [
+          _buildFilterChip('All', 'all', isDark),
+          const SizedBox(width: 8),
+          _buildFilterChip('Unread', 'unread', isDark),
+          const SizedBox(width: 8),
+          _buildFilterChip('Read', 'read', isDark),
+          const Spacer(),
+          if (!_isLoading &&
+              !_hasError &&
+              _filteredNotifications.isEmpty &&
+              _selectedFilter != 'all')
+            Text(
+              'No results',
+              style: TextStyle(
+                fontSize: 12,
+                color: isDark ? Colors.white70 : Colors.grey[500],
+              ),
+            ),
+        ],
+      ),
+    );
   }
 
   // ============================================
-  // ✅ NOTIFICATION LIST
+  // NOTIFICATION LIST
   // ============================================
 
   Widget _buildNotificationList(
     bool isDark, {
-    required ScrollController controller,  // ✅ REQUIRED
+    required ScrollController controller,
   }) {
     if (_isLoading) {
       return _safeCenteredContent(
@@ -1264,7 +1416,11 @@ class _NotificationScreenState extends State<NotificationScreen> {
           mainAxisSize: MainAxisSize.min,
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(Icons.error_outline, size: 64, color: isDark ? Colors.white70 : Colors.grey[400]),
+            Icon(
+              Icons.error_outline,
+              size: 64,
+              color: isDark ? Colors.white70 : Colors.grey[400],
+            ),
             const SizedBox(height: 16),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 32),
@@ -1278,9 +1434,10 @@ class _NotificationScreenState extends State<NotificationScreen> {
             ),
             const SizedBox(height: 24),
             ElevatedButton(
-              onPressed: _loadNotifications,
+              onPressed: () => _loadNotifications(),
               style: ElevatedButton.styleFrom(
                 backgroundColor: _getAppBarColor(),
+                foregroundColor: Colors.white,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),
                 ),
@@ -1336,7 +1493,15 @@ class _NotificationScreenState extends State<NotificationScreen> {
       );
     }
 
-    if (_filteredNotifications.isEmpty) {
+    final items = _filteredNotifications;
+
+    if (items.isEmpty) {
+      // e.g. "Read" filter while the loaded pages are still all unread.
+      if (_isLoadingMore || (_hasMore && _selectedFilter == 'read')) {
+        return _safeCenteredContent(
+          const CircularProgressIndicator(color: AppTheme.primary),
+        );
+      }
       return _safeCenteredContent(
         Column(
           mainAxisSize: MainAxisSize.min,
@@ -1361,19 +1526,18 @@ class _NotificationScreenState extends State<NotificationScreen> {
       );
     }
 
-    // ✅ FIXED: ListView with controller
     return ListView.builder(
-      controller: controller,  // ✅ USE CONTROLLER
-      physics: const BouncingScrollPhysics(),
+      controller: controller,
+      // Always scrollable so pull-to-refresh works even with few items.
+      physics: const AlwaysScrollableScrollPhysics(
+        parent: BouncingScrollPhysics(),
+      ),
       padding: const EdgeInsets.symmetric(vertical: 8),
-      itemCount:
-          _filteredNotifications.length +
-          (_isLoadingMore ? 1 : 0),
+      itemCount: items.length + (_isLoadingMore ? 1 : 0),
       itemBuilder: (context, index) {
-        if (index == _filteredNotifications.length &&
-            _isLoadingMore) {
-          return Padding(
-            padding: const EdgeInsets.all(16),
+        if (index == items.length) {
+          return const Padding(
+            padding: EdgeInsets.all(16),
             child: Center(
               child: SizedBox(
                 width: 24,
@@ -1387,17 +1551,16 @@ class _NotificationScreenState extends State<NotificationScreen> {
           );
         }
 
-        final notification = _filteredNotifications[index];
-        final originalIndex = _notifications.indexWhere(
-          (n) => n['id'] == notification['id'],
-        );
+        final notification = items[index];
         final isUnread = notification['is_read'] == false;
-        final icon = _getNotificationIcon(notification['type']);
-        final iconColor = _getNotificationColor(notification['type']);
+        final icon = _getNotificationIcon(notification);
+        final iconColor = _getNotificationColor(notification);
         final timeAgo = _formatTime(notification['created_at']);
+        final title = (notification['title'] ?? 'Notification').toString();
+        final body = (notification['body'] ?? '').toString();
 
         return Dismissible(
-          key: Key(notification['id'].toString()),
+          key: ValueKey('notification_${notification['id']}'),
           direction: DismissDirection.endToStart,
           background: Container(
             alignment: Alignment.centerRight,
@@ -1406,19 +1569,11 @@ class _NotificationScreenState extends State<NotificationScreen> {
               color: Colors.red,
               borderRadius: BorderRadius.circular(12),
             ),
-            child: const Icon(
-              Icons.delete,
-              color: Colors.white,
-            ),
+            child: const Icon(Icons.delete, color: Colors.white),
           ),
-          onDismissed: (direction) {
-            _deleteNotification(notification['id'], originalIndex);
-          },
+          onDismissed: (direction) => _deleteNotification(notification),
           child: Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: 16,
-              vertical: 4,
-            ),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
             child: Material(
               color: Colors.transparent,
               child: InkWell(
@@ -1433,7 +1588,9 @@ class _NotificationScreenState extends State<NotificationScreen> {
                     borderRadius: BorderRadius.circular(12),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withValues(alpha: isDark ? 0.2 : 0.05),
+                        color: Colors.black.withValues(
+                          alpha: isDark ? 0.2 : 0.05,
+                        ),
                         blurRadius: 4,
                         offset: const Offset(0, 1),
                       ),
@@ -1454,47 +1611,52 @@ class _NotificationScreenState extends State<NotificationScreen> {
                           color: iconColor.withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(12),
                         ),
-                        child: Icon(
-                          icon,
-                          color: iconColor,
-                          size: 24,
-                        ),
+                        child: Icon(icon, color: iconColor, size: 24),
                       ),
                       const SizedBox(width: 12),
-
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Expanded(
                                   child: Text(
-                                    notification['title'] ?? 'Notification',
+                                    title,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
                                       fontSize: 15,
                                       fontWeight: isUnread
                                           ? FontWeight.bold
                                           : FontWeight.w500,
-                                      color: isDark ? Colors.white : Colors.grey[800],
+                                      color: isDark
+                                          ? Colors.white
+                                          : Colors.grey[800],
                                     ),
                                   ),
                                 ),
+                                const SizedBox(width: 8),
                                 Text(
                                   timeAgo,
                                   style: TextStyle(
                                     fontSize: 11,
-                                    color: isDark ? Colors.white70 : Colors.grey[500],
+                                    color: isDark
+                                        ? Colors.white70
+                                        : Colors.grey[500],
                                   ),
                                 ),
                               ],
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              notification['body'] ?? '',
+                              body,
                               style: TextStyle(
                                 fontSize: 13,
-                                color: isDark ? Colors.white60 : Colors.grey[600],
+                                color: isDark
+                                    ? Colors.white60
+                                    : Colors.grey[600],
                                 height: 1.3,
                               ),
                               maxLines: 2,
@@ -1503,12 +1665,11 @@ class _NotificationScreenState extends State<NotificationScreen> {
                           ],
                         ),
                       ),
-
                       if (isUnread)
                         Container(
                           width: 8,
                           height: 8,
-                          margin: const EdgeInsets.only(top: 4),
+                          margin: const EdgeInsets.only(top: 4, left: 8),
                           decoration: const BoxDecoration(
                             color: AppTheme.primary,
                             shape: BoxShape.circle,
@@ -1526,7 +1687,7 @@ class _NotificationScreenState extends State<NotificationScreen> {
   }
 
   // ============================================
-  // ✅ FILTER CHIP
+  // FILTER CHIP
   // ============================================
 
   Widget _buildFilterChip(String label, String value, bool isDark) {
@@ -1545,10 +1706,20 @@ class _NotificationScreenState extends State<NotificationScreen> {
       ),
       selected: isSelected,
       onSelected: (selected) {
-        setState(() {
-          _selectedFilter = value;
+        if (value == _selectedFilter) return;
+
+        // "Unread" is filtered on the server, "All"/"Read" on the device:
+        // only switching to/from "Unread" needs a new request.
+        final needsReload = value == 'unread' || _selectedFilter == 'unread';
+
+        setState(() => _selectedFilter = value);
+
+        if (needsReload) {
           _loadNotifications();
-        });
+        } else {
+          _fillTries = 0;
+          _maybeFill();
+        }
       },
       selectedColor: appBarColor.withValues(alpha: 0.1),
       checkmarkColor: appBarColor,

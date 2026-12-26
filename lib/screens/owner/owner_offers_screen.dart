@@ -9,6 +9,14 @@ import '../../extensions/context_extensions.dart';
 import '../../theme/app_theme.dart';
 import 'package:flutter_application_1/widgets/offer_rules_ui.dart';
 
+/// Error whose message is safe to show to the user.
+class _OffersError implements Exception {
+  final String message;
+  const _OffersError(this.message);
+  @override
+  String toString() => message;
+}
+
 class OwnerOffersScreen extends StatefulWidget {
   final String? salonId;
 
@@ -26,10 +34,10 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
   final supabase = Supabase.instance.client;
   final CurrencyService _currencyService = CurrencyService.instance;
 
-  // ✅ Currency — DB → timezone-derived → LKR fallback
+  // Currency: DB -> timezone-derived -> LKR fallback
   String _salonCurrencyCode = '';
 
-  // ✅ Salon timezone
+  // Business timezone
   String _salonTimezone = '';
 
   List<Map<String, dynamic>> _offers = [];
@@ -40,6 +48,9 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
   int? _currentSalonId;
   String? _currentSalonName;
 
+  // Stale-response guard
+  int _loadSeq = 0;
+
   // Scroll
   final ScrollController _scrollController = ScrollController();
   bool _showFloatingButton = true;
@@ -48,8 +59,8 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
   String userTimezone = '';
   bool _isTimezoneLoaded = false;
 
-  late bool _isDark;
-  late bool _isWeb;
+  bool _isDark = false;
+  bool _isWeb = false;
 
   // Tab controller
   late TabController _tabController;
@@ -61,8 +72,8 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
   int _inactiveCount = 0;
 
   bool _isProcessing = false;
+  bool _navigating = false;
 
-  // ✅ Effective currency getter
   String get _effectiveCurrencyCode {
     if (_salonCurrencyCode.isNotEmpty) {
       return _salonCurrencyCode;
@@ -73,7 +84,6 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
     return 'LKR';
   }
 
-  // ✅ Currency symbol
   String get _salonCurrencySymbol =>
       _currencyService.getSymbol(_effectiveCurrencyCode);
 
@@ -90,13 +100,6 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
   }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _isDark = context.isDarkMode;
-    _isWeb = context.isWeb;
-  }
-
-  @override
   void dispose() {
     _scrollController.dispose();
     _tabController.removeListener(_onTabChanged);
@@ -104,9 +107,38 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
     super.dispose();
   }
 
-  String _shortError(Object e) {
-    final s = e.toString();
-    return s.length > 100 ? s.substring(0, 100) : s;
+  // ============================================
+  // SMALL HELPERS
+  // ============================================
+  int? _asInt(dynamic v) {
+    if (v is int) return v;
+    if (v is num) return v.toInt();
+    if (v is String) return int.tryParse(v);
+    return null;
+  }
+
+  String _fmtNum(dynamic v) {
+    if (v is num && v == v.roundToDouble()) return v.toInt().toString();
+    return '${v ?? 0}';
+  }
+
+  void _snack(String message, {bool error = true}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message, style: const TextStyle(color: Colors.white)),
+          backgroundColor: error ? Colors.red : Colors.green,
+          behavior: SnackBarBehavior.floating,
+          duration: Duration(seconds: error ? 4 : 2),
+        ),
+      );
+  }
+
+  String _friendlyError(Object e, String action) {
+    if (e is _OffersError) return e.message;
+    return 'Could not $action. Please check your connection and try again.';
   }
 
   String _formatPrice(dynamic amount) {
@@ -118,12 +150,15 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
   }
 
   Future<void> _initializeTimezone() async {
-    await TimezoneService.initialize();
-
-    final prefs = await SharedPreferences.getInstance();
-
-    userTimezone = prefs.getString(TimezoneService.kUserTimezone) ??
-        TimezoneService.getCurrentTimezone();
+    try {
+      await TimezoneService.initialize();
+      final prefs = await SharedPreferences.getInstance();
+      userTimezone =
+          prefs.getString(TimezoneService.kUserTimezone) ??
+          TimezoneService.getCurrentTimezone();
+    } catch (e) {
+      debugPrint('Timezone init failed: $e');
+    }
 
     if (userTimezone.isEmpty) {
       userTimezone = _kDefaultSalonTimezone;
@@ -139,28 +174,19 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
   }
 
   // ============================================
-  // ✅ DATE HELPERS (DATE columns — no timezone)
+  // DATE HELPERS (DATE columns - no timezone)
   // ============================================
 
-  /// ✅ Offers use DATE columns — no timezone conversion
-  DateTime _parseDateOnly(String dateStr) {
-    try {
-      final parsed = DateTime.parse(dateStr);
-      return DateTime(parsed.year, parsed.month, parsed.day);
-    } catch (e) {
-      debugPrint('❌ Error parsing date: $e');
-      final now = DateTime.now();
-      return DateTime(now.year, now.month, now.day);
-    }
+  DateTime? _tryParseDateOnly(String dateStr) {
+    final parsed = DateTime.tryParse(dateStr);
+    if (parsed == null) return null;
+    return DateTime(parsed.year, parsed.month, parsed.day);
   }
 
   String _formatLocalDate(String dateStr) {
-    try {
-      final date = _parseDateOnly(dateStr);
-      return DateFormat('MMM dd, yyyy').format(date);
-    } catch (e) {
-      return dateStr;
-    }
+    final date = _tryParseDateOnly(dateStr);
+    if (date == null) return dateStr.isEmpty ? '-' : dateStr;
+    return DateFormat('MMM dd, yyyy').format(date);
   }
 
   // Happy-hour offers: dates are APPOINTMENT dates, so customers can already
@@ -171,7 +197,7 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
     return from != null && from.isAfter(offerSalonToday(_salonTimezone));
   }
 
-  // ✅ Active: is_active, not expired (valid_to day itself is still valid),
+  // Active: is_active, not expired (valid_to day itself is still valid),
   // and already started (except happy-hour offers)
   bool _isOfferActive(Map<String, dynamic> offer) {
     if (offer['is_active'] != true) return false;
@@ -182,14 +208,14 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
     return !_startsInFuture(offer);
   }
 
-  // ✅ Expired: is_active=true, valid_to < today
+  // Expired: is_active=true, valid_to < today
   bool _isOfferExpired(Map<String, dynamic> offer) {
     if (offer['is_active'] != true) return false;
     final to = offerDate(offer['valid_to']);
     return to != null && to.isBefore(offerSalonToday(_salonTimezone));
   }
 
-  // ✅ Inactive: is_active=false OR not started yet (non happy-hour types)
+  // Inactive: is_active=false OR not started yet (non happy-hour types)
   bool _isOfferInactive(Map<String, dynamic> offer) {
     if (offer['is_active'] != true) return true;
     if (_isOfferExpired(offer)) return false;
@@ -235,38 +261,41 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
     }
   }
 
-  // ✅ Helper: parse salon result → set fields
-  void _setSalonFromResult(Map<String, dynamic> salon) {
-    _currentSalonId = salon['id'] as int;
-    _currentSalonName = salon['name'] as String?;
+  // Parse business result -> set fields (call inside setState)
+  void _setSalonFromResult(Map<String, dynamic> salon, int id) {
+    _currentSalonId = id;
+    _currentSalonName = salon['name']?.toString();
 
-    final currencyCode = salon['currency_code'] as String?;
+    final currencyCode = salon['currency_code']?.toString();
     if (currencyCode != null && currencyCode.isNotEmpty) {
       _salonCurrencyCode = currencyCode;
     }
 
-    final timezone = salon['timezone'] as String?;
+    final timezone = salon['timezone']?.toString();
     if (timezone != null && timezone.isNotEmpty) {
       _salonTimezone = timezone;
     }
   }
 
+  // ============================================
+  // LOAD BUSINESS + OFFERS
+  // ============================================
   Future<void> _loadSalonAndOffers() async {
     if (!mounted) return;
+    final seq = ++_loadSeq;
+
+    setState(() {
+      _isLoading = true;
+      _hasError = false;
+    });
 
     try {
       final user = supabase.auth.currentUser;
       if (user == null) {
-        if (!mounted) return;
-        setState(() {
-          _hasError = true;
-          _errorMessage = 'Please login to continue';
-          _isLoading = false;
-        });
-        return;
+        throw const _OffersError('Please login to continue');
       }
 
-      // ✅ STEP 1: Check owner role
+      // STEP 1: Check owner role
       final ownerCheck = await supabase
           .from('user_roles')
           .select('status, roles!inner(name)')
@@ -275,16 +304,10 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
           .maybeSingle();
 
       if (ownerCheck == null || ownerCheck['status'] != 'active') {
-        if (!mounted) return;
-        setState(() {
-          _hasError = true;
-          _errorMessage = 'Your account is not active as an owner.';
-          _isLoading = false;
-        });
-        return;
+        throw const _OffersError('Your account is not active as an owner.');
       }
 
-      // ✅ STEP 2: Check profile (blocked/inactive)
+      // STEP 2: Check profile (blocked/inactive)
       final profileCheck = await supabase
           .from('profiles')
           .select('is_active, is_blocked')
@@ -293,96 +316,90 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
 
       if (profileCheck != null) {
         if (profileCheck['is_blocked'] == true) {
-          if (!mounted) return;
-          setState(() {
-            _hasError = true;
-            _errorMessage =
-                'Your account has been blocked. Please contact support.';
-            _isLoading = false;
-          });
-          return;
+          throw const _OffersError(
+            'Your account has been blocked. Please contact support.',
+          );
         }
         if (profileCheck['is_active'] == false) {
-          if (!mounted) return;
-          setState(() {
-            _hasError = true;
-            _errorMessage =
-                'Your profile is inactive. Please contact support.';
-            _isLoading = false;
-          });
-          return;
+          throw const _OffersError(
+            'Your profile is inactive. Please contact support.',
+          );
         }
       }
 
-      // ✅ STEP 3: Load salon (specific ID or first owned)
-      if (widget.salonId != null && widget.salonId!.isNotEmpty) {
-        final salonIdInt = int.tryParse(widget.salonId!);
-        if (salonIdInt != null) {
-          final salonResult = await supabase
-              .from('salons')
-              .select('id, name, currency_code, timezone')
-              .eq('id', salonIdInt)
-              .eq('owner_id', user.id)
-              .maybeSingle();
-
-          if (salonResult != null) {
-            if (!mounted) return;
-            setState(() {
-              _setSalonFromResult(salonResult);
-            });
-            await _loadOffers();
-            return;
-          }
+      // STEP 3: Load business (specific ID or first owned)
+      Map<String, dynamic>? salonResult;
+      final rawId = widget.salonId;
+      if (rawId != null && rawId.isNotEmpty) {
+        final salonIdInt = int.tryParse(rawId);
+        if (salonIdInt == null) {
+          throw const _OffersError('Invalid business ID');
+        }
+        salonResult = await supabase
+            .from('salons')
+            .select('id, name, currency_code, timezone')
+            .eq('id', salonIdInt)
+            .eq('owner_id', user.id)
+            .maybeSingle();
+        if (salonResult == null) {
+          throw const _OffersError(
+            'Business not found, or you are not its owner.',
+          );
+        }
+      } else {
+        // No business given - first active business
+        salonResult = await supabase
+            .from('salons')
+            .select('id, name, currency_code, timezone')
+            .eq('owner_id', user.id)
+            .eq('is_active', true)
+            .order('created_at', ascending: true)
+            .limit(1)
+            .maybeSingle();
+        if (salonResult == null) {
+          throw const _OffersError("You don't own any business.");
         }
       }
 
-      // ✅ Fallback — first active salon
-      final salonResult = await supabase
-          .from('salons')
-          .select('id, name, currency_code, timezone')
-          .eq('owner_id', user.id)
-          .eq('is_active', true)
-          .order('created_at', ascending: true)
-          .limit(1)
-          .maybeSingle();
+      if (seq != _loadSeq) return;
 
-      if (salonResult == null) {
-        if (!mounted) return;
-        setState(() {
-          _hasError = true;
-          _errorMessage = "You don't own any salon.";
-          _isLoading = false;
-        });
-        return;
+      final salonId = _asInt(salonResult['id']);
+      if (salonId == null) {
+        throw const _OffersError('Could not load business data.');
       }
 
       if (!mounted) return;
       setState(() {
-        _setSalonFromResult(salonResult);
+        _setSalonFromResult(salonResult!, salonId);
       });
 
       await _loadOffers();
     } catch (e) {
-      if (!mounted) return;
+      debugPrint('Error loading business: $e');
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _hasError = true;
-        _errorMessage = 'Failed to load salon data.';
+        _errorMessage = _friendlyError(e, 'load your business data');
         _isLoading = false;
       });
     }
   }
 
   // ============================================
-  // ✅ LOAD OFFERS (variant-aware + grouped)
+  // LOAD OFFERS (variant-aware + grouped)
+  // Failure with offers already on screen -> snackbar, list stays.
   // ============================================
-  Future<void> _loadOffers() async {
+  Future<bool> _loadOffers() async {
     final salonId = _currentSalonId;
-    if (salonId == null || !mounted) return;
+    if (salonId == null || !mounted) return false;
+    final seq = ++_loadSeq;
 
-    setState(() {
-      _isLoading = true;
-      _hasError = false;
-    });
+    if (_offers.isEmpty) {
+      setState(() {
+        _isLoading = true;
+        _hasError = false;
+      });
+    }
 
     try {
       final result = await supabase
@@ -418,18 +435,25 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
           .eq('salon_id', salonId)
           .order('created_at', ascending: false);
 
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return true;
 
-      // ✅ Load gender/age lookups
+      final rows = <Map<String, dynamic>>[];
+      for (final o in result) {
+        rows.add(Map<String, dynamic>.from(o));
+      }
+
+      // Load gender/age lookups
       final genderIds = <int>{};
       final ageIds = <int>{};
-      for (final o in result) {
-        final svcList = o['offer_services'] as List? ?? [];
+      for (final o in rows) {
+        final svcList = o['offer_services'];
+        if (svcList is! List) continue;
         for (final os in svcList) {
+          if (os is! Map) continue;
           final variant = os['service_variants'];
-          if (variant != null) {
-            final gid = variant['salon_gender_id'] as int?;
-            final aid = variant['salon_age_category_id'] as int?;
+          if (variant is Map) {
+            final gid = _asInt(variant['salon_gender_id']);
+            final aid = _asInt(variant['salon_age_category_id']);
             if (gid != null) genderIds.add(gid);
             if (aid != null) ageIds.add(aid);
           }
@@ -443,8 +467,9 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
               .from('salon_genders')
               .select('id, display_name')
               .inFilter('id', genderIds.toList());
-          for (var g in genders) {
-            genderMap[g['id'] as int] = g['display_name']?.toString() ?? '';
+          for (final g in genders) {
+            final id = _asInt(g['id']);
+            if (id != null) genderMap[id] = g['display_name']?.toString() ?? '';
           }
         } catch (e) {
           debugPrint('Gender lookup failed: $e');
@@ -458,45 +483,52 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
               .from('salon_age_categories')
               .select('id, display_name')
               .inFilter('id', ageIds.toList());
-          for (var a in ages) {
-            ageMap[a['id'] as int] = a['display_name']?.toString() ?? '';
+          for (final a in ages) {
+            final id = _asInt(a['id']);
+            if (id != null) ageMap[id] = a['display_name']?.toString() ?? '';
           }
         } catch (e) {
           debugPrint('Age lookup failed: $e');
         }
       }
 
-      // ✅ FIX: Group scope by service (avoid duplicate service names)
-      final offers = List<Map<String, dynamic>>.from(result).map((o) {
-        final offer = Map<String, dynamic>.from(o);
-        final svcList = (offer['offer_services'] as List? ?? []);
+      if (!mounted || seq != _loadSeq) return true;
+
+      // Group scope by service (avoid duplicate service names)
+      final offers = rows.map((offer) {
+        final svcRaw = offer['offer_services'];
+        final svcList = svcRaw is List ? svcRaw : const [];
 
         // Group variants by service name
         final Map<String, List<String>> groupedByService = {};
         final Set<String> wholeServices = {};
 
         for (final os in svcList) {
+          if (os is! Map) continue;
           final service = os['services'];
           final variant = os['service_variants'];
-          final serviceName = service?['name']?.toString() ?? 'Service';
+          final serviceName =
+              (service is Map ? service['name']?.toString() : null) ??
+              'Service';
 
-          if (variant == null) {
+          if (variant is! Map) {
             // Whole service (any variant)
             wholeServices.add(serviceName);
           } else {
-            final gid = variant['salon_gender_id'] as int?;
-            final aid = variant['salon_age_category_id'] as int?;
+            final gid = _asInt(variant['salon_gender_id']);
+            final aid = _asInt(variant['salon_age_category_id']);
             final gender = gid != null ? (genderMap[gid] ?? '') : '';
             final age = aid != null ? (ageMap[aid] ?? '') : '';
             final labelParts = <String>[];
             if (gender.isNotEmpty) labelParts.add(gender);
             if (age.isNotEmpty) labelParts.add(age);
-            final vLabel = labelParts.isEmpty ? 'Standard' : labelParts.join(' ');
+            final vLabel = labelParts.isEmpty
+                ? 'Standard'
+                : labelParts.join(' ');
             groupedByService.putIfAbsent(serviceName, () => []).add(vLabel);
           }
         }
 
-        // Build summary parts
         final summaryParts = <String>[];
 
         // Whole services first
@@ -520,13 +552,12 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
         return offer;
       }).toList();
 
-      // ✅ Consistent counts (future-valid → inactive)
-      int total = offers.length;
+      // Consistent counts (future-valid -> inactive)
       int active = 0;
       int expired = 0;
       int inactive = 0;
 
-      for (var offer in offers) {
+      for (final offer in offers) {
         if (_isOfferInactive(offer)) {
           inactive++;
         } else if (_isOfferExpired(offer)) {
@@ -534,119 +565,126 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
         } else if (_isOfferActive(offer)) {
           active++;
         } else {
-          // Edge case safety — count as inactive
-          inactive++;
+          inactive++; // edge case safety
         }
       }
 
-      if (!mounted) return;
       setState(() {
         _offers = offers;
-        _totalCount = total;
+        _totalCount = offers.length;
         _activeCount = active;
         _expiredCount = expired;
         _inactiveCount = inactive;
         _applyStatusFilter();
+        _hasError = false;
         _isLoading = false;
       });
+      return true;
     } catch (e) {
       debugPrint('Error loading offers: $e');
-      if (!mounted) return;
-      setState(() {
-        _hasError = true;
-        _errorMessage = 'Failed to load offers.';
-        _isLoading = false;
-      });
+      if (!mounted || seq != _loadSeq) return true;
+
+      final message = _friendlyError(e, 'load offers');
+      if (_offers.isNotEmpty) {
+        // keep the list that is already on screen
+        setState(() => _isLoading = false);
+        _snack(message);
+      } else {
+        setState(() {
+          _hasError = true;
+          _errorMessage = message;
+          _isLoading = false;
+        });
+      }
+      return false;
     }
   }
 
-  // ✅ Pass salonTimezone to CreateOfferScreen
-  Future<void> _openCreateOffer() async {
-    if (_currentSalonId == null || !mounted) return;
+  // ============================================
+  // CREATE / EDIT
+  // ============================================
+  Future<void> _openOfferEditor({Map<String, dynamic>? offer}) async {
+    final salonId = _currentSalonId;
+    if (salonId == null || !mounted || _navigating) return;
+    _navigating = true;
 
-    final result = await Navigator.push<bool>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => CreateOfferScreen(
-          salonId: _currentSalonId!,
-          salonName: _currentSalonName ?? 'Salon',
-          currencyCode: _effectiveCurrencyCode,
-          salonTimezone: _salonTimezone,
+    bool? result;
+    try {
+      result = await Navigator.push<bool>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => CreateOfferScreen(
+            salonId: salonId,
+            salonName: _currentSalonName ?? 'Business',
+            currencyCode: _effectiveCurrencyCode,
+            salonTimezone: _salonTimezone,
+            editingOffer: offer,
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      _navigating = false;
+    }
 
     if (result == true && mounted) {
       await _loadOffers();
     }
   }
 
-  Future<void> _openEditOffer(Map<String, dynamic> offer) async {
-    if (_currentSalonId == null || !mounted) return;
+  Future<void> _openCreateOffer() => _openOfferEditor();
 
-    final result = await Navigator.push<bool>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => CreateOfferScreen(
-          salonId: _currentSalonId!,
-          salonName: _currentSalonName ?? 'Salon',
-          currencyCode: _effectiveCurrencyCode,
-          salonTimezone: _salonTimezone,
-          editingOffer: offer,
-        ),
-      ),
-    );
+  Future<void> _openEditOffer(Map<String, dynamic> offer) =>
+      _openOfferEditor(offer: offer);
 
-    if (result == true && mounted) {
-      await _loadOffers();
-    }
-  }
-
-  Future<void> _toggleOfferStatus(int offerId, bool isActive) async {
+  // ============================================
+  // ACTIVATE / DEACTIVATE
+  // ============================================
+  Future<void> _toggleOfferStatus(dynamic rawId, bool isActive) async {
+    final offerId = _asInt(rawId);
+    final salonId = _currentSalonId;
+    if (offerId == null || salonId == null) return;
     if (_isProcessing || !mounted) return;
     setState(() => _isProcessing = true);
 
     try {
-      await supabase
+      final updated = await supabase
           .from('offers')
           .update({
             'is_active': !isActive,
             'updated_at': DateTime.now().toUtc().toIso8601String(),
           })
-          .eq('id', offerId);
+          .eq('id', offerId)
+          .eq('salon_id', salonId)
+          .select('id');
+
+      if (updated.isEmpty) {
+        throw const _OffersError(
+          'Could not update the offer. Please refresh and try again.',
+        );
+      }
+
+      _snack(
+        !isActive ? '✅ Offer activated' : '⏸️ Offer deactivated',
+        error: false,
+      );
 
       await _loadOffers();
-
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            !isActive ? '✅ Offer activated' : '⏸️ Offer deactivated',
-            style: const TextStyle(color: Colors.white),
-          ),
-          backgroundColor: !isActive ? Colors.green : Colors.orange,
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 2),
-        ),
-      );
     } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            '❌ ${_shortError(e)}',
-            style: const TextStyle(color: Colors.white),
-          ),
-          backgroundColor: Colors.red,
-        ),
-      );
+      debugPrint('Toggle offer failed: $e');
+      _snack('❌ ${_friendlyError(e, 'update the offer')}');
     } finally {
       if (mounted) setState(() => _isProcessing = false);
     }
   }
 
-  Future<void> _deleteOffer(int offerId) async {
-    if (!mounted) return;
+  // ============================================
+  // DELETE
+  // ============================================
+  Future<void> _deleteOffer(dynamic rawId) async {
+    final offerId = _asInt(rawId);
+    final salonId = _currentSalonId;
+    if (offerId == null || salonId == null) return;
+    if (_isProcessing || !mounted) return;
     final isDark = _isDark;
 
     final confirm = await showDialog<bool>(
@@ -692,36 +730,37 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
       ),
     );
 
-    if (confirm != true || !mounted) return;
+    if (confirm != true || !mounted || _isProcessing) return;
 
     setState(() => _isProcessing = true);
 
     try {
-      await supabase.from('offers').delete().eq('id', offerId);
-      await _loadOffers();
+      final deleted = await supabase
+          .from('offers')
+          .delete()
+          .eq('id', offerId)
+          .eq('salon_id', salonId)
+          .select('id');
 
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            '🗑️ Offer deleted',
-            style: TextStyle(color: Colors.white),
-          ),
-          backgroundColor: Colors.green,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+      if (deleted.isEmpty) {
+        throw const _OffersError(
+          'Could not delete the offer. Please refresh and try again.',
+        );
+      }
+
+      _snack('🗑️ Offer deleted', error: false);
+
+      await _loadOffers();
     } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            '❌ ${_shortError(e)}',
-            style: const TextStyle(color: Colors.white),
-          ),
-          backgroundColor: Colors.red,
-        ),
-      );
+      debugPrint('Delete offer failed: $e');
+      if (e is PostgrestException && e.code == '23503') {
+        _snack(
+          '❌ This offer is already in use and cannot be deleted. '
+          'Deactivate it instead.',
+        );
+      } else {
+        _snack('❌ ${_friendlyError(e, 'delete the offer')}');
+      }
     } finally {
       if (mounted) setState(() => _isProcessing = false);
     }
@@ -730,7 +769,7 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
   String _getDiscountText(Map<String, dynamic> offer) {
     switch (offer['discount_type']) {
       case 'percentage':
-        return '${offer['discount_value']}% OFF';
+        return '${_fmtNum(offer['discount_value'])}% OFF';
       case 'fixed':
         return '${_formatPrice(offer['discount_value'])} OFF';
       default:
@@ -763,28 +802,16 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
     return from.difference(offerSalonToday(_salonTimezone)).inDays;
   }
 
-  // ✅ Use pre-built scope_summary
+  // Uses the pre-built scope_summary
   String _getServiceScopeSummary(Map<String, dynamic> offer) {
     final summary = offer['scope_summary']?.toString();
     if (summary != null && summary.isNotEmpty) {
       return '✂️ $summary';
     }
 
-    final offerServices = offer['offer_services'] as List? ?? [];
+    final raw = offer['offer_services'];
+    final offerServices = raw is List ? raw : const [];
     if (offerServices.isEmpty) return '🌐 All Services';
-
-    if (offerServices.length == 1) {
-      final row = offerServices.first as Map;
-      final svc = row['services'] as Map?;
-      final variant = row['service_variants'] as Map?;
-
-      if (variant == null) {
-        return '✂️ ${svc?['name'] ?? 'Service'}';
-      }
-
-      return '✂️ ${svc?['name'] ?? 'Service'} · Variant';
-    }
-
     return '✂️ ${offerServices.length} Services';
   }
 
@@ -818,6 +845,8 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
                   fontWeight: FontWeight.normal,
                   color: Colors.white70,
                 ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
           ],
         ),
@@ -827,28 +856,29 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
         centerTitle: _isWeb,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: Colors.white),
-          onPressed: () => Navigator.pop(context),
+          onPressed: () => Navigator.of(context).maybePop(),
+          tooltip: 'Back',
         ),
       ),
       body: SafeArea(
         child: !_isTimezoneLoaded
             ? _buildInitialLoading()
             : _isLoading && _offers.isEmpty
-                ? _buildLoadingState()
-                : _hasError && _offers.isEmpty
-                    ? _buildErrorState()
-                    : _isWeb
-                        ? _buildWebLayout()
-                        : _buildMobileLayout(),
+            ? _buildLoadingState()
+            : _hasError && _offers.isEmpty
+            ? _buildErrorState()
+            : _isWeb
+            ? _buildWebLayout()
+            : _buildMobileLayout(),
       ),
       floatingActionButton:
           _showFloatingButton && !_isLoading && !_hasError && _offers.isNotEmpty
-              ? FloatingActionButton(
-                  onPressed: _openCreateOffer,
-                  backgroundColor: AppTheme.primary,
-                  child: const Icon(Icons.add, color: Colors.white),
-                )
-              : null,
+          ? FloatingActionButton(
+              onPressed: _openCreateOffer,
+              backgroundColor: AppTheme.primary,
+              child: const Icon(Icons.add, color: Colors.white),
+            )
+          : null,
     );
   }
 
@@ -896,7 +926,7 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
             ),
             const SizedBox(height: 24),
             ElevatedButton(
-              onPressed: _loadSalonAndOffers,
+              onPressed: () => _loadSalonAndOffers(),
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppTheme.primary,
                 foregroundColor: Colors.white,
@@ -928,11 +958,15 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
     // scroll view via horizontal padding, so the content looks the same.
     return LayoutBuilder(
       builder: (context, constraints) {
-        final double side =
-            ((constraints.maxWidth - 1100) / 2).clamp(0.0, double.infinity);
+        final double side = ((constraints.maxWidth - 1100) / 2).clamp(
+          0.0,
+          double.infinity,
+        );
 
         return RefreshIndicator(
-          onRefresh: _loadOffers,
+          onRefresh: () async {
+            await _loadOffers();
+          },
           color: AppTheme.primary,
           child: Scrollbar(
             controller: _scrollController,
@@ -971,20 +1005,18 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
                   ),
                 ),
                 if (_filteredOffers.isEmpty)
-                  SliverToBoxAdapter(
-                    child: _buildEmptyState(scrollable: false),
-                  )
+                  SliverToBoxAdapter(child: _buildEmptyState(scrollable: false))
                 else
                   SliverPadding(
                     padding: EdgeInsets.fromLTRB(20 + side, 4, 20 + side, 24),
                     sliver: SliverGrid(
                       gridDelegate:
                           const SliverGridDelegateWithMaxCrossAxisExtent(
-                        maxCrossAxisExtent: 420,
-                        crossAxisSpacing: 16,
-                        mainAxisSpacing: 16,
-                        mainAxisExtent: 450,
-                      ),
+                            maxCrossAxisExtent: 420,
+                            crossAxisSpacing: 16,
+                            mainAxisSpacing: 16,
+                            mainAxisExtent: 450,
+                          ),
                       delegate: SliverChildBuilderDelegate(
                         (context, index) =>
                             _buildOfferCard(_filteredOffers[index], false),
@@ -1153,14 +1185,18 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
   Widget _buildOfferList() {
     if (_filteredOffers.isEmpty) {
       return RefreshIndicator(
-        onRefresh: _loadOffers,
+        onRefresh: () async {
+          await _loadOffers();
+        },
         color: AppTheme.primary,
         child: _buildEmptyState(scrollable: true),
       );
     }
 
     return RefreshIndicator(
-      onRefresh: _loadOffers,
+      onRefresh: () async {
+        await _loadOffers();
+      },
       color: AppTheme.primary,
       child: ListView.builder(
         controller: _scrollController,
@@ -1198,7 +1234,7 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
 
     final content = Container(
       constraints: BoxConstraints(
-        minHeight: (MediaQuery.of(context).size.height - 400).clamp(
+        minHeight: (MediaQuery.sizeOf(context).height - 400).clamp(
           0.0,
           double.infinity,
         ),
@@ -1224,14 +1260,17 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
             textAlign: TextAlign.center,
           ),
           const SizedBox(height: 8),
-          Text(
-            'Tap "Create Offer" to create your first offer',
-            style: TextStyle(
-              fontSize: 13,
-              color: _isDark ? Colors.white70 : Colors.grey[500],
+          if (_offers.isEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Tap "Create Offer" to create your first offer',
+              style: TextStyle(
+                fontSize: 13,
+                color: _isDark ? Colors.white70 : Colors.grey[500],
+              ),
+              textAlign: TextAlign.center,
             ),
-            textAlign: TextAlign.center,
-          ),
+          ],
           const SizedBox(height: 24),
           ElevatedButton.icon(
             onPressed: _openCreateOffer,
@@ -1240,10 +1279,7 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
             style: ElevatedButton.styleFrom(
               backgroundColor: AppTheme.primary,
               foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(
-                horizontal: 24,
-                vertical: 12,
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(12),
               ),
@@ -1269,12 +1305,12 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
     final statusColor = _getStatusColor(offer);
     final statusText = _getStatusText(offer);
     final discountText = _getDiscountText(offer);
-    final validFrom = _formatLocalDate(offer['valid_from'] as String);
-    final validTo = _formatLocalDate(offer['valid_to'] as String);
+    final validFrom = _formatLocalDate(offer['valid_from']?.toString() ?? '');
+    final validTo = _formatLocalDate(offer['valid_to']?.toString() ?? '');
     final usageLimit = offer['usage_limit'];
     final usedCount = offer['used_count'] ?? 0;
     final serviceScope = _getServiceScopeSummary(offer);
-    final pointsRequired = (offer['points_required'] ?? 0) as int;
+    final pointsRequired = _asInt(offer['points_required']) ?? 0;
     final isActive = offer['is_active'] == true;
     final isExpired = _isOfferExpired(offer);
     final isInactive = _isOfferInactive(offer);
@@ -1301,7 +1337,7 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
         side: borderSide,
       ),
       child: InkWell(
-        onTap: () => _openEditOffer(offer),
+        onTap: _isProcessing ? null : () => _openEditOffer(offer),
         borderRadius: BorderRadius.circular(16),
         child: Padding(
           padding: const EdgeInsets.all(14),
@@ -1419,7 +1455,7 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
 
               // ROW 2: Title + Description
               Text(
-                offer['title'] ?? 'Offer',
+                offer['title']?.toString() ?? 'Offer',
                 style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.bold,
@@ -1433,7 +1469,7 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
                   offer['description'].toString().isNotEmpty) ...[
                 const SizedBox(height: 6),
                 Text(
-                  offer['description'],
+                  offer['description'].toString(),
                   style: TextStyle(
                     fontSize: 13,
                     color: isDark ? Colors.white70 : Colors.grey[600],
@@ -1583,9 +1619,9 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
                       onPressed: _isProcessing
                           ? null
                           : () => _toggleOfferStatus(
-                                offer['id'],
-                                offer['is_active'] == true,
-                              ),
+                              offer['id'],
+                              offer['is_active'] == true,
+                            ),
                       icon: Icon(
                         isActive ? Icons.pause : Icons.play_arrow,
                         size: 16,
@@ -1595,8 +1631,9 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
                         style: const TextStyle(fontSize: 11),
                       ),
                       style: OutlinedButton.styleFrom(
-                        foregroundColor:
-                            isActive ? Colors.orange : Colors.green,
+                        foregroundColor: isActive
+                            ? Colors.orange
+                            : Colors.green,
                         side: BorderSide(
                           color: isActive ? Colors.orange : Colors.green,
                         ),
@@ -1618,10 +1655,7 @@ class _OwnerOffersScreenState extends State<OwnerOffersScreen>
                           ? null
                           : () => _openEditOffer(offer),
                       icon: const Icon(Icons.edit, size: 16),
-                      label: const Text(
-                        'EDIT',
-                        style: TextStyle(fontSize: 11),
-                      ),
+                      label: const Text('EDIT', style: TextStyle(fontSize: 11)),
                       style: OutlinedButton.styleFrom(
                         foregroundColor: Colors.blue,
                         side: const BorderSide(color: Colors.blue),

@@ -9,6 +9,14 @@ import '../../theme/app_theme.dart';
 import '../../services/currency_service.dart';
 import '../../services/timezone_service.dart';
 
+/// Error whose message is safe to show to the user.
+class _AnalyticsError implements Exception {
+  final String message;
+  const _AnalyticsError(this.message);
+  @override
+  String toString() => message;
+}
+
 class AnalyticsScreen extends StatefulWidget {
   final String? salonId;
   final String role; // 'owner', 'barber'
@@ -20,68 +28,54 @@ class AnalyticsScreen extends StatefulWidget {
 }
 
 class _AnalyticsScreenState extends State<AnalyticsScreen> {
-  // ✅ Default salon timezone (DB default — NOT user timezone!)
+  // Default business timezone (DB default - NOT user timezone!)
   static const String _kDefaultSalonTimezone = 'Asia/Colombo';
+
+  // Rows fetched per request (Supabase returns max 1000 rows per request)
+  static const int _kPageSize = 1000;
 
   final supabase = Supabase.instance.client;
 
-  // ==================== ✅ CURRENCY SERVICE ====================
+  // ==================== CURRENCY SERVICE ====================
   final CurrencyService _currencyService = CurrencyService.instance;
 
-  // ✅ Empty initial - DB එකෙන් load වෙනකම් fallback getter use කරනවා
+  // Empty until loaded from DB - fallback getter is used meanwhile
   String _salonCurrencyCode = '';
 
-  // ==================== ✅ TIMEZONE ====================
+  // ==================== TIMEZONE ====================
   String _salonTimezone = '';
   String _userTimezone = '';
 
-  // ✅ Effective currency code getter - DB load fail නම් fallback
   String get _effectiveCurrencyCode {
-    // Priority 1: DB value (loaded)
-    if (_salonCurrencyCode.isNotEmpty) {
-      return _salonCurrencyCode;
-    }
-
-    // Priority 2: Derive from salon timezone
+    if (_salonCurrencyCode.isNotEmpty) return _salonCurrencyCode;
     if (_salonTimezone.isNotEmpty) {
       return TimezoneService.getCurrencyForTimezone(_salonTimezone);
     }
-
-    // Priority 3: Absolute last resort
     return 'LKR';
   }
 
-  // ✅ Currency getters
   String get _salonCurrencySymbol =>
       _currencyService.getSymbol(_effectiveCurrencyCode);
 
-  // ✅ Salon timezone "now" getter - fallback to salon default (NOT device)
-  DateTime get _salonNow {
-    final tz = _salonTimezone.isNotEmpty
-        ? _salonTimezone
-        : _kDefaultSalonTimezone;
-    try {
-      return TimezoneService.getNowInTimezone(tz);
-    } catch (e) {
-      debugPrint('❌ Error getting salon now: $e');
-      return DateTime.now();
-    }
-  }
-
-  // ✅ Check if user timezone differs from salon timezone
   bool get _isDifferentTimezone {
     return _salonTimezone.isNotEmpty &&
         _userTimezone.isNotEmpty &&
         _salonTimezone != _userTimezone;
   }
 
-  // Analytics data
-  bool _isLoading = true;
+  // ==================== STATE ====================
+  bool _isLoading = true; // full-screen loader (first load / retry)
+  bool _refreshing = false; // silent refresh (period change / pull / button)
+  bool _hasData = false;
   String? _errorMessage;
   String? _salonName;
 
-  // Selected period
+  // Stale-response guard
+  int _loadSeq = 0;
+
+  // Selected period + the period the displayed data belongs to
   String _selectedPeriod = 'This Month';
+  String _loadedPeriod = 'This Month';
 
   // Analytics data
   Map<String, dynamic> _analyticsData = {};
@@ -90,17 +84,15 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   List<Map<String, dynamic>> _serviceDistribution = [];
   List<Map<String, dynamic>> _barberPerformance = [];
   List<Map<String, dynamic>> _peakHours = [];
+  bool _trendByMonth = false;
 
-  // ✅ Responsive variables
-  late bool _isWeb;
-  late bool _isTablet;
-  late bool _isDark;
-
-  // ✅ Screen width for mobile detection
+  // Responsive values (computed in build)
+  bool _isWeb = false;
+  bool _isTablet = false;
+  bool _isDark = false;
   double _screenWidth = 0;
   bool get _isMobile => _screenWidth < 600;
 
-  // ✅ Scroll Controller for web
   final ScrollController _scrollController = ScrollController();
 
   @override
@@ -112,25 +104,50 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _isWeb = context.isWeb;
-    _isTablet = context.isTablet;
-    _isDark = context.isDarkMode;
-    _screenWidth = MediaQuery.of(context).size.width;
-  }
-
-  @override
   void dispose() {
     _scrollController.dispose();
     super.dispose();
   }
 
   // ============================================================
-  // ✅ CURRENCY HELPERS
+  // SMALL HELPERS
   // ============================================================
 
-  /// Format price with effective currency
+  double _asDouble(dynamic v) {
+    if (v is num) return v.toDouble();
+    if (v is String) return double.tryParse(v) ?? 0.0;
+    return 0.0;
+  }
+
+  int _asInt(dynamic v) {
+    if (v is int) return v;
+    if (v is num) return v.toInt();
+    if (v is String) return int.tryParse(v) ?? 0;
+    return 0;
+  }
+
+  void _snack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          backgroundColor: Colors.red[700],
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+  }
+
+  String _friendlyError(Object e) {
+    if (e is _AnalyticsError) return e.message;
+    return 'Could not load analytics. Please check your connection and try again.';
+  }
+
+  // ============================================================
+  // CURRENCY HELPERS
+  // ============================================================
+
   String _formatPrice(dynamic price) {
     return _currencyService.format(
       price: price,
@@ -138,23 +155,21 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     );
   }
 
-  /// ✅ FIX: Compact price with 1 decimal for "k"/"M"
+  /// Compact price with 1 decimal for "k"/"M"
   String _formatCompactPrice(dynamic price) {
-    final num value = (price as num?) ?? 0;
+    final num value = price is num ? price : (num.tryParse('$price') ?? 0);
 
     if (value >= 1000000) {
-      final millions = value / 1000000;
-      return '$_salonCurrencySymbol${millions.toStringAsFixed(1)}M';
+      return '$_salonCurrencySymbol${(value / 1000000).toStringAsFixed(1)}M';
     } else if (value >= 1000) {
-      final thousands = value / 1000;
-      return '$_salonCurrencySymbol${thousands.toStringAsFixed(1)}k';
+      return '$_salonCurrencySymbol${(value / 1000).toStringAsFixed(1)}k';
     } else {
       return '$_salonCurrencySymbol${value.toStringAsFixed(0)}';
     }
   }
 
   // ============================================================
-  // ✅ TIMEZONE HELPERS
+  // TIMEZONE HELPERS
   // ============================================================
 
   String _getSalonTimezoneDisplay() {
@@ -168,567 +183,471 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     return TimezoneService.getFullTimezoneDisplayFor(_userTimezone);
   }
 
+  /// "Now" in the business timezone (falls back to default business tz, NOT device)
+  DateTime _salonNowFor(String timezone) {
+    final tz = timezone.isNotEmpty ? timezone : _kDefaultSalonTimezone;
+    try {
+      return TimezoneService.getNowInTimezone(tz);
+    } catch (e) {
+      debugPrint('Error getting business now: $e');
+      return DateTime.now();
+    }
+  }
+
   List<String> _extractServiceNamesList(Map<String, dynamic> appointment) {
     final result = <String>[];
-    try {
-      final apptServices = appointment['appointment_services'] as List?;
-      if (apptServices == null || apptServices.isEmpty) return result;
+    final apptServices = appointment['appointment_services'];
+    if (apptServices is! List) return result;
 
-      for (var aps in apptServices) {
-        final apMap = aps as Map?;
-        if (apMap == null) continue;
+    for (final aps in apptServices) {
+      if (aps is! Map) continue;
 
-        final snapshotName = apMap['service_name'] as String?;
-        if (snapshotName != null && snapshotName.isNotEmpty) {
-          result.add(snapshotName);
-          continue;
-        }
+      final snapshotName = aps['service_name']?.toString();
+      if (snapshotName != null && snapshotName.isNotEmpty) {
+        result.add(snapshotName);
+        continue;
+      }
 
-        final svc = apMap['services'] as Map?;
-        final svcName = svc?['name'] as String?;
+      final svc = aps['services'];
+      if (svc is Map) {
+        final svcName = svc['name']?.toString();
         if (svcName != null && svcName.isNotEmpty) {
           result.add(svcName);
         }
       }
-    } catch (e) {
-      debugPrint('Error extracting service names list: $e');
     }
     return result;
   }
 
-  Future<void> _loadData() async {
-    if (!mounted) return;
+  // ============================================================
+  // DATE RANGE (uses BUSINESS timezone)
+  // ============================================================
+  Map<String, String> _getDateRange(DateTime now, String period) {
+    final fmt = DateFormat('yyyy-MM-dd');
+    DateTime start;
+
+    switch (period) {
+      case 'Today':
+        start = DateTime(now.year, now.month, now.day);
+        break;
+      case 'This Week':
+        start = DateTime(now.year, now.month, now.day - (now.weekday - 1));
+        break;
+      case 'This Year':
+        start = DateTime(now.year, 1, 1);
+        break;
+      case 'This Month':
+      default:
+        start = DateTime(now.year, now.month, 1);
+    }
+
+    return {
+      'start': fmt.format(start),
+      'end': fmt.format(DateTime(now.year, now.month, now.day)),
+    };
+  }
+
+  // ============================================================
+  // PAGED FETCH (Supabase returns max 1000 rows per request)
+  // ============================================================
+  Future<List<Map<String, dynamic>>> _fetchAll(
+    dynamic Function(int from, int to) build,
+  ) async {
+    final all = <Map<String, dynamic>>[];
+    var from = 0;
+    while (true) {
+      final res = await build(from, from + _kPageSize - 1);
+      final page = res is List ? res : const [];
+      for (final r in page) {
+        if (r is Map) all.add(Map<String, dynamic>.from(r));
+      }
+      if (page.length < _kPageSize) break;
+      from += _kPageSize;
+      if (from > 100000) break; // safety stop
+    }
+    return all;
+  }
+
+  // ============================================================
+  // LOAD DATA
+  // ============================================================
+
+  /// Returns true on success (or when superseded by a newer load).
+  /// [showLoader] = full-screen spinner. Otherwise old data stays on screen.
+  /// [keepOnError] = on failure keep old data and show a snackbar.
+  Future<bool> _loadData({
+    bool showLoader = true,
+    bool keepOnError = false,
+  }) async {
+    if (!mounted) return true;
+    final seq = ++_loadSeq;
+    final period = _selectedPeriod;
 
     setState(() {
-      _isLoading = true;
-      _errorMessage = null;
+      if (showLoader) {
+        _isLoading = true;
+        _errorMessage = null;
+      } else {
+        _refreshing = true;
+      }
     });
 
     try {
       final currentUser = supabase.auth.currentUser;
       if (currentUser == null) {
-        if (!mounted) return;
-        setState(() {
-          _errorMessage = 'Please login to view analytics';
-        });
-        return;
+        throw const _AnalyticsError('Please login to view analytics');
       }
 
-      // ✅ STEP 1: Load salon data
-      if (widget.salonId != null) {
-        final salonIdInt = int.tryParse(widget.salonId!);
-        if (salonIdInt == null) {
-          if (!mounted) return;
-          setState(() {
-            _errorMessage = 'Invalid salon ID';
-          });
-          return;
-        }
+      final isOwner = widget.role == 'owner';
 
+      int? salonIdInt;
+      if (widget.salonId != null) {
+        salonIdInt = int.tryParse(widget.salonId!);
+        if (salonIdInt == null) {
+          throw const _AnalyticsError('Invalid business ID');
+        }
+      }
+      if (isOwner && salonIdInt == null) {
+        throw const _AnalyticsError('No business selected');
+      }
+
+      // STEP 1: business info
+      String? newName;
+      String? newCurrency;
+      String? newTimezone;
+
+      if (salonIdInt != null) {
         final salonResponse = await supabase
             .from('salons')
             .select('name, currency_code, timezone')
             .eq('id', salonIdInt)
             .maybeSingle();
 
+        if (seq != _loadSeq) return true;
+
         if (salonResponse != null) {
-          final name = salonResponse['name'] as String?;
-          if (name != null && name.isNotEmpty) {
-            _salonName = name;
-          }
+          final name = salonResponse['name']?.toString();
+          if (name != null && name.isNotEmpty) newName = name;
 
-          final currencyCode = salonResponse['currency_code'] as String?;
+          final currencyCode = salonResponse['currency_code']?.toString();
           if (currencyCode != null && currencyCode.isNotEmpty) {
-            _salonCurrencyCode = currencyCode;
+            newCurrency = currencyCode;
           }
 
-          final timezone = salonResponse['timezone'] as String?;
-          if (timezone != null && timezone.isNotEmpty) {
-            _salonTimezone = timezone;
-          }
-
-          debugPrint('✅ Salon name: $_salonName');
-          debugPrint('✅ Salon currency: $_salonCurrencyCode');
-          debugPrint('✅ Salon timezone: $_salonTimezone');
+          final timezone = salonResponse['timezone']?.toString();
+          if (timezone != null && timezone.isNotEmpty) newTimezone = timezone;
         }
       }
 
-      // ✅ STEP 2: Load user timezone
-      final prefs = await SharedPreferences.getInstance();
-      _userTimezone = prefs.getString(TimezoneService.kUserTimezone) ??
-          TimezoneService.getCurrentTimezone();
-
-      if (_userTimezone.isEmpty) {
-        _userTimezone = _kDefaultSalonTimezone;
+      // STEP 2: user timezone (not critical)
+      var userTz = '';
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        userTz =
+            prefs.getString(TimezoneService.kUserTimezone) ??
+            TimezoneService.getCurrentTimezone();
+      } catch (e) {
+        debugPrint('Could not read user timezone: $e');
       }
+      if (userTz.isEmpty) userTz = _kDefaultSalonTimezone;
 
-      debugPrint('✅ User timezone: $_userTimezone');
-      debugPrint('✅ Effective currency: $_effectiveCurrencyCode');
+      if (seq != _loadSeq) return true;
 
-      // ✅ STEP 3: Load analytics
-      if (widget.role == 'owner') {
-        await _loadOwnerAnalytics(currentUser.id);
-      } else if (widget.role == 'barber') {
-        await _loadBarberAnalytics(currentUser.id);
-      }
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _errorMessage = 'Error loading analytics: ${e.toString()}';
-      });
-    } finally {
-      // ✅ ALWAYS stop loading
-      if (mounted) {
-        setState(() => _isLoading = false);
-      }
-    }
-  }
+      // STEP 3: appointments for the selected period
+      final effectiveTz = newTimezone ?? _salonTimezone;
+      final range = _getDateRange(_salonNowFor(effectiveTz), period);
+      final startDate = range['start']!;
+      final endDate = range['end']!;
+      final uid = currentUser.id;
+      final sid = salonIdInt;
 
-  // ============================================================
-  // ✅ HELPER: Get date range based on period (uses SALON timezone)
-  // ============================================================
-  Map<String, String> _getDateRange() {
-    final now = _salonNow;
-    String startDate;
-
-    switch (_selectedPeriod) {
-      case 'Today':
-        startDate = DateFormat('yyyy-MM-dd').format(now);
-        break;
-      case 'This Week':
-        final weekStart = now.subtract(Duration(days: now.weekday - 1));
-        startDate = DateFormat('yyyy-MM-dd').format(weekStart);
-        break;
-      case 'This Month':
-        startDate = DateFormat('yyyy-MM-dd')
-            .format(DateTime(now.year, now.month, 1));
-        break;
-      case 'This Year':
-        startDate = DateFormat('yyyy-MM-dd').format(DateTime(now.year, 1, 1));
-        break;
-      default:
-        startDate = DateFormat('yyyy-MM-dd')
-            .format(DateTime(now.year, now.month, 1));
-    }
-
-    final endDate = DateFormat('yyyy-MM-dd').format(now);
-    return {'start': startDate, 'end': endDate};
-  }
-
-  // ============================================================
-  // LOAD OWNER ANALYTICS
-  // ============================================================
-  Future<void> _loadOwnerAnalytics(String ownerId) async {
-    try {
-      final salonId = widget.salonId != null
-          ? int.tryParse(widget.salonId!)
-          : null;
-
-      if (salonId == null) {
-        if (!mounted) return;
-        setState(() {
-          _errorMessage = 'No salon selected';
-        });
-        return;
-      }
-
-      final dateRange = _getDateRange();
-      final startDate = dateRange['start']!;
-      final endDate = dateRange['end']!;
-
-      // ✅ Use appointment_services instead of services!inner
-      final results = await Future.wait([
-        // 0: All appointments
-        supabase
-            .from('appointments')
-            .select('status, price')
-            .eq('salon_id', salonId)
-            .gte('appointment_date', startDate)
-            .lte('appointment_date', endDate),
-
-        // 1: Daily data
-        supabase
-            .from('appointments')
-            .select('appointment_date, status, price')
-            .eq('salon_id', salonId)
-            .gte('appointment_date', startDate)
-            .lte('appointment_date', endDate)
-            .order('appointment_date', ascending: true),
-
-        // 2: Service data
-        supabase
-            .from('appointments')
-            .select('''
-              id,
+      final select = isOwner
+          ? '''
+              status,
+              price,
+              appointment_date,
+              start_time,
+              customer_id,
+              barber_id,
+              profiles!appointments_barber_id_fkey (
+                full_name
+              ),
               appointment_services (
                 service_name,
                 services (
                   name
                 )
               )
-            ''')
-            .eq('salon_id', salonId)
-            .eq('status', 'completed')
-            .gte('appointment_date', startDate)
-            .lte('appointment_date', endDate),
-
-        // 3: Barber data
-        supabase
-            .from('appointments')
-            .select('''
-              barber_id,
-              profiles!appointments_barber_id_fkey (
-                full_name
-              ),
+            '''
+          : '''
               status,
-              price
-            ''')
-            .eq('salon_id', salonId)
-            .eq('status', 'completed')
-            .gte('appointment_date', startDate)
-            .lte('appointment_date', endDate),
+              price,
+              appointment_date,
+              start_time,
+              customer_id,
+              appointment_services (
+                service_name,
+                services (
+                  name
+                )
+              )
+            ''';
 
-        // 4: Hour data
-        supabase
+      final rows = await _fetchAll((from, to) {
+        var q = supabase
             .from('appointments')
-            .select('start_time')
-            .eq('salon_id', salonId)
-            .eq('status', 'completed')
+            .select(select)
             .gte('appointment_date', startDate)
-            .lte('appointment_date', endDate),
+            .lte('appointment_date', endDate);
 
-        // 5: Customer data
-        supabase
-            .from('appointments')
-            .select('customer_id')
-            .eq('salon_id', salonId)
-            .eq('status', 'completed')
-            .gte('appointment_date', startDate)
-            .lte('appointment_date', endDate),
-      ]);
-
-      final allAppointments = results[0] as List;
-      final dailyData = results[1] as List;
-      final serviceData = results[2] as List;
-      final barberData = results[3] as List;
-      final hourData = results[4] as List;
-      final customerData = results[5] as List;
-
-      // ✅ FIX: double precision + revenue only from completed
-      double totalRevenue = 0.0;
-      int completedCount = 0;
-      int pendingCount = 0;
-      int cancelledCount = 0;
-      int noShowCount = 0;
-
-      for (var item in allAppointments) {
-        final status = item['status'] as String? ?? 'pending';
-        final price = (item['price'] as num?)?.toDouble() ?? 0.0;
-
-        switch (status) {
-          case 'completed':
-            totalRevenue += price; // ✅ Revenue ONLY from completed
-            completedCount++;
-            break;
-          case 'pending':
-          case 'confirmed':
-            pendingCount++;
-            break;
-          case 'cancelled':
-            cancelledCount++;
-            break;
-          case 'no_show':
-            noShowCount++;
-            break;
+        if (isOwner) {
+          q = q.eq('salon_id', sid!);
+        } else {
+          q = q.eq('barber_id', uid);
+          if (sid != null) q = q.eq('salon_id', sid);
         }
-      }
 
-      // ✅ Daily stats with double revenue
-      final Map<String, Map<String, dynamic>> dailyStats = {};
-      for (var item in dailyData) {
-        final date = item['appointment_date'] as String;
-        final status = item['status'] as String? ?? 'pending';
-        final price = (item['price'] as num?)?.toDouble() ?? 0.0;
-
-        if (!dailyStats.containsKey(date)) {
-          dailyStats[date] = {'count': 0, 'revenue': 0.0};
-        }
-        dailyStats[date]!['count'] = (dailyStats[date]!['count'] as int) + 1;
-        // ✅ Only completed revenue in trend
-        if (status == 'completed') {
-          dailyStats[date]!['revenue'] =
-              (dailyStats[date]!['revenue'] as double) + price;
-        }
-      }
-
-      final trendData = dailyStats.entries
-          .map(
-            (e) => <String, dynamic>{
-              'date': e.key,
-              'count': e.value['count'],
-              'revenue': e.value['revenue'],
-            },
-          )
-          .toList()
-        ..sort((a, b) => (a['date'] as String).compareTo(b['date'] as String));
-
-      // ✅ Service distribution
-      final Map<String, int> serviceCounts = {};
-      for (var item in serviceData) {
-        final serviceNames = _extractServiceNamesList(
-          item as Map<String, dynamic>,
-        );
-        for (final name in serviceNames) {
-          serviceCounts[name] = (serviceCounts[name] ?? 0) + 1;
-        }
-      }
-
-      final serviceDistribution = serviceCounts.entries
-          .map((e) => <String, dynamic>{'service': e.key, 'count': e.value})
-          .toList()
-        ..sort((a, b) => (b['count'] as int).compareTo(a['count'] as int));
-
-      // ✅ Barber performance with double revenue
-      final Map<String, Map<String, dynamic>> barberStats = {};
-      for (var item in barberData) {
-        final barberId = item['barber_id'] as String?;
-        if (barberId == null) continue;
-
-        final profile = item['profiles'] as Map?;
-        final name = profile?['full_name']?.toString() ?? 'Unknown';
-        final price = (item['price'] as num?)?.toDouble() ?? 0.0;
-
-        if (!barberStats.containsKey(barberId)) {
-          barberStats[barberId] = {'name': name, 'count': 0, 'revenue': 0.0};
-        }
-        barberStats[barberId]!['count'] =
-            (barberStats[barberId]!['count'] as int) + 1;
-        barberStats[barberId]!['revenue'] =
-            (barberStats[barberId]!['revenue'] as double) + price;
-      }
-
-      final barberPerformance = barberStats.entries
-          .map(
-            (e) => <String, dynamic>{
-              'barber_id': e.key,
-              'barber_name': e.value['name'],
-              'count': e.value['count'],
-              'revenue': e.value['revenue'],
-            },
-          )
-          .toList()
-        ..sort((a, b) => (b['count'] as int).compareTo(a['count'] as int));
-
-      // ✅ Peak hours
-      final Map<int, int> hourCounts = {};
-      for (var item in hourData) {
-        final time = item['start_time'] as String;
-        try {
-          final hour = int.parse(time.split(':')[0]);
-          hourCounts[hour] = (hourCounts[hour] ?? 0) + 1;
-        } catch (e) {
-          continue;
-        }
-      }
-
-      final peakHours = hourCounts.entries
-          .map((e) => <String, dynamic>{'hour': e.key, 'count': e.value})
-          .toList()
-        ..sort((a, b) => (a['hour'] as int).compareTo(b['hour'] as int));
-
-      // ✅ Customer retention
-      final Map<String, int> customerCounts = {};
-      for (var item in customerData) {
-        final customerId = item['customer_id'] as String?;
-        if (customerId == null) continue;
-        customerCounts[customerId] = (customerCounts[customerId] ?? 0) + 1;
-      }
-
-      final retentionData = customerCounts.values;
-      int repeatCustomers = retentionData.where((count) => count > 1).length;
-      int totalCustomers = retentionData.length;
-      double retentionRate = totalCustomers > 0
-          ? (repeatCustomers / totalCustomers) * 100
-          : 0;
-
-      if (!mounted) return;
-      setState(() {
-        _analyticsData = {
-          'total_revenue': totalRevenue,
-          'completed_count': completedCount,
-          'pending_count': pendingCount,
-          'cancelled_count': cancelledCount,
-          'no_show_count': noShowCount,
-          'total_customers': totalCustomers,
-          'repeat_customers': repeatCustomers,
-          'retention_rate': retentionRate,
-          'avg_revenue_per_appointment': completedCount > 0
-              ? totalRevenue / completedCount
-              : 0.0,
-        };
-        _revenueTrend = trendData;
-        _appointmentTrend = trendData;
-        _serviceDistribution = serviceDistribution;
-        _barberPerformance = barberPerformance;
-        _peakHours = peakHours;
+        return q
+            .order('appointment_date', ascending: true)
+            .order('id', ascending: true)
+            .range(from, to);
       });
+
+      if (seq != _loadSeq) return true;
+
+      final result = _compute(
+        rows,
+        byMonth: period == 'This Year',
+        includeBarbers: isOwner,
+      );
+
+      if (!mounted) return true;
+      setState(() {
+        if (newName != null) _salonName = newName;
+        if (newCurrency != null) _salonCurrencyCode = newCurrency;
+        if (newTimezone != null) _salonTimezone = newTimezone;
+        _userTimezone = userTz;
+
+        _analyticsData = result['summary'] as Map<String, dynamic>;
+        _revenueTrend = result['trend'] as List<Map<String, dynamic>>;
+        _appointmentTrend = _revenueTrend;
+        _serviceDistribution = result['services'] as List<Map<String, dynamic>>;
+        _barberPerformance = result['barbers'] as List<Map<String, dynamic>>;
+        _peakHours = result['peak'] as List<Map<String, dynamic>>;
+        _trendByMonth = period == 'This Year';
+
+        _loadedPeriod = period;
+        _hasData = true;
+        _errorMessage = null;
+        _isLoading = false;
+        _refreshing = false;
+      });
+      return true;
     } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _errorMessage = 'Error loading analytics: ${e.toString()}';
-      });
+      debugPrint('Analytics load error: $e');
+      if (!mounted) return true;
+      if (seq != _loadSeq) return true;
+
+      final message = _friendlyError(e);
+
+      if (keepOnError && _hasData) {
+        setState(() => _refreshing = false);
+        _snack(message);
+      } else {
+        setState(() {
+          _errorMessage = message;
+          _hasData = false;
+          _analyticsData = {};
+          _revenueTrend = [];
+          _appointmentTrend = [];
+          _serviceDistribution = [];
+          _barberPerformance = [];
+          _peakHours = [];
+          _isLoading = false;
+          _refreshing = false;
+        });
+      }
+      return false;
     }
   }
 
   // ============================================================
-  // LOAD BARBER ANALYTICS
+  // COMPUTE ANALYTICS (same rules for owner and employee)
+  // - revenue / services / peak hours / retention / employee
+  //   performance count COMPLETED appointments only
+  // - appointment trend counts all statuses
   // ============================================================
-  Future<void> _loadBarberAnalytics(String barberId) async {
-    try {
-      final salonId = widget.salonId != null
-          ? int.tryParse(widget.salonId!)
-          : null;
+  Map<String, dynamic> _compute(
+    List<Map<String, dynamic>> rows, {
+    required bool byMonth,
+    required bool includeBarbers,
+  }) {
+    double totalRevenue = 0.0;
+    int completedCount = 0;
+    int pendingCount = 0;
+    int cancelledCount = 0;
+    int noShowCount = 0;
 
-      final dateRange = _getDateRange();
-      final startDate = dateRange['start']!;
-      final endDate = dateRange['end']!;
+    final dayCount = <String, int>{};
+    final dayRevenue = <String, double>{};
+    final serviceCounts = <String, int>{};
+    final hourCounts = <int, int>{};
+    final customerCounts = <String, int>{};
 
-      var query = supabase
-          .from('appointments')
-          .select('''
-            status,
-            price,
-            appointment_date,
-            start_time,
-            customer_id,
-            appointment_services (
-              service_name,
-              services (
-                name
-              )
-            )
-          ''')
-          .eq('barber_id', barberId)
-          .gte('appointment_date', startDate)
-          .lte('appointment_date', endDate);
+    final barberCount = <String, int>{};
+    final barberRevenue = <String, double>{};
+    final barberName = <String, String>{};
 
-      if (salonId != null) {
-        query = query.eq('salon_id', salonId);
-      }
+    for (final row in rows) {
+      final status = row['status']?.toString() ?? 'pending';
+      final price = _asDouble(row['price']);
+      final isCompleted = status == 'completed';
 
-      final response = await query.order('appointment_date', ascending: true);
-
-      // ✅ double precision + revenue only from completed
-      double totalRevenue = 0.0;
-      int completedCount = 0;
-      int pendingCount = 0;
-      int cancelledCount = 0;
-      int noShowCount = 0;
-
-      final Map<String, Map<String, dynamic>> dailyStats = {};
-      final Map<String, int> serviceCounts = {};
-      final Map<int, int> hourCounts = {};
-      final Map<String, int> customerCounts = {};
-
-      for (var item in response) {
-        final status = item['status'] as String? ?? 'pending';
-        final price = (item['price'] as num?)?.toDouble() ?? 0.0;
-        final date = item['appointment_date'] as String;
-        final time = item['start_time'] as String;
-        final customerId = item['customer_id'] as String?;
-
-        // ✅ Only completed revenue
-        if (status == 'completed') {
+      switch (status) {
+        case 'completed':
           totalRevenue += price;
           completedCount++;
-        } else if (status == 'pending' || status == 'confirmed') {
+          break;
+        case 'pending':
+        case 'confirmed':
           pendingCount++;
-        } else if (status == 'cancelled') {
+          break;
+        case 'cancelled':
           cancelledCount++;
-        } else if (status == 'no_show') {
+          break;
+        case 'no_show':
           noShowCount++;
-        }
+          break;
+      }
 
-        if (!dailyStats.containsKey(date)) {
-          dailyStats[date] = {'count': 0, 'revenue': 0.0};
-        }
-        dailyStats[date]!['count'] = (dailyStats[date]!['count'] as int) + 1;
-        if (status == 'completed') {
-          dailyStats[date]!['revenue'] =
-              (dailyStats[date]!['revenue'] as double) + price;
-        }
-
-        final serviceNames = _extractServiceNamesList(item);
-        for (final name in serviceNames) {
-          serviceCounts[name] = (serviceCounts[name] ?? 0) + 1;
-        }
-
-        try {
-          final hour = int.parse(time.split(':')[0]);
-          hourCounts[hour] = (hourCounts[hour] ?? 0) + 1;
-        } catch (e) {
-          // Ignore malformed time strings
-        }
-
-        if (customerId != null) {
-          customerCounts[customerId] = (customerCounts[customerId] ?? 0) + 1;
+      final date = row['appointment_date']?.toString();
+      if (date != null && date.length >= 7) {
+        final key = byMonth ? date.substring(0, 7) : date;
+        dayCount[key] = (dayCount[key] ?? 0) + 1;
+        if (isCompleted) {
+          dayRevenue[key] = (dayRevenue[key] ?? 0.0) + price;
         }
       }
 
-      final trendData = dailyStats.entries
-          .map(
-            (e) => <String, dynamic>{
-              'date': e.key,
-              'count': e.value['count'],
-              'revenue': e.value['revenue'],
-            },
-          )
-          .toList()
-        ..sort((a, b) => (a['date'] as String).compareTo(b['date'] as String));
+      if (!isCompleted) continue;
 
-      final serviceDistribution = serviceCounts.entries
-          .map((e) => <String, dynamic>{'service': e.key, 'count': e.value})
-          .toList()
-        ..sort((a, b) => (b['count'] as int).compareTo(a['count'] as int));
+      for (final name in _extractServiceNamesList(row)) {
+        serviceCounts[name] = (serviceCounts[name] ?? 0) + 1;
+      }
 
-      final peakHours = hourCounts.entries
-          .map((e) => <String, dynamic>{'hour': e.key, 'count': e.value})
-          .toList()
-        ..sort((a, b) => (a['hour'] as int).compareTo(b['hour'] as int));
+      final time = row['start_time']?.toString();
+      if (time != null && time.isNotEmpty) {
+        final hour = int.tryParse(time.split(':').first);
+        if (hour != null && hour >= 0 && hour <= 23) {
+          hourCounts[hour] = (hourCounts[hour] ?? 0) + 1;
+        }
+      }
 
-      final retentionData = customerCounts.values;
-      int repeatCustomers = retentionData.where((count) => count > 1).length;
-      int totalCustomers = retentionData.length;
-      double retentionRate = totalCustomers > 0
-          ? (repeatCustomers / totalCustomers) * 100
-          : 0;
+      final customerId = row['customer_id']?.toString();
+      if (customerId != null && customerId.isNotEmpty) {
+        customerCounts[customerId] = (customerCounts[customerId] ?? 0) + 1;
+      }
 
-      if (!mounted) return;
-      setState(() {
-        _analyticsData = {
-          'total_revenue': totalRevenue,
-          'completed_count': completedCount,
-          'pending_count': pendingCount,
-          'cancelled_count': cancelledCount,
-          'no_show_count': noShowCount,
-          'total_customers': totalCustomers,
-          'repeat_customers': repeatCustomers,
-          'retention_rate': retentionRate,
-          'avg_revenue_per_appointment': completedCount > 0
-              ? totalRevenue / completedCount
-              : 0.0,
-        };
-        _revenueTrend = trendData;
-        _appointmentTrend = trendData;
-        _serviceDistribution = serviceDistribution;
-        _peakHours = peakHours;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _errorMessage = 'Error loading analytics: ${e.toString()}';
-      });
+      if (includeBarbers) {
+        final barberId = row['barber_id']?.toString();
+        if (barberId != null && barberId.isNotEmpty) {
+          final profile = row['profiles'];
+          if (profile is Map) {
+            final n = profile['full_name']?.toString();
+            if (n != null && n.isNotEmpty) barberName[barberId] = n;
+          }
+          barberCount[barberId] = (barberCount[barberId] ?? 0) + 1;
+          barberRevenue[barberId] = (barberRevenue[barberId] ?? 0.0) + price;
+        }
+      }
     }
+
+    final trendKeys = dayCount.keys.toList()..sort();
+    final trend = trendKeys
+        .map(
+          (k) => <String, dynamic>{
+            'date': k,
+            'count': dayCount[k] ?? 0,
+            'revenue': dayRevenue[k] ?? 0.0,
+          },
+        )
+        .toList();
+
+    final services =
+        serviceCounts.entries
+            .map((e) => <String, dynamic>{'service': e.key, 'count': e.value})
+            .toList()
+          ..sort((a, b) => (b['count'] as int).compareTo(a['count'] as int));
+
+    final peak =
+        hourCounts.entries
+            .map((e) => <String, dynamic>{'hour': e.key, 'count': e.value})
+            .toList()
+          ..sort((a, b) => (a['hour'] as int).compareTo(b['hour'] as int));
+
+    final barbers =
+        barberCount.entries
+            .map(
+              (e) => <String, dynamic>{
+                'barber_id': e.key,
+                'barber_name': barberName[e.key] ?? 'Unknown',
+                'count': e.value,
+                'revenue': barberRevenue[e.key] ?? 0.0,
+              },
+            )
+            .toList()
+          ..sort((a, b) => (b['count'] as int).compareTo(a['count'] as int));
+
+    final repeatCustomers = customerCounts.values
+        .where((count) => count > 1)
+        .length;
+    final totalCustomers = customerCounts.length;
+    final retentionRate = totalCustomers > 0
+        ? (repeatCustomers / totalCustomers) * 100
+        : 0.0;
+
+    return {
+      'summary': <String, dynamic>{
+        'total_revenue': totalRevenue,
+        'completed_count': completedCount,
+        'pending_count': pendingCount,
+        'cancelled_count': cancelledCount,
+        'no_show_count': noShowCount,
+        'total_customers': totalCustomers,
+        'repeat_customers': repeatCustomers,
+        'retention_rate': retentionRate,
+        'avg_revenue_per_appointment': completedCount > 0
+            ? totalRevenue / completedCount
+            : 0.0,
+      },
+      'trend': trend,
+      'services': services,
+      'barbers': barbers,
+      'peak': peak,
+    };
+  }
+
+  // ============================================================
+  // ACTIONS
+  // ============================================================
+
+  Future<void> _changePeriod(String period) async {
+    if (period == _selectedPeriod) return;
+    setState(() => _selectedPeriod = period);
+
+    final ok = await _loadData(showLoader: false, keepOnError: true);
+    if (!ok && mounted) {
+      // Load failed: selector must match the data that is still on screen
+      setState(() => _selectedPeriod = _loadedPeriod);
+    }
+  }
+
+  Future<void> _reload() async {
+    await _loadData(showLoader: !_hasData, keepOnError: true);
+  }
+
+  Future<void> _pullToRefresh() async {
+    await _loadData(showLoader: false, keepOnError: true);
   }
 
   // ============================================================
@@ -739,7 +658,9 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     _isWeb = context.isWeb;
     _isTablet = context.isTablet;
     _isDark = context.isDarkMode;
-    _screenWidth = MediaQuery.of(context).size.width;
+    _screenWidth = MediaQuery.sizeOf(context).width;
+
+    final busy = _isLoading || _refreshing;
 
     return Scaffold(
       backgroundColor: _isDark ? const Color(0xFF121212) : Colors.white,
@@ -763,6 +684,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                   fontWeight: FontWeight.normal,
                   color: Colors.white70,
                 ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
           ],
         ),
@@ -772,7 +695,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
         centerTitle: _isWeb,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: Colors.white),
-          onPressed: () => Navigator.pop(context),
+          onPressed: () => Navigator.of(context).maybePop(),
           tooltip: 'Back',
         ),
         actions: [
@@ -802,69 +725,71 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
             ),
           IconButton(
             icon: const Icon(Icons.refresh, color: Colors.white),
-            onPressed: _loadData,
+            tooltip: 'Refresh',
+            onPressed: busy ? null : _reload,
           ),
         ],
       ),
-      body: SafeArea(
-        child: _isLoading
-            ? Center(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    CircularProgressIndicator(color: AppTheme.primary),
-                    const SizedBox(height: 16),
-                    Text(
-                      'Loading analytics...',
-                      style: TextStyle(
-                        color: _isDark ? Colors.white60 : Colors.grey,
-                      ),
-                    ),
-                  ],
-                ),
-              )
-            : _errorMessage != null
-                ? Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          Icons.error_outline,
-                          size: 64,
-                          color: _isDark ? Colors.white30 : Colors.grey[400],
-                        ),
-                        const SizedBox(height: 16),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 24),
-                          child: Text(
-                            _errorMessage!,
-                            style: TextStyle(
-                              color:
-                                  _isDark ? Colors.white60 : Colors.grey[600],
-                            ),
-                            textAlign: TextAlign.center,
-                          ),
-                        ),
-                        const SizedBox(height: 24),
-                        ElevatedButton(
-                          onPressed: _loadData,
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppTheme.primary,
-                            foregroundColor: Colors.white,
-                          ),
-                          child: const Text('Retry'),
-                        ),
-                      ],
-                    ),
-                  )
-                : _isWeb
-                    ? _buildWebLayout()
-                    : _buildMobileLayout(),
-      ),
+      body: SafeArea(child: _buildBody()),
     );
   }
 
-  // ✅ WEB LAYOUT
+  Widget _buildBody() {
+    if (_isLoading) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const CircularProgressIndicator(color: AppTheme.primary),
+            const SizedBox(height: 16),
+            Text(
+              'Loading analytics...',
+              style: TextStyle(color: _isDark ? Colors.white60 : Colors.grey),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (_errorMessage != null) {
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                Icons.error_outline,
+                size: 64,
+                color: _isDark ? Colors.white30 : Colors.grey[400],
+              ),
+              const SizedBox(height: 16),
+              Text(
+                _errorMessage!,
+                style: TextStyle(
+                  color: _isDark ? Colors.white60 : Colors.grey[600],
+                ),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 24),
+              ElevatedButton(
+                onPressed: () => _loadData(),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.primary,
+                  foregroundColor: Colors.white,
+                ),
+                child: const Text('Retry'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return _isWeb ? _buildWebLayout() : _buildMobileLayout();
+  }
+
+  // WEB LAYOUT
   Widget _buildWebLayout() {
     return Center(
       child: Container(
@@ -876,30 +801,46 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           thickness: 8.0,
           radius: const Radius.circular(10),
           scrollbarOrientation: ScrollbarOrientation.right,
-          child: SingleChildScrollView(
-            controller: _scrollController,
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.all(24),
-            child: _buildContent(),
+          child: RefreshIndicator(
+            onRefresh: _pullToRefresh,
+            child: SingleChildScrollView(
+              controller: _scrollController,
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.all(24),
+              child: _buildContent(),
+            ),
           ),
         ),
       ),
     );
   }
 
-  // ✅ MOBILE LAYOUT
+  // MOBILE LAYOUT
   Widget _buildMobileLayout() {
-    return SingleChildScrollView(
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.all(16),
-      child: _buildContent(),
+    return RefreshIndicator(
+      onRefresh: _pullToRefresh,
+      child: SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(16),
+        child: _buildContent(),
+      ),
     );
   }
 
-  // ✅ CONTENT
+  // CONTENT
   Widget _buildContent() {
     return Column(
       children: [
+        if (_refreshing) ...[
+          const ClipRRect(
+            borderRadius: BorderRadius.all(Radius.circular(4)),
+            child: LinearProgressIndicator(
+              minHeight: 3,
+              color: AppTheme.primary,
+            ),
+          ),
+          const SizedBox(height: 8),
+        ],
         if (_isDifferentTimezone) _buildTimezoneInfoBanner(),
         if (_isDifferentTimezone) const SizedBox(height: 12),
         _buildPeriodSelector(),
@@ -922,7 +863,132 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   }
 
   // ============================================================
-  // ✅ TIMEZONE INFO BANNER
+  // SHARED CARD WIDGETS
+  // ============================================================
+  Widget _card({required Widget child, double padding = 16}) {
+    return Card(
+      elevation: 2,
+      color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: _isDark
+            ? BorderSide(color: Colors.grey[800]!, width: 0.5)
+            : BorderSide.none,
+      ),
+      child: Padding(padding: EdgeInsets.all(padding), child: child),
+    );
+  }
+
+  Widget _cardTitle(IconData icon, String title, {String? trailing}) {
+    return Row(
+      children: [
+        Icon(icon, color: AppTheme.primary),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            title,
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: _isDark ? Colors.white : Colors.black87,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        if (trailing != null)
+          Text(
+            trailing,
+            style: TextStyle(
+              fontSize: 11,
+              color: _isDark ? Colors.white70 : Colors.grey[500],
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// Bar chart. Scrolls horizontally when there are too many bars to fit.
+  Widget _buildBarChart({
+    required List<Map<String, dynamic>> items,
+    required double maxValue,
+    required double Function(Map<String, dynamic>) valueOf,
+    required String Function(Map<String, dynamic>) topLabel,
+    required String Function(Map<String, dynamic>) bottomLabel,
+    required List<Color> colors,
+    double topFontSize = 9,
+  }) {
+    final labelColor = _isDark ? Colors.white70 : Colors.grey;
+
+    return SizedBox(
+      height: 150,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          const slotWidth = 36.0;
+          final needed = items.length * slotWidth;
+          final overflowing = needed > constraints.maxWidth;
+          final width = overflowing ? needed : constraints.maxWidth;
+
+          final chart = SizedBox(
+            width: width,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: items.map((item) {
+                final value = valueOf(item);
+                final height = maxValue > 0 ? (value / maxValue) * 110 : 0.0;
+
+                return Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      Text(
+                        topLabel(item),
+                        style: TextStyle(
+                          fontSize: topFontSize,
+                          color: labelColor,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 2),
+                      Container(
+                        height: height > 0 ? height : 2,
+                        width: 16,
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(colors: colors),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        bottomLabel(item),
+                        style: TextStyle(fontSize: 8, color: labelColor),
+                        maxLines: 1,
+                        overflow: TextOverflow.clip,
+                        textAlign: TextAlign.center,
+                      ),
+                    ],
+                  ),
+                );
+              }).toList(),
+            ),
+          );
+
+          if (overflowing) {
+            return SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: chart,
+            );
+          }
+          return chart;
+        },
+      ),
+    );
+  }
+
+  // ============================================================
+  // TIMEZONE INFO BANNER
   // ============================================================
   Widget _buildTimezoneInfoBanner() {
     return Container(
@@ -948,7 +1014,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Salon timezone: ${_getSalonTimezoneDisplay()}',
+                  'Business timezone: ${_getSalonTimezoneDisplay()}',
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -957,7 +1023,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  'All analytics shown in salon\'s timezone. Your timezone: ${_getUserTimezoneDisplay()}',
+                  'All analytics are shown in the business timezone. Your timezone: ${_getUserTimezoneDisplay()}',
                   style: TextStyle(
                     fontSize: 11,
                     color: _isDark ? Colors.white70 : Colors.grey[700],
@@ -975,7 +1041,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   // PERIOD SELECTOR
   // ============================================================
   Widget _buildPeriodSelector() {
-    final periods = ['Today', 'This Week', 'This Month', 'This Year'];
+    const periods = ['Today', 'This Week', 'This Month', 'This Year'];
 
     return Container(
       padding: const EdgeInsets.all(4),
@@ -991,12 +1057,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           final isSelected = _selectedPeriod == period;
           return Expanded(
             child: GestureDetector(
-              onTap: () {
-                setState(() {
-                  _selectedPeriod = period;
-                });
-                _loadData();
-              },
+              onTap: () => _changePeriod(period),
               child: Container(
                 padding: const EdgeInsets.symmetric(vertical: 10),
                 decoration: BoxDecoration(
@@ -1028,6 +1089,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                           ? AppTheme.primary
                           : (_isDark ? Colors.white60 : Colors.grey[600]),
                     ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
               ),
@@ -1043,12 +1106,12 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   // ============================================================
   Widget _buildKPICards() {
     final data = _analyticsData;
-    final revenue = data['total_revenue'] ?? 0.0;
-    final completed = data['completed_count'] ?? 0;
-    final pending = data['pending_count'] ?? 0;
-    final cancelled = data['cancelled_count'] ?? 0;
-    final noShow = data['no_show_count'] ?? 0;
-    final avgRevenue = data['avg_revenue_per_appointment'] ?? 0.0;
+    final revenue = _asDouble(data['total_revenue']);
+    final completed = _asInt(data['completed_count']);
+    final pending = _asInt(data['pending_count']);
+    final cancelled = _asInt(data['cancelled_count']);
+    final noShow = _asInt(data['no_show_count']);
+    final avgRevenue = _asDouble(data['avg_revenue_per_appointment']);
 
     final children = <Widget>[
       _buildKPICard(
@@ -1119,70 +1182,64 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   }) {
     final shouldHideIconText = _isMobile && iconText != null;
 
-    return Card(
-      elevation: 2,
-      color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: _isDark
-            ? BorderSide(color: Colors.grey[800]!, width: 0.5)
-            : BorderSide.none,
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            if (!shouldHideIconText)
-              Container(
-                padding: EdgeInsets.all(_isTablet ? 10 : 8),
-                decoration: BoxDecoration(
-                  color: color.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(_isTablet ? 14.0 : 12.0),
-                ),
-                child: iconText != null
-                    ? Center(
-                        widthFactor: 1.0,
-                        child: Text(
-                          iconText,
-                          style: TextStyle(
-                            fontSize: (_isTablet ? 22 : 18) * 0.75,
-                            fontWeight: FontWeight.bold,
-                            color: color,
-                          ),
+    return _card(
+      padding: 12,
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          if (!shouldHideIconText)
+            Container(
+              padding: EdgeInsets.all(_isTablet ? 10 : 8),
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(_isTablet ? 14.0 : 12.0),
+              ),
+              child: iconText != null
+                  ? Center(
+                      widthFactor: 1.0,
+                      child: Text(
+                        iconText,
+                        style: TextStyle(
+                          fontSize: (_isTablet ? 22 : 18) * 0.75,
+                          fontWeight: FontWeight.bold,
+                          color: color,
                         ),
-                      )
-                    : Icon(icon!, color: color, size: _isTablet ? 32 : 28),
-              )
-            else
-              Icon(
-                icon ?? Icons.attach_money,
-                color: color,
-                size: _isTablet ? 32 : 28,
-              ),
-            const SizedBox(height: 6),
-            Text(
-              value,
-              style: TextStyle(
-                fontSize: _isTablet ? 16 : 14,
-                fontWeight: FontWeight.bold,
-                color: color,
-              ),
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+                      ),
+                    )
+                  : Icon(
+                      icon ?? Icons.bar_chart,
+                      color: color,
+                      size: _isTablet ? 32 : 28,
+                    ),
+            )
+          else
+            Icon(
+              icon ?? Icons.attach_money,
+              color: color,
+              size: _isTablet ? 32 : 28,
             ),
-            const SizedBox(height: 2),
-            Text(
-              title,
-              style: TextStyle(
-                fontSize: _isTablet ? 11 : 10,
-                color: _isDark ? Colors.white60 : Colors.grey[600],
-              ),
-              textAlign: TextAlign.center,
+          const SizedBox(height: 6),
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: _isTablet ? 16 : 14,
+              fontWeight: FontWeight.bold,
+              color: color,
             ),
-          ],
-        ),
+            textAlign: TextAlign.center,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          const SizedBox(height: 2),
+          Text(
+            title,
+            style: TextStyle(
+              fontSize: _isTablet ? 11 : 10,
+              color: _isDark ? Colors.white60 : Colors.grey[600],
+            ),
+            textAlign: TextAlign.center,
+          ),
+        ],
       ),
     );
   }
@@ -1195,106 +1252,42 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
       return _buildEmptyChart('No revenue data available');
     }
 
-    // ✅ maxRevenue as double
     double maxRevenue = _revenueTrend.fold<double>(0.0, (max, item) {
-      final val = (item['revenue'] as num?)?.toDouble() ?? 0.0;
+      final val = _asDouble(item['revenue']);
       return val > max ? val : max;
     });
     if (maxRevenue == 0) maxRevenue = 1.0;
     final chartMax = maxRevenue * 1.1;
 
-    return Card(
-      elevation: 2,
-      color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: _isDark
-            ? BorderSide(color: Colors.grey[800]!, width: 0.5)
-            : BorderSide.none,
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.trending_up, color: AppTheme.primary),
-                const SizedBox(width: 8),
-                Text(
-                  'Revenue Trend',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: _isDark ? Colors.white : Colors.black87,
-                  ),
-                ),
-                const Spacer(),
-                Text(
-                  '${_revenueTrend.length} days',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: _isDark ? Colors.white70 : Colors.grey[500],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              height: 150,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: _revenueTrend.map((item) {
-                  final revenue =
-                      (item['revenue'] as num?)?.toDouble() ?? 0.0;
-                  final date = item['date'] as String? ?? '';
-                  final height = (revenue / chartMax) * 120;
-
-                  return Expanded(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        Text(
-                          _formatCompactPrice(revenue),
-                          style: TextStyle(
-                            fontSize: 8,
-                            color: _isDark ? Colors.white70 : Colors.grey,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        const SizedBox(height: 2),
-                        Container(
-                          height: height > 0 ? height : 2,
-                          width: 16,
-                          decoration: BoxDecoration(
-                            gradient: const LinearGradient(
-                              colors: [
-                                AppTheme.primary,
-                                AppTheme.primaryLight,
-                              ],
-                            ),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          _formatDateLabel(date),
-                          style: TextStyle(
-                            fontSize: 8,
-                            color: _isDark ? Colors.white70 : Colors.grey,
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                }).toList(),
-              ),
-            ),
-          ],
-        ),
+    return _card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _cardTitle(
+            Icons.trending_up,
+            'Revenue Trend',
+            trailing: _trendCountLabel(),
+          ),
+          const SizedBox(height: 12),
+          _buildBarChart(
+            items: _revenueTrend,
+            maxValue: chartMax,
+            valueOf: (item) => _asDouble(item['revenue']),
+            topLabel: (item) => _formatCompactPrice(_asDouble(item['revenue'])),
+            bottomLabel: (item) =>
+                _formatDateLabel(item['date']?.toString() ?? ''),
+            colors: const [AppTheme.primary, AppTheme.primaryLight],
+            topFontSize: 8,
+          ),
+        ],
       ),
     );
+  }
+
+  String _trendCountLabel() {
+    final n = _revenueTrend.length;
+    if (_trendByMonth) return '$n ${n == 1 ? 'month' : 'months'}';
+    return '$n ${n == 1 ? 'day' : 'days'}';
   }
 
   // ============================================================
@@ -1305,96 +1298,33 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
       return _buildEmptyChart('No appointment data available');
     }
 
-    final maxCount = _appointmentTrend.fold<int>(0, (max, item) {
-          final val = item['count'] as int? ?? 0;
+    final maxCount =
+        _appointmentTrend.fold<int>(0, (max, item) {
+          final val = _asInt(item['count']);
           return val > max ? val : max;
         }) +
         1;
 
-    return Card(
-      elevation: 2,
-      color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: _isDark
-            ? BorderSide(color: Colors.grey[800]!, width: 0.5)
-            : BorderSide.none,
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.calendar_today, color: AppTheme.primary),
-                const SizedBox(width: 8),
-                Text(
-                  'Appointment Trend',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: _isDark ? Colors.white : Colors.black87,
-                  ),
-                ),
-                const Spacer(),
-                Text(
-                  '${_appointmentTrend.length} days',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: _isDark ? Colors.white70 : Colors.grey[500],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              height: 150,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: _appointmentTrend.map((item) {
-                  final count = item['count'] as int? ?? 0;
-                  final date = item['date'] as String? ?? '';
-                  final height = (count / maxCount) * 120;
-
-                  return Expanded(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        Text(
-                          '$count',
-                          style: TextStyle(
-                            fontSize: 9,
-                            color: _isDark ? Colors.white70 : Colors.grey,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Container(
-                          height: height > 0 ? height : 2,
-                          width: 16,
-                          decoration: BoxDecoration(
-                            gradient: const LinearGradient(
-                              colors: [Colors.blue, Colors.lightBlue],
-                            ),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          _formatDateLabel(date),
-                          style: TextStyle(
-                            fontSize: 8,
-                            color: _isDark ? Colors.white70 : Colors.grey,
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                }).toList(),
-              ),
-            ),
-          ],
-        ),
+    return _card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _cardTitle(
+            Icons.calendar_today,
+            'Appointment Trend',
+            trailing: _trendCountLabel(),
+          ),
+          const SizedBox(height: 12),
+          _buildBarChart(
+            items: _appointmentTrend,
+            maxValue: maxCount.toDouble(),
+            valueOf: (item) => _asInt(item['count']).toDouble(),
+            topLabel: (item) => '${_asInt(item['count'])}',
+            bottomLabel: (item) =>
+                _formatDateLabel(item['date']?.toString() ?? ''),
+            colors: const [Colors.blue, Colors.lightBlue],
+          ),
+        ],
       ),
     );
   }
@@ -1409,120 +1339,93 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 
     final total = _serviceDistribution.fold<int>(
       0,
-      (sum, item) => sum + (item['count'] as int? ?? 0),
+      (sum, item) => sum + _asInt(item['count']),
     );
 
-    return Card(
-      elevation: 2,
-      color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: _isDark
-            ? BorderSide(color: Colors.grey[800]!, width: 0.5)
-            : BorderSide.none,
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.pie_chart, color: AppTheme.primary),
-                const SizedBox(width: 8),
-                Text(
-                  'Service Distribution',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: _isDark ? Colors.white : Colors.black87,
-                  ),
-                ),
-                const Spacer(),
-                Text(
-                  '${_serviceDistribution.length} services',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: _isDark ? Colors.white70 : Colors.grey[500],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            ..._serviceDistribution.take(5).map((item) {
-              final service = item['service'] as String? ?? 'Unknown';
-              final count = item['count'] as int? ?? 0;
-              final percentage = total > 0
-                  ? (count / total * 100).toStringAsFixed(1)
-                  : '0';
+    return _card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _cardTitle(
+            Icons.pie_chart,
+            'Service Distribution',
+            trailing:
+                '${_serviceDistribution.length} ${_serviceDistribution.length == 1 ? 'service' : 'services'}',
+          ),
+          const SizedBox(height: 12),
+          ..._serviceDistribution.take(5).map((item) {
+            final service = item['service']?.toString() ?? 'Unknown';
+            final count = _asInt(item['count']);
+            final percentage = total > 0
+                ? (count / total * 100).toStringAsFixed(1)
+                : '0';
 
-              return Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Row(
-                  children: [
-                    SizedBox(
-                      width: 80,
-                      child: Text(
-                        service,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                          color: _isDark ? Colors.white : Colors.black87,
-                        ),
-                        overflow: TextOverflow.ellipsis,
+            return Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 80,
+                    child: Text(
+                      service,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: _isDark ? Colors.white : Colors.black87,
                       ),
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    Expanded(
-                      child: Container(
-                        height: 8,
-                        decoration: BoxDecoration(
-                          color: _isDark ? Colors.grey[800] : Colors.grey[200],
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: FractionallySizedBox(
-                          widthFactor: total > 0 ? count / total : 0,
-                          child: Container(
-                            decoration: BoxDecoration(
-                              gradient: const LinearGradient(
-                                colors: [
-                                  AppTheme.primary,
-                                  AppTheme.primaryLight,
-                                ],
-                              ),
-                              borderRadius: BorderRadius.circular(4),
+                  ),
+                  Expanded(
+                    child: Container(
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: _isDark ? Colors.grey[800] : Colors.grey[200],
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: FractionallySizedBox(
+                        alignment: Alignment.centerLeft,
+                        widthFactor: total > 0
+                            ? (count / total).clamp(0.0, 1.0)
+                            : 0,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            gradient: const LinearGradient(
+                              colors: [AppTheme.primary, AppTheme.primaryLight],
                             ),
+                            borderRadius: BorderRadius.circular(4),
                           ),
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    Text(
-                      '$count ($percentage%)',
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: _isDark ? Colors.white60 : Colors.grey[600],
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            }),
-            if (_serviceDistribution.length > 5)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Center(
-                  child: Text(
-                    '+ ${_serviceDistribution.length - 5} more services',
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    '$count ($percentage%)',
                     style: TextStyle(
                       fontSize: 11,
-                      color: _isDark ? Colors.white70 : Colors.grey[500],
-                      fontStyle: FontStyle.italic,
+                      color: _isDark ? Colors.white60 : Colors.grey[600],
                     ),
+                  ),
+                ],
+              ),
+            );
+          }),
+          if (_serviceDistribution.length > 5)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Center(
+                child: Text(
+                  '+ ${_serviceDistribution.length - 5} more services',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: _isDark ? Colors.white70 : Colors.grey[500],
+                    fontStyle: FontStyle.italic,
                   ),
                 ),
               ),
-          ],
-        ),
+            ),
+        ],
       ),
     );
   }
@@ -1535,96 +1438,33 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
       return const SizedBox.shrink();
     }
 
-    final maxCount = _peakHours.fold<int>(0, (max, item) {
-          final val = item['count'] as int? ?? 0;
+    final maxCount =
+        _peakHours.fold<int>(0, (max, item) {
+          final val = _asInt(item['count']);
           return val > max ? val : max;
         }) +
         1;
 
-    return Card(
-      elevation: 2,
-      color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: _isDark
-            ? BorderSide(color: Colors.grey[800]!, width: 0.5)
-            : BorderSide.none,
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.access_time, color: AppTheme.primary),
-                const SizedBox(width: 8),
-                Text(
-                  'Peak Hours',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: _isDark ? Colors.white : Colors.black87,
-                  ),
-                ),
-                const Spacer(),
-                Text(
-                  '${_peakHours.length} hours',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: _isDark ? Colors.white70 : Colors.grey[500],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              height: 150,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: _peakHours.map((item) {
-                  final count = item['count'] as int? ?? 0;
-                  final hour = item['hour'] as int? ?? 0;
-                  final height = (count / maxCount) * 120;
-
-                  return Expanded(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        Text(
-                          '$count',
-                          style: TextStyle(
-                            fontSize: 9,
-                            color: _isDark ? Colors.white70 : Colors.grey,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Container(
-                          height: height > 0 ? height : 2,
-                          width: 16,
-                          decoration: BoxDecoration(
-                            gradient: const LinearGradient(
-                              colors: [Colors.deepOrange, Colors.orange],
-                            ),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          _formatHour(hour),
-                          style: TextStyle(
-                            fontSize: 8,
-                            color: _isDark ? Colors.white70 : Colors.grey,
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                }).toList(),
-              ),
-            ),
-          ],
-        ),
+    return _card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _cardTitle(
+            Icons.access_time,
+            'Peak Hours',
+            trailing:
+                '${_peakHours.length} ${_peakHours.length == 1 ? 'hour' : 'hours'}',
+          ),
+          const SizedBox(height: 12),
+          _buildBarChart(
+            items: _peakHours,
+            maxValue: maxCount.toDouble(),
+            valueOf: (item) => _asInt(item['count']).toDouble(),
+            topLabel: (item) => '${_asInt(item['count'])}',
+            bottomLabel: (item) => _formatHour(_asInt(item['hour'])),
+            colors: const [Colors.deepOrange, Colors.orange],
+          ),
+        ],
       ),
     );
   }
@@ -1633,110 +1473,86 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   // CUSTOMER RETENTION
   // ============================================================
   Widget _buildCustomerRetention() {
-    final totalCustomers = _analyticsData['total_customers'] ?? 0;
-    final repeatCustomers = _analyticsData['repeat_customers'] ?? 0;
-    final retentionRate =
-        (_analyticsData['retention_rate'] as num?)?.toDouble() ?? 0.0;
+    final totalCustomers = _asInt(_analyticsData['total_customers']);
+    final repeatCustomers = _asInt(_analyticsData['repeat_customers']);
+    final retentionRate = _asDouble(_analyticsData['retention_rate']);
 
     if (totalCustomers == 0) {
       return const SizedBox.shrink();
     }
 
-    return Card(
-      elevation: 2,
-      color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: _isDark
-            ? BorderSide(color: Colors.grey[800]!, width: 0.5)
-            : BorderSide.none,
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.people, color: AppTheme.primary),
-                const SizedBox(width: 8),
-                Text(
-                  'Customer Retention',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: _isDark ? Colors.white : Colors.black87,
-                  ),
+    return _card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _cardTitle(Icons.people, 'Customer Retention'),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: _buildRetentionStat(
+                  label: 'Total Customers',
+                  value: '$totalCustomers',
+                  color: Colors.blue,
                 ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: _buildRetentionStat(
-                    label: 'Total Customers',
-                    value: '$totalCustomers',
-                    color: Colors.blue,
-                  ),
-                ),
-                Expanded(
-                  child: _buildRetentionStat(
-                    label: 'Repeat Customers',
-                    value: '$repeatCustomers',
-                    color: Colors.green,
-                  ),
-                ),
-                Expanded(
-                  child: _buildRetentionStat(
-                    label: 'Retention Rate',
-                    value: '${retentionRate.toStringAsFixed(1)}%',
-                    color: Colors.purple,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Container(
-              height: 8,
-              decoration: BoxDecoration(
-                color: _isDark ? Colors.grey[800] : Colors.grey[200],
-                borderRadius: BorderRadius.circular(4),
               ),
-              child: FractionallySizedBox(
-                widthFactor: (retentionRate / 100).clamp(0.0, 1.0),
-                child: Container(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      colors: [
-                        Colors.green,
-                        retentionRate > 70 ? Colors.green : Colors.orange,
-                      ],
-                    ),
-                    borderRadius: BorderRadius.circular(4),
+              Expanded(
+                child: _buildRetentionStat(
+                  label: 'Repeat Customers',
+                  value: '$repeatCustomers',
+                  color: Colors.green,
+                ),
+              ),
+              Expanded(
+                child: _buildRetentionStat(
+                  label: 'Retention Rate',
+                  value: '${retentionRate.toStringAsFixed(1)}%',
+                  color: Colors.purple,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Container(
+            height: 8,
+            decoration: BoxDecoration(
+              color: _isDark ? Colors.grey[800] : Colors.grey[200],
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: FractionallySizedBox(
+              alignment: Alignment.centerLeft,
+              widthFactor: (retentionRate / 100).clamp(0.0, 1.0),
+              child: Container(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [
+                      Colors.green,
+                      retentionRate > 70 ? Colors.green : Colors.orange,
+                    ],
                   ),
+                  borderRadius: BorderRadius.circular(4),
                 ),
               ),
             ),
-            const SizedBox(height: 8),
-            Text(
-              retentionRate > 70
-                  ? 'Excellent retention rate! 🎉'
+          ),
+          const SizedBox(height: 8),
+          Text(
+            retentionRate > 70
+                ? 'Excellent retention rate! 🎉'
+                : retentionRate > 50
+                ? 'Good retention rate 👍'
+                : 'Work on improving retention 💪',
+            style: TextStyle(
+              fontSize: 12,
+              color: retentionRate > 70
+                  ? Colors.green
                   : retentionRate > 50
-                      ? 'Good retention rate 👍'
-                      : 'Work on improving retention 💪',
-              style: TextStyle(
-                fontSize: 12,
-                color: retentionRate > 70
-                    ? Colors.green
-                    : retentionRate > 50
-                        ? Colors.orange
-                        : (_isDark ? Colors.white70 : Colors.grey),
-                fontWeight: FontWeight.w500,
-              ),
+                  ? Colors.orange
+                  : (_isDark ? Colors.white70 : Colors.grey),
+              fontWeight: FontWeight.w500,
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -1770,143 +1586,120 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   }
 
   // ============================================================
-  // BARBER PERFORMANCE (Owner only)
+  // EMPLOYEE PERFORMANCE (Owner only)
   // ============================================================
   Widget _buildBarberPerformance() {
     if (_barberPerformance.isEmpty) {
       return const SizedBox.shrink();
     }
 
-    return Card(
-      elevation: 2,
-      color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: _isDark
-            ? BorderSide(color: Colors.grey[800]!, width: 0.5)
-            : BorderSide.none,
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.people, color: AppTheme.primary),
-                const SizedBox(width: 8),
-                Text(
-                  'Barber Performance',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: _isDark ? Colors.white : Colors.black87,
-                  ),
-                ),
-                const Spacer(),
-                Text(
-                  '${_barberPerformance.length} barbers',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: _isDark ? Colors.white70 : Colors.grey[500],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            ..._barberPerformance.map((item) {
-              final name = item['barber_name'] as String? ?? 'Unknown';
-              final count = item['count'] as int? ?? 0;
-              final revenue = (item['revenue'] as num?)?.toDouble() ?? 0.0;
+    return _card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _cardTitle(
+            Icons.people,
+            'Employee Performance',
+            trailing:
+                '${_barberPerformance.length} ${_barberPerformance.length == 1 ? 'employee' : 'employees'}',
+          ),
+          const SizedBox(height: 12),
+          ..._barberPerformance.map((item) {
+            final name = item['barber_name']?.toString() ?? 'Unknown';
+            final count = _asInt(item['count']);
+            final revenue = _asDouble(item['revenue']);
 
-              return Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 4,
-                      height: 30,
-                      decoration: BoxDecoration(
-                        color: AppTheme.primary,
-                        borderRadius: BorderRadius.circular(2),
-                      ),
+            return Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                children: [
+                  Container(
+                    width: 4,
+                    height: 30,
+                    decoration: BoxDecoration(
+                      color: AppTheme.primary,
+                      borderRadius: BorderRadius.circular(2),
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            name,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w500,
-                              color: _isDark ? Colors.white : Colors.black87,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          name,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            color: _isDark ? Colors.white : Colors.black87,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        Row(
+                          children: [
+                            Text(
+                              '$count ${count == 1 ? 'appointment' : 'appointments'}',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: _isDark
+                                    ? Colors.white60
+                                    : Colors.grey[500],
+                              ),
                             ),
-                          ),
-                          Row(
-                            children: [
-                              Text(
-                                '$count appointments',
-                                style: TextStyle(
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                _formatPrice(revenue),
+                                style: const TextStyle(
                                   fontSize: 11,
-                                  color: _isDark
-                                      ? Colors.white60
-                                      : Colors.grey[500],
+                                  color: Colors.green,
+                                  fontWeight: FontWeight.w500,
                                 ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
-                              const SizedBox(width: 8),
-                              Flexible(
-                                child: Text(
-                                  _formatPrice(revenue),
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    color: Colors.green,
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppTheme.primary.withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(
-                            Icons.star,
-                            size: 12,
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppTheme.primary.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.star,
+                          size: 12,
+                          color: AppTheme.primary,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          '$count',
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
                             color: AppTheme.primary,
                           ),
-                          const SizedBox(width: 4),
-                          Text(
-                            '$count',
-                            style: const TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.bold,
-                              color: AppTheme.primary,
-                            ),
-                          ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-              );
-            }),
-          ],
-        ),
+                  ),
+                ],
+              ),
+            );
+          }),
+        ],
       ),
     );
   }
@@ -1915,17 +1708,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   // HELPERS
   // ============================================================
   Widget _buildEmptyChart(String message) {
-    return Card(
-      elevation: 2,
-      color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: _isDark
-            ? BorderSide(color: Colors.grey[800]!, width: 0.5)
-            : BorderSide.none,
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(20),
+    return _card(
+      padding: 20,
+      child: SizedBox(
+        width: double.infinity,
         child: Column(
           children: [
             Icon(
@@ -1939,6 +1725,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
               style: TextStyle(
                 color: _isDark ? Colors.white60 : Colors.grey[500],
               ),
+              textAlign: TextAlign.center,
             ),
           ],
         ),
@@ -1946,16 +1733,31 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     );
   }
 
+  /// 'yyyy-MM-dd' -> 'dd/MM', 'yyyy-MM' -> 'Jan'
   String _formatDateLabel(String date) {
-    try {
-      final parts = date.split('-');
-      if (parts.length == 3) {
-        return '${parts[2]}/${parts[1]}';
-      }
-      return date;
-    } catch (e) {
-      return date;
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    final parts = date.split('-');
+    if (parts.length == 3) {
+      return '${parts[2]}/${parts[1]}';
     }
+    if (parts.length == 2) {
+      final m = int.tryParse(parts[1]);
+      if (m != null && m >= 1 && m <= 12) return months[m - 1];
+    }
+    return date;
   }
 
   String _formatHour(int hour) {

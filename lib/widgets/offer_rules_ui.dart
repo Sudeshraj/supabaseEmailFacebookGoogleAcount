@@ -3,19 +3,31 @@ import 'package:intl/intl.dart';
 import 'package:timezone/timezone.dart' as tz;
 
 // =====================================================================
-// Shared helpers + widget for offer cards (customer dashboard, salon
+// Shared helpers + widget for offer cards (customer dashboard, business
 // profile, offers list). Put this file in lib/widgets/.
 //
 // Offer types (offers.offer_trigger_type):
 //   appointment_time : happy hour  - dates + hours are for the APPOINTMENT
 //   booking_time     : book now    - dates are for the BOOKING day
 //   advance_booking  : book ahead  - booking period + appointment >= X days
-// valid_from_time / valid_to_time are SALON wall-clock times.
+// valid_from_time / valid_to_time are BUSINESS wall-clock times.
 // =====================================================================
 
 /// Extra offers columns the cards need - add to the offers .select(...)
 const String kOfferRuleColumns =
     'offer_trigger_type, valid_from_time, valid_to_time, min_advance_days, minimum_spend';
+
+// ---------------------------------------------------------------------
+// Safe value parsing (DB values can arrive as int / double / String / null)
+// ---------------------------------------------------------------------
+
+num? _asNum(dynamic v) {
+  if (v == null) return null;
+  if (v is num) return v;
+  return num.tryParse(v.toString().trim());
+}
+
+int? _asInt(dynamic v) => _asNum(v)?.toInt();
 
 String offerTriggerOf(Map<String, dynamic> o) {
   final t = o['offer_trigger_type']?.toString();
@@ -24,7 +36,7 @@ String offerTriggerOf(Map<String, dynamic> o) {
   return 'booking_time';
 }
 
-/// Today's date in the SALON timezone (date only, UTC-based so that day
+/// Today's date in the BUSINESS timezone (date only, UTC-based so that day
 /// differences are never affected by device DST).
 DateTime offerSalonToday(String? tzName) {
   try {
@@ -32,7 +44,9 @@ DateTime offerSalonToday(String? tzName) {
       final n = tz.TZDateTime.now(tz.getLocation(tzName));
       return DateTime.utc(n.year, n.month, n.day);
     }
-  } catch (_) {}
+  } catch (_) {
+    // Unknown timezone / timezone database not initialised -> device date.
+  }
   final n = DateTime.now();
   return DateTime.utc(n.year, n.month, n.day);
 }
@@ -71,29 +85,35 @@ OfferClaimBlock? offerClaimBlock(Map<String, dynamic> o, DateTime salonToday) {
     final d = DateFormat('MMM d').format(from);
     return OfferClaimBlock('Starts $d', 'This offer starts on $d');
   }
-  final limit = (o['usage_limit'] as num?)?.toInt();
-  final used = (o['used_count'] as num?)?.toInt() ?? 0;
+  final limit = _asInt(o['usage_limit']);
+  final used = _asInt(o['used_count']) ?? 0;
   if (limit != null && used >= limit) {
     return const OfferClaimBlock('Fully used', 'This offer is fully used');
   }
   return null;
 }
 
+/// "Jan 5 – Jan 20", "From Jan 5", "Until Jan 20" or '' when no dates.
 String _range(DateTime? a, DateTime? b) {
-  if (a == null || b == null) return '';
-  final now = DateTime.now().year;
-  final f = (a.year == now && b.year == now)
-      ? DateFormat('MMM d')
-      : DateFormat('MMM d, y');
-  if (a == b) return f.format(a);
-  return '${f.format(a)} – ${f.format(b)}';
+  if (a == null && b == null) return '';
+  final year = DateTime.now().year;
+  final sameYear =
+      (a == null || a.year == year) && (b == null || b.year == year);
+  final f = sameYear ? DateFormat('MMM d') : DateFormat('MMM d, y');
+  if (a != null && b == null) return 'from ${f.format(a)}';
+  if (a == null && b != null) return 'until ${f.format(b)}';
+  if (a == b) return f.format(a!);
+  return '${f.format(a!)} – ${f.format(b!)}';
 }
 
 int? _minutes(dynamic v) {
   if (v == null) return null;
   final m = RegExp(r'^(\d{1,2}):(\d{2})').firstMatch(v.toString());
   if (m == null) return null;
-  return int.parse(m.group(1)!) * 60 + int.parse(m.group(2)!);
+  final h = int.tryParse(m.group(1)!);
+  final mi = int.tryParse(m.group(2)!);
+  if (h == null || mi == null || h > 23 || mi > 59) return null;
+  return h * 60 + mi;
 }
 
 String _t12(int minutes) {
@@ -145,21 +165,23 @@ class OfferRulesPanel extends StatelessWidget {
           rows.add(const MapEntry(Icons.schedule, 'Appointment at any time'));
         }
         if (dates.isNotEmpty) {
-          rows.add(MapEntry(Icons.event, 'Appointments on $dates'));
+          rows.add(MapEntry(Icons.event, 'Appointments $dates'));
         }
         break;
       case 'advance_booking':
         badge = 'Book Ahead';
         badgeIcon = Icons.event_available;
-        final d = (offer['min_advance_days'] as num?)?.toInt() ?? 30;
+        final d = _asInt(offer['min_advance_days']) ?? 30;
         rows.add(
           MapEntry(
             Icons.update,
-            'Appointment at least $d days after you book',
+            d <= 0
+                ? 'Appointment on any day'
+                : 'Appointment at least $d ${d == 1 ? 'day' : 'days'} after you book',
           ),
         );
         if (dates.isNotEmpty) {
-          rows.add(MapEntry(Icons.event, 'Book during $dates'));
+          rows.add(MapEntry(Icons.event, 'Book $dates'));
         }
         break;
       default:
@@ -167,16 +189,13 @@ class OfferRulesPanel extends StatelessWidget {
         badgeIcon = Icons.bolt;
         if (dates.isNotEmpty) {
           rows.add(
-            MapEntry(
-              Icons.event,
-              'Book during $dates • any appointment day & time',
-            ),
+            MapEntry(Icons.event, 'Book $dates • any appointment day & time'),
           );
         }
     }
 
-    final minSpend = (offer['minimum_spend'] as num?)?.toDouble() ?? 0;
-    if (minSpend > 0) {
+    final minSpend = _asNum(offer['minimum_spend'])?.toDouble() ?? 0;
+    if (minSpend.isFinite && minSpend > 0) {
       rows.add(
         MapEntry(
           Icons.payments_outlined,
@@ -185,10 +204,15 @@ class OfferRulesPanel extends StatelessWidget {
         ),
       );
     }
-    final limit = (offer['usage_limit'] as num?)?.toInt();
-    final used = (offer['used_count'] as num?)?.toInt() ?? 0;
+    final limit = _asInt(offer['usage_limit']);
+    final used = _asInt(offer['used_count']) ?? 0;
     if (limit != null && limit - used > 0) {
-      rows.add(MapEntry(Icons.confirmation_number_outlined, '${limit - used} of $limit left'));
+      rows.add(
+        MapEntry(
+          Icons.confirmation_number_outlined,
+          '${limit - used} of $limit left',
+        ),
+      );
     }
 
     final dark = Theme.of(context).brightness == Brightness.dark;
@@ -211,12 +235,15 @@ class OfferRulesPanel extends StatelessWidget {
             children: [
               Icon(badgeIcon, size: 14, color: color),
               const SizedBox(width: 4),
-              Text(
-                badge,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                  color: color,
+              Flexible(
+                child: Text(
+                  badge,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: color,
+                  ),
                 ),
               ),
             ],

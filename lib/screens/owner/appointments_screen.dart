@@ -57,6 +57,7 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
 
   bool _loading = true;
   bool _busy = false;
+  bool _filtering = false; // a period / barber change is loading
   String? _error;
   int _loadSeq = 0; // only the newest load may change the screen
   String _salonName = '';
@@ -158,10 +159,15 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
   Future<void> _loadUserTimezone() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      _userTimezone = prefs.getString(TimezoneService.kUserTimezone) ??
+      _userTimezone =
+          prefs.getString(TimezoneService.kUserTimezone) ??
           TimezoneService.getCurrentTimezone();
     } catch (_) {
-      _userTimezone = TimezoneService.getCurrentTimezone();
+      try {
+        _userTimezone = TimezoneService.getCurrentTimezone();
+      } catch (_) {
+        _userTimezone = '';
+      }
     }
     if (_userTimezone.isEmpty) _userTimezone = _kDefaultTz;
   }
@@ -179,7 +185,7 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
       }
       final id = int.tryParse(widget.salonId ?? '');
       if (widget.salonId != null && id == null) {
-        _error = 'Invalid salon ID';
+        _error = 'Invalid business ID';
         return;
       }
       if (id != null) {
@@ -196,7 +202,9 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
       }
       await _loadAppointments();
     } catch (e) {
-      _error = 'Error loading appointments: $e';
+      debugPrint('❌ load data: $e');
+      _error =
+          'Could not load appointments. Please check your connection and try again.';
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -211,7 +219,10 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
           .eq('status', 'active')
           // ✅ desk-only (cashier/admin) staff have no appointments
           .eq('takes_appointments', true);
-      final ids = (sb as List).map((e) => e['barber_id'] as String).toList();
+      final ids = (sb as List)
+          .map((e) => e['barber_id']?.toString() ?? '')
+          .where((e) => e.isNotEmpty)
+          .toList();
       if (ids.isEmpty) {
         _allBarbers = [];
         return;
@@ -222,17 +233,20 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
           .inFilter('id', ids)
           .eq('is_active', true)
           .eq('is_blocked', false);
-      _allBarbers = [
-        for (final r in p)
-          {
-            'id': r['id'],
-            'full_name': r['full_name'] ?? 'Unknown Barber',
-            'email': r['email'] ?? '',
-            'avatar_url': r['avatar_url'],
-          }
-      ]..sort((a, b) => (a['full_name'] as String)
-          .toLowerCase()
-          .compareTo((b['full_name'] as String).toLowerCase()));
+      _allBarbers =
+          [
+            for (final r in p)
+              {
+                'id': r['id'],
+                'full_name': r['full_name']?.toString() ?? 'Unknown Employee',
+                'email': r['email']?.toString() ?? '',
+                'avatar_url': r['avatar_url'],
+              },
+          ]..sort(
+            (a, b) => (a['full_name'] as String).toLowerCase().compareTo(
+              (b['full_name'] as String).toLowerCase(),
+            ),
+          );
     } catch (e) {
       debugPrint('Error loading barbers: $e');
       _allBarbers = [];
@@ -243,7 +257,9 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
   // LOAD + NORMALIZE APPOINTMENTS
   // ============================================================
   String get _rangeStart {
-    if (_period == 'date') return DateFormat('yyyy-MM-dd').format(_selectedDate);
+    if (_period == 'date') {
+      return DateFormat('yyyy-MM-dd').format(_selectedDate);
+    }
     if (_period == 'month') {
       return '$_selectedYear-${_selectedMonth.toString().padLeft(2, '0')}-01';
     }
@@ -251,7 +267,9 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
   }
 
   String get _rangeEnd {
-    if (_period == 'date') return DateFormat('yyyy-MM-dd').format(_selectedDate);
+    if (_period == 'date') {
+      return DateFormat('yyyy-MM-dd').format(_selectedDate);
+    }
     if (_period == 'month') {
       final last = DateTime(_selectedYear, _selectedMonth + 1, 0).day;
       return '$_selectedYear-${_selectedMonth.toString().padLeft(2, '0')}-${last.toString().padLeft(2, '0')}';
@@ -261,13 +279,17 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
 
   String get _periodText {
     if (_period == 'date') {
-      final same = DateFormat('yyyy-MM-dd').format(_selectedDate) ==
+      final same =
+          DateFormat('yyyy-MM-dd').format(_selectedDate) ==
           DateFormat('yyyy-MM-dd').format(_salonToday);
-      return same ? 'Today' : DateFormat('EEE, MMM dd, yyyy').format(_selectedDate);
+      return same
+          ? 'Today'
+          : DateFormat('EEE, MMM dd, yyyy').format(_selectedDate);
     }
     if (_period == 'month') {
-      return DateFormat('MMMM yyyy')
-          .format(DateTime(_selectedYear, _selectedMonth));
+      return DateFormat(
+        'MMMM yyyy',
+      ).format(DateTime(_selectedYear, _selectedMonth));
     }
     return 'Year $_selectedYear';
   }
@@ -278,9 +300,17 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
     await _loadAppointments(silent: true);
   }
 
-  Future<void> _loadAppointments({bool silent = false}) async {
+  /// [silent]: background refresh, errors are ignored.
+  /// [keepOnError]: pull-to-refresh / after an action, keep the list if it fails.
+  Future<void> _loadAppointments({
+    bool silent = false,
+    bool keepOnError = false,
+  }) async {
     if (!mounted) return;
     final seq = ++_loadSeq;
+    if (!silent && !keepOnError && !_filtering) {
+      setState(() => _filtering = true);
+    }
     try {
       final id = int.tryParse(widget.salonId ?? '');
       var q = supabase.from('appointments').select('''
@@ -312,7 +342,9 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
       if (_selectedBarber != null) {
         q = q.eq('barber_id', _selectedBarber!['id']);
       }
-      q = q.gte('appointment_date', _rangeStart).lte('appointment_date', _rangeEnd);
+      q = q
+          .gte('appointment_date', _rangeStart)
+          .lte('appointment_date', _rangeEnd);
 
       final res = await q
           .order('appointment_date', ascending: false)
@@ -326,18 +358,31 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
       final barber = _selectedBarber;
       final days = <DayTimeline>[];
       if (id != null && barber != null && _period == 'date') {
-        final day = await DayTimeline.load(
+        try {
+          final day = await DayTimeline.load(
             barberId: barber['id'] as String,
             salonId: id,
             salonName: _salonName,
-            date: _rangeStart);
-        if (day != null) {
-          day.markAppointments(list);
-          days.add(day);
+            date: _rangeStart,
+          );
+          if (day != null) {
+            day.markAppointments(list);
+            days.add(day);
+          }
+        } catch (e) {
+          debugPrint('❌ day timeline: $e');
         }
       }
-      final unclosed = await loadUnclosedAppointments(
-          salonId: id, barberId: barber?['id'] as String?);
+      // the "earlier days" banner is secondary: keep the old one if it fails
+      var unclosed = _unclosed;
+      try {
+        unclosed = await loadUnclosedAppointments(
+          salonId: id,
+          barberId: barber?['id'] as String?,
+        );
+      } catch (e) {
+        debugPrint('❌ unclosed appointments: $e');
+      }
       if (!mounted || seq != _loadSeq) return;
       setState(() {
         _all = list;
@@ -350,7 +395,23 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
     } catch (e) {
       debugPrint('❌ load appointments: $e');
       if (mounted && !silent && seq == _loadSeq) {
-        setState(() => _error = 'Error loading appointments: $e');
+        if (keepOnError && _all.isNotEmpty) {
+          _snack('Could not refresh. Showing previous data.');
+        } else {
+          // never leave another period's list under the new filter
+          setState(() {
+            _all = [];
+            _filtered = [];
+            _days = [];
+            _counts = ApptCounts.from(const []);
+            _error =
+                'Could not load appointments. Please check your connection and try again.';
+          });
+        }
+      }
+    } finally {
+      if (mounted && seq == _loadSeq && _filtering) {
+        setState(() => _filtering = false);
       }
     }
   }
@@ -392,12 +453,15 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
       date = _selectedDate;
     }
 
-    final code = (salon?['currency_code'] as String?) ??
+    final code =
+        (salon?['currency_code'] as String?) ??
         (_currencyCode.isNotEmpty ? _currencyCode : 'LKR');
 
     double servicesTotal = 0, totalDiscount = 0;
     final services = <Map<String, dynamic>>[];
-    for (final s in (apt['appointment_services'] as List?) ?? const []) {
+    final rawServices = apt['appointment_services'];
+    for (final s
+        in rawServices is List ? rawServices.whereType<Map>() : const <Map>[]) {
       final offer = s['offers'] as Map?;
       final orig = (s['original_price'] as num?)?.toDouble() ?? 0.0;
       final disc = (s['discount_amount'] as num?)?.toDouble() ?? 0.0;
@@ -424,7 +488,8 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
     }
 
     final extra = (apt['extra_charge'] as num?)?.toDouble() ?? 0.0;
-    final price = (apt['price'] as num?)?.toDouble() ??
+    final price =
+        (apt['price'] as num?)?.toDouble() ??
         (servicesTotal - totalDiscount + extra);
 
     final ls = _fmt(apt['start_time'] as String?, date, tz);
@@ -436,7 +501,8 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
       if (us.isNotEmpty && ue.isNotEmpty) userTime = '$us - $ue';
     }
 
-    final custActive = customer != null &&
+    final custActive =
+        customer != null &&
         customer['is_active'] != false &&
         customer['is_blocked'] != true;
 
@@ -444,16 +510,19 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
       'id': apt['id'],
       'booking_number': apt['booking_number'] ?? 'N/A',
       'customer_id': apt['customer_id'],
-      'customer_name': customer?['full_name'] ??
-          (apt['customer_id'] != null ? 'Unknown Customer' : 'Walk-in Customer'),
+      'customer_name':
+          customer?['full_name'] ??
+          (apt['customer_id'] != null
+              ? 'Unknown Customer'
+              : 'Walk-in Customer'),
       'customer_phone': customer?['phone'] ?? '',
       'customer_email': customer?['email'] ?? '',
       'customer_avatar': customer?['avatar_url'],
       'customer_active': apt['customer_id'] == null ? true : custActive,
       'barber_id': apt['barber_id'],
-      'barber_name': barber?['full_name'] ?? 'Unknown Barber',
+      'barber_name': barber?['full_name'] ?? 'Unknown Employee',
       'salon_id': apt['salon_id'],
-      'salon_name': salon?['name'] ?? 'Salon',
+      'salon_name': salon?['name'] ?? 'Business',
       'timezone': tz,
       'currency_code': code,
       'symbol': _currencyService.getSymbol(code),
@@ -488,10 +557,16 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
       'local_end_time': le,
       'user_time': userTime,
       'passed_at': apt['passed_at'],
-      'est_display':
-          _fmt(apptUtcClock(apt['estimated_start_time'] as String?), date, tz),
-      'est_end_display':
-          _fmt(apptUtcClock(apt['estimated_end_time'] as String?), date, tz),
+      'est_display': _fmt(
+        apptUtcClock(apt['estimated_start_time'] as String?),
+        date,
+        tz,
+      ),
+      'est_end_display': _fmt(
+        apptUtcClock(apt['estimated_end_time'] as String?),
+        date,
+        tz,
+      ),
       'duration': services.fold<int>(0, (a, s) => a + (s['duration'] as int)),
     };
   }
@@ -499,34 +574,43 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
   // ============================================================
   // ACTIONS
   // ============================================================
+  void _snack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(msg), behavior: SnackBarBehavior.floating),
+    );
+  }
+
   Future<void> _run(Future<bool> Function() action) async {
     if (_busy) return;
     setState(() => _busy = true);
     try {
       final changed = await action();
-      if (changed && mounted) await _loadAppointments();
+      if (changed && mounted) await _loadAppointments(keepOnError: true);
+    } catch (e) {
+      debugPrint('Appointment action failed: $e');
+      _snack('Something went wrong. Please try again.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
   ApptHandlers _handlers(Appt a) => ApptHandlers(
-        onStart: () =>
-            _run(() => ApptActions.start(context, a, isDark: _isDark)),
-        onEnd: () => _run(() => ApptActions.end(context, a, isDark: _isDark)),
-        onPay: () => _run(() => ApptActions.pay(context, a, isDark: _isDark)),
-        onBill: () => ApptActions.bill(context, a),
-        onServices: () => _run(() => ApptActions.editServices(context, a)),
-        onNoShow: () =>
-            _run(() => ApptActions.noShow(context, a, isDark: _isDark)),
-        onMove: () => _run(() => ApptActions.move(context, a, isDark: _isDark)),
-        onReassign: () =>
-            _run(() => ApptActions.reassign(context, a, isDark: _isDark)),
-        onCancel: () => _run(() =>
-            ApptActions.cancel(context, a, isDark: _isDark, role: 'owner')),
-        onReturn: () =>
-            _run(() => ApptActions.returnToQueue(context, a, isDark: _isDark)),
-      );
+    onStart: () => _run(() => ApptActions.start(context, a, isDark: _isDark)),
+    onEnd: () => _run(() => ApptActions.end(context, a, isDark: _isDark)),
+    onPay: () => _run(() => ApptActions.pay(context, a, isDark: _isDark)),
+    onBill: () => ApptActions.bill(context, a),
+    onServices: () => _run(() => ApptActions.editServices(context, a)),
+    onNoShow: () => _run(() => ApptActions.noShow(context, a, isDark: _isDark)),
+    onMove: () => _run(() => ApptActions.move(context, a, isDark: _isDark)),
+    onReassign: () =>
+        _run(() => ApptActions.reassign(context, a, isDark: _isDark)),
+    onCancel: () => _run(
+      () => ApptActions.cancel(context, a, isDark: _isDark, role: 'owner'),
+    ),
+    onReturn: () =>
+        _run(() => ApptActions.returnToQueue(context, a, isDark: _isDark)),
+  );
 
   // ---------------- break / leave / end of work ----------------
   Appt? _byId(int id) {
@@ -546,8 +630,8 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
         isDark: dark,
         busy: _busy,
         showSalon: false,
-        onExtend: () => _run(
-            () => DayActions.extend(context, day, isDark: _isDark)),
+        onExtend: () =>
+            _run(() => DayActions.extend(context, day, isDark: _isDark)),
       );
     }
     return DayBlockCard(
@@ -557,8 +641,9 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
       busy: _busy,
       showSalon: false,
       bookingNumber: (id) => _byId(id)?['booking_number']?.toString(),
-      onAction: (action) => _run(() =>
-          DayActions.block(context, day, block, action, isDark: _isDark)),
+      onAction: (action) => _run(
+        () => DayActions.block(context, day, block, action, isDark: _isDark),
+      ),
       onNoShow: (id) {
         final a = _byId(id);
         if (a != null) _handlers(a).onNoShow();
@@ -615,11 +700,21 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
   // PERIOD PICKERS
   // ============================================================
   Future<void> _pickDate() async {
+    final firstDate = DateTime(2020);
+    final lastDate = DateTime(2035);
+    // initialDate must be inside [firstDate, lastDate] or the picker asserts
+    var initial = DateTime(
+      _selectedDate.year,
+      _selectedDate.month,
+      _selectedDate.day,
+    );
+    if (initial.isBefore(firstDate)) initial = firstDate;
+    if (initial.isAfter(lastDate)) initial = lastDate;
     final p = await showDatePicker(
       context: context,
-      initialDate: _selectedDate,
-      firstDate: DateTime(2020),
-      lastDate: DateTime(2035),
+      initialDate: initial,
+      firstDate: firstDate,
+      lastDate: lastDate,
     );
     if (p != null && mounted) {
       setState(() {
@@ -632,7 +727,11 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
 
   void _shiftDate(int days) {
     setState(() {
-      _selectedDate = _selectedDate.add(Duration(days: days));
+      _selectedDate = DateTime(
+        _selectedDate.year,
+        _selectedDate.month,
+        _selectedDate.day + days,
+      );
       _period = 'date';
     });
     _loadAppointments();
@@ -647,9 +746,13 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setD) => AlertDialog(
           backgroundColor: dark ? const Color(0xFF1E1E1E) : Colors.white,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          title: Text('Select month',
-              style: TextStyle(color: dark ? Colors.white : Colors.black87)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+          title: Text(
+            'Select month',
+            style: TextStyle(color: dark ? Colors.white : Colors.black87),
+          ),
           content: SizedBox(
             width: 320,
             child: Column(
@@ -659,16 +762,21 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     IconButton(
-                        onPressed: () => setD(() => y--),
-                        icon: const Icon(Icons.chevron_left)),
-                    Text('$y',
-                        style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold,
-                            color: dark ? Colors.white : Colors.black87)),
+                      onPressed: () => setD(() => y--),
+                      icon: const Icon(Icons.chevron_left),
+                    ),
+                    Text(
+                      '$y',
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                        color: dark ? Colors.white : Colors.black87,
+                      ),
+                    ),
                     IconButton(
-                        onPressed: () => setD(() => y++),
-                        icon: const Icon(Icons.chevron_right)),
+                      onPressed: () => setD(() => y++),
+                      icon: const Icon(Icons.chevron_right),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 8),
@@ -682,15 +790,17 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
                         height: 42,
                         child: ChoiceChip(
                           label: Center(
-                            child: Text(DateFormat('MMM')
-                                .format(DateTime(2024, i, 1))),
+                            child: Text(
+                              DateFormat('MMM').format(DateTime(2024, i, 1)),
+                            ),
                           ),
                           selected: m == i,
                           selectedColor: AppTheme.primary,
                           labelStyle: TextStyle(
-                              color: m == i
-                                  ? Colors.white
-                                  : (dark ? Colors.white70 : Colors.black87)),
+                            color: m == i
+                                ? Colors.white
+                                : (dark ? Colors.white70 : Colors.black87),
+                          ),
                           onSelected: (_) => setD(() => m = i),
                         ),
                       ),
@@ -701,12 +811,15 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
           ),
           actions: [
             TextButton(
-                onPressed: () => Navigator.pop(ctx), child: const Text('CANCEL')),
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('CANCEL'),
+            ),
             ElevatedButton(
               onPressed: () => Navigator.pop(ctx, y * 100 + m),
               style: ElevatedButton.styleFrom(
-                  backgroundColor: AppTheme.primary,
-                  foregroundColor: Colors.white),
+                backgroundColor: AppTheme.primary,
+                foregroundColor: Colors.white,
+              ),
               child: const Text('OK'),
             ),
           ],
@@ -731,8 +844,10 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
       builder: (ctx) => AlertDialog(
         backgroundColor: dark ? const Color(0xFF1E1E1E) : Colors.white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Text('Select year',
-            style: TextStyle(color: dark ? Colors.white : Colors.black87)),
+        title: Text(
+          'Select year',
+          style: TextStyle(color: dark ? Colors.white : Colors.black87),
+        ),
         content: SizedBox(
           width: 320,
           child: Wrap(
@@ -748,9 +863,10 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
                     selected: y == _selectedYear,
                     selectedColor: AppTheme.primary,
                     labelStyle: TextStyle(
-                        color: y == _selectedYear
-                            ? Colors.white
-                            : (dark ? Colors.white70 : Colors.black87)),
+                      color: y == _selectedYear
+                          ? Colors.white
+                          : (dark ? Colors.white70 : Colors.black87),
+                    ),
                     onSelected: (_) => Navigator.pop(ctx, y),
                   ),
                 ),
@@ -759,7 +875,9 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
         ),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('CANCEL')),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('CANCEL'),
+          ),
         ],
       ),
     );
@@ -793,14 +911,19 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
           onPressed: () => Navigator.maybePop(context),
         ),
         title: Column(
-          crossAxisAlignment:
-              _isWeb ? CrossAxisAlignment.center : CrossAxisAlignment.start,
+          crossAxisAlignment: _isWeb
+              ? CrossAxisAlignment.center
+              : CrossAxisAlignment.start,
           children: [
-            const Text('Appointments',
-                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+            const Text(
+              'Appointments',
+              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+            ),
             if (_salonName.isNotEmpty)
-              Text(_salonName,
-                  style: const TextStyle(fontSize: 12, color: Colors.white70)),
+              Text(
+                _salonName,
+                style: const TextStyle(fontSize: 12, color: Colors.white70),
+              ),
           ],
         ),
         // ✅ refresh button removed (auto refresh + pull-down still work)
@@ -809,14 +932,14 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
         child: (!_tzLoaded || _loading)
             ? Center(child: CircularProgressIndicator(color: AppTheme.primary))
             : _error != null
-                ? ApptMessageView(
-                    icon: Icons.error_outline,
-                    message: _error!,
-                    isDark: dark,
-                    buttonText: 'Retry',
-                    onPressed: _loadData,
-                  )
-                : _content(dark),
+            ? ApptMessageView(
+                icon: Icons.error_outline,
+                message: _error!,
+                isDark: dark,
+                buttonText: 'Retry',
+                onPressed: _loadData,
+              )
+            : _content(dark),
       ),
     );
   }
@@ -828,10 +951,7 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
       padding: EdgeInsets.fromLTRB(side, 12, side, 0),
       child: Column(
         children: [
-          if (_tzDiffers) ...[
-            _tzBanner(dark),
-            const SizedBox(height: 10),
-          ],
+          if (_tzDiffers) ...[_tzBanner(dark), const SizedBox(height: 10)],
           _searchBox(dark),
           const SizedBox(height: 10),
           _periodBar(dark),
@@ -840,8 +960,13 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
             UnclosedBanner(
               count: _unclosed.length,
               isDark: dark,
-              onTap: () => _run(() => showUnclosedSheet(context,
-                  items: _unclosed, isDark: _isDark)),
+              onTap: () => _run(
+                () => showUnclosedSheet(
+                  context,
+                  items: _unclosed,
+                  isDark: _isDark,
+                ),
+              ),
             ),
             const SizedBox(height: 10),
           ],
@@ -867,7 +992,7 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
       maxContentWidth: _kMaxContentWidth,
       items: _filtered,
       isDark: dark,
-      onRefresh: _loadAppointments,
+      onRefresh: () => _loadAppointments(keepOnError: true),
       emptyText: _emptyText(),
       emptySub: 'for $_periodText',
       cardBuilder: (a) => isDayEntry(a)
@@ -911,20 +1036,27 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
       decoration: BoxDecoration(
         color: Colors.blue.withValues(alpha: dark ? 0.12 : 0.06),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.blue.withValues(alpha: dark ? 0.3 : 0.2)),
+        border: Border.all(
+          color: Colors.blue.withValues(alpha: dark ? 0.3 : 0.2),
+        ),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.info_outline,
-              size: 18, color: dark ? Colors.blue[300] : Colors.blue[700]),
+          Icon(
+            Icons.info_outline,
+            size: 18,
+            color: dark ? Colors.blue[300] : Colors.blue[700],
+          ),
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              'Salon timezone: ${TimezoneService.getFullTimezoneDisplayFor(_salonTimezone)}\n'
-              'Times are shown in the salon\'s timezone. Your timezone: ${TimezoneService.getFullTimezoneDisplayFor(_userTimezone)}',
+              'Business timezone: ${TimezoneService.getFullTimezoneDisplayFor(_salonTimezone)}\n'
+              'Times are shown in the business\'s timezone. Your timezone: ${TimezoneService.getFullTimezoneDisplayFor(_userTimezone)}',
               style: TextStyle(
-                  fontSize: 12, color: dark ? Colors.white70 : Colors.grey[800]),
+                fontSize: 12,
+                color: dark ? Colors.white70 : Colors.grey[800],
+              ),
             ),
           ),
         ],
@@ -943,29 +1075,45 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
             color: dark ? const Color(0xFF2A2A2A) : Colors.white,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
-                color: borderColor, width: _selectedBarber != null ? 1.5 : 1),
+              color: borderColor,
+              width: _selectedBarber != null ? 1.5 : 1,
+            ),
           ),
           child: Row(
             children: [
               const SizedBox(width: 12),
-              Icon(Icons.search,
-                  size: 20, color: dark ? Colors.grey[400] : Colors.grey[500]),
+              Icon(
+                Icons.search,
+                size: 20,
+                color: dark ? Colors.grey[400] : Colors.grey[500],
+              ),
               const SizedBox(width: 8),
               Expanded(
                 child: TextField(
                   controller: _searchCtrl,
                   focusNode: _searchFocus,
                   onChanged: (v) {
-                    setState(() {}); // refresh the clear button
+                    // typing after a barber was picked drops that selection
+                    final picked = _selectedBarber;
+                    final dropPicked =
+                        picked != null &&
+                        v.trim() != (picked['full_name']?.toString() ?? '');
+                    setState(() {
+                      if (dropPicked) _selectedBarber = null;
+                    }); // also refreshes the clear button
+                    if (dropPicked) _loadAppointments();
                     _onSearchChanged(v);
                   },
                   style: TextStyle(
-                      fontSize: 14, color: dark ? Colors.white : Colors.black87),
+                    fontSize: 14,
+                    color: dark ? Colors.white : Colors.black87,
+                  ),
                   decoration: InputDecoration(
-                    hintText: 'Search barber by name or email...',
+                    hintText: 'Search employee by name or email...',
                     hintStyle: TextStyle(
-                        fontSize: 14,
-                        color: dark ? Colors.grey[500] : Colors.grey[400]),
+                      fontSize: 14,
+                      color: dark ? Colors.grey[500] : Colors.grey[400],
+                    ),
                     border: InputBorder.none,
                     isDense: true,
                     contentPadding: const EdgeInsets.symmetric(vertical: 14),
@@ -974,8 +1122,11 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
               ),
               if (_searchCtrl.text.isNotEmpty || _selectedBarber != null)
                 IconButton(
-                  icon: Icon(Icons.close,
-                      size: 18, color: dark ? Colors.grey[400] : Colors.grey[500]),
+                  icon: Icon(
+                    Icons.close,
+                    size: 18,
+                    color: dark ? Colors.grey[400] : Colors.grey[500],
+                  ),
                   onPressed: _clearBarber,
                 ),
             ],
@@ -988,22 +1139,28 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
             decoration: BoxDecoration(
               color: dark ? const Color(0xFF2A2A2A) : Colors.white,
               borderRadius: BorderRadius.circular(12),
-              border:
-                  Border.all(color: dark ? Colors.grey[800]! : Colors.grey[200]!),
+              border: Border.all(
+                color: dark ? Colors.grey[800]! : Colors.grey[200]!,
+              ),
             ),
             child: _suggestions.isEmpty
                 ? Padding(
                     padding: const EdgeInsets.all(16),
                     child: Row(
                       children: [
-                        Icon(Icons.person_search,
-                            size: 18,
-                            color: dark ? Colors.grey[500] : Colors.grey[400]),
+                        Icon(
+                          Icons.person_search,
+                          size: 18,
+                          color: dark ? Colors.grey[500] : Colors.grey[400],
+                        ),
                         const SizedBox(width: 8),
-                        Text('No barbers found',
-                            style: TextStyle(
-                                fontSize: 13,
-                                color: dark ? Colors.grey[400] : Colors.grey[600])),
+                        Text(
+                          'No employees found',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: dark ? Colors.grey[400] : Colors.grey[600],
+                          ),
+                        ),
                       ],
                     ),
                   )
@@ -1021,18 +1178,24 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
                           size: 34,
                           isDark: dark,
                         ),
-                        title: Text(b['full_name'] as String,
-                            style: TextStyle(
-                                fontWeight: FontWeight.w600,
-                                color: dark ? Colors.white : Colors.black87)),
+                        title: Text(
+                          b['full_name'] as String,
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            color: dark ? Colors.white : Colors.black87,
+                          ),
+                        ),
                         subtitle: (b['email'] as String).isEmpty
                             ? null
-                            : Text(b['email'] as String,
+                            : Text(
+                                b['email'] as String,
                                 style: TextStyle(
-                                    fontSize: 12,
-                                    color: dark
-                                        ? Colors.grey[400]
-                                        : Colors.grey[600])),
+                                  fontSize: 12,
+                                  color: dark
+                                      ? Colors.grey[400]
+                                      : Colors.grey[600],
+                                ),
+                              ),
                         onTap: () => _selectBarber(b),
                       );
                     },
@@ -1058,26 +1221,32 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
                   : (dark ? const Color(0xFF2A2A2A) : Colors.white),
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                  color: sel
-                      ? AppTheme.primary
-                      : (dark ? Colors.grey[800]! : Colors.grey[300]!)),
+                color: sel
+                    ? AppTheme.primary
+                    : (dark ? Colors.grey[800]! : Colors.grey[300]!),
+              ),
             ),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(icon,
-                    size: 16,
+                Icon(
+                  icon,
+                  size: 16,
+                  color: sel
+                      ? Colors.white
+                      : (dark ? Colors.white70 : Colors.grey[700]),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: sel ? FontWeight.w600 : FontWeight.w500,
                     color: sel
                         ? Colors.white
-                        : (dark ? Colors.white70 : Colors.grey[700])),
-                const SizedBox(width: 6),
-                Text(label,
-                    style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: sel ? FontWeight.w600 : FontWeight.w500,
-                        color: sel
-                            ? Colors.white
-                            : (dark ? Colors.white70 : Colors.grey[700]))),
+                        : (dark ? Colors.white70 : Colors.grey[700]),
+                  ),
+                ),
               ],
             ),
           ),
@@ -1096,6 +1265,10 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
             btn(Icons.event_note, 'Year', 'year', _pickYear),
           ],
         ),
+        if (_filtering) ...[
+          const SizedBox(height: 6),
+          LinearProgressIndicator(minHeight: 2, color: AppTheme.primary),
+        ],
         const SizedBox(height: 8),
         Row(
           children: [
@@ -1109,11 +1282,14 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
             Expanded(
               child: Text(
                 'Showing: $_periodText',
-                textAlign: _period == 'date' ? TextAlign.center : TextAlign.start,
+                textAlign: _period == 'date'
+                    ? TextAlign.center
+                    : TextAlign.start,
                 style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: dark ? Colors.white70 : Colors.grey[800]),
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: dark ? Colors.white70 : Colors.grey[800],
+                ),
               ),
             ),
             if (_period == 'date')
@@ -1123,9 +1299,13 @@ class _AppointmentsScreenState extends State<AppointmentsScreen>
                 icon: const Icon(Icons.chevron_right),
                 onPressed: () => _shiftDate(1),
               ),
-            Text('${_counts.total} total',
-                style: TextStyle(
-                    fontSize: 12, color: dark ? Colors.white60 : Colors.grey[600])),
+            Text(
+              '${_counts.total} total',
+              style: TextStyle(
+                fontSize: 12,
+                color: dark ? Colors.white60 : Colors.grey[600],
+              ),
+            ),
           ],
         ),
       ],

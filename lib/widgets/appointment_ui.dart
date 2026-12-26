@@ -23,6 +23,15 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 typedef Appt = Map<String, dynamic>;
 
+/// An error with a message that is meant to be shown to the user
+/// (the server's own text, or one written in this file).
+class _ApptError implements Exception {
+  final String message;
+  _ApptError(Object? m) : message = m?.toString() ?? '';
+  @override
+  String toString() => message;
+}
+
 // =====================================================================
 // TIME HELPER + SERVER FLAGS
 // =====================================================================
@@ -99,8 +108,10 @@ mixin ApptAutoRefresh<T extends StatefulWidget> on State<T> {
   @override
   void initState() {
     super.initState();
-    _autoTimer =
-        Timer.periodic(const Duration(seconds: 60), (_) => _autoTick());
+    _autoTimer = Timer.periodic(
+      const Duration(seconds: 60),
+      (_) => _autoTick(),
+    );
     _lifecycle = AppLifecycleListener(onResume: _autoTick);
   }
 
@@ -112,7 +123,9 @@ mixin ApptAutoRefresh<T extends StatefulWidget> on State<T> {
         s == AppLifecycleState.detached) {
       return;
     }
-    autoRefresh();
+    autoRefresh().catchError((Object e) {
+      debugPrint('auto refresh failed: $e');
+    });
   }
 
   @override
@@ -137,12 +150,12 @@ class ApptFlags {
   final String? _passedAt;
 
   ApptFlags(Appt a)
-      : status = (a['status'] as String?) ?? 'pending',
-        _passedAt = a['passed_at'] as String?,
-        payment = (a['payment_status'] as String?) ?? 'unpaid',
-        isToday = a['is_today'] != false,
-        isPastDate = a['is_past_date'] == true,
-        timeReached = a['time_reached'] != false;
+    : status = (a['status'] as String?) ?? 'pending',
+      _passedAt = a['passed_at'] as String?,
+      payment = (a['payment_status'] as String?) ?? 'unpaid',
+      isToday = a['is_today'] != false,
+      isPastDate = a['is_past_date'] == true,
+      timeReached = a['time_reached'] != false;
 
   bool get isPaid => payment == 'paid';
   bool get isPartial => payment == 'partial';
@@ -217,7 +230,8 @@ String apptMoney(String symbol, num v) => '$symbol${v.toStringAsFixed(2)}';
 double _n(Appt a, String k) => (a[k] as num?)?.toDouble() ?? 0.0;
 
 Color _panel(bool dark) => dark ? const Color(0xFF1E1E1E) : Colors.white;
-Color _subtle(bool dark) => dark ? const Color(0xFF2A2A2A) : Colors.grey.shade100;
+Color _subtle(bool dark) =>
+    dark ? const Color(0xFF2A2A2A) : Colors.grey.shade100;
 Color _fg(bool dark) => dark ? Colors.white : Colors.black87;
 Color _muted(bool dark) => dark ? Colors.white60 : Colors.grey.shade600;
 
@@ -348,7 +362,11 @@ class ApptMessageView extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 60, color: isDark ? Colors.white30 : Colors.grey[400]),
+            Icon(
+              icon,
+              size: 60,
+              color: isDark ? Colors.white30 : Colors.grey[400],
+            ),
             const SizedBox(height: 14),
             Text(
               message,
@@ -434,13 +452,29 @@ class ApptStatsRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        _card('Pending', counts.pending, Icons.pending_actions, Colors.orange, 0),
+        _card(
+          'Pending',
+          counts.pending,
+          Icons.pending_actions,
+          Colors.orange,
+          0,
+        ),
         const SizedBox(width: 8),
-        _card('Pay Due', counts.pendingPay, Icons.payments_outlined,
-            Colors.teal.shade600, 1),
+        _card(
+          'Pay Due',
+          counts.pendingPay,
+          Icons.payments_outlined,
+          Colors.teal.shade600,
+          1,
+        ),
         const SizedBox(width: 8),
-        _card('Complete', counts.completed, Icons.check_circle_outline,
-            Colors.green, 2),
+        _card(
+          'Complete',
+          counts.completed,
+          Icons.check_circle_outline,
+          Colors.green,
+          2,
+        ),
         const SizedBox(width: 8),
         _card('Cancel', counts.cancelled, Icons.cancel_outlined, Colors.red, 3),
       ],
@@ -450,11 +484,11 @@ class ApptStatsRow extends StatelessWidget {
 
 Widget buildApptTabBar(TabController c, ApptCounts n, bool isDark) {
   Tab t(IconData i, String s) => Tab(
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [Icon(i, size: 16), const SizedBox(width: 6), Text(s)],
-        ),
-      );
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [Icon(i, size: 16), const SizedBox(width: 6), Text(s)],
+    ),
+  );
   return Container(
     decoration: BoxDecoration(
       color: _panel(isDark),
@@ -469,8 +503,10 @@ Widget buildApptTabBar(TabController c, ApptCounts n, bool isDark) {
       indicatorColor: AppTheme.primary,
       indicatorWeight: 3,
       labelStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-      unselectedLabelStyle:
-          const TextStyle(fontSize: 13, fontWeight: FontWeight.normal),
+      unselectedLabelStyle: const TextStyle(
+        fontSize: 13,
+        fontWeight: FontWeight.normal,
+      ),
       tabs: [
         t(Icons.pending_actions, 'Pending (${n.pending})'),
         t(Icons.payments_outlined, 'Pending Payment (${n.pendingPay})'),
@@ -546,8 +582,9 @@ class _ApptListState extends State<ApptList> {
       builder: (context, cons) {
         final screenW = cons.maxWidth;
         final isWeb = screenW > 800;
-        final contentW =
-            screenW < widget.maxContentWidth ? screenW : widget.maxContentWidth;
+        final contentW = screenW < widget.maxContentWidth
+            ? screenW
+            : widget.maxContentWidth;
 
         // same side padding as the screens' header (12 mobile / 20 web)
         final side = isWeb ? 20.0 : 12.0;
@@ -556,9 +593,10 @@ class _ApptListState extends State<ApptList> {
         final inner = contentW - side * 2;
         final cols = screenW < 700
             ? 1
-            : ((inner + gap) / (widget.minTileWidth + gap))
-                .floor()
-                .clamp(1, widget.maxColumns);
+            : ((inner + gap) / (widget.minTileWidth + gap)).floor().clamp(
+                1,
+                widget.maxColumns,
+              );
 
         Widget content;
         if (items.isEmpty) {
@@ -566,21 +604,31 @@ class _ApptListState extends State<ApptList> {
             padding: const EdgeInsets.symmetric(vertical: 70),
             child: Column(
               children: [
-                Icon(Icons.event_busy,
-                    size: 60, color: isDark ? Colors.white30 : Colors.grey[400]),
+                Icon(
+                  Icons.event_busy,
+                  size: 60,
+                  color: isDark ? Colors.white30 : Colors.grey[400],
+                ),
                 const SizedBox(height: 12),
-                Text(widget.emptyText,
-                    style: TextStyle(fontSize: 16, color: _muted(isDark))),
+                Text(
+                  widget.emptyText,
+                  style: TextStyle(fontSize: 16, color: _muted(isDark)),
+                ),
                 const SizedBox(height: 4),
-                Text(widget.emptySub,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 12, color: _muted(isDark))),
+                Text(
+                  widget.emptySub,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 12, color: _muted(isDark)),
+                ),
                 const SizedBox(height: 10),
-                Text('Pull down to refresh',
-                    style: TextStyle(
-                        fontSize: 11,
-                        fontStyle: FontStyle.italic,
-                        color: isDark ? Colors.white30 : Colors.grey[400])),
+                Text(
+                  'Pull down to refresh',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontStyle: FontStyle.italic,
+                    color: isDark ? Colors.white30 : Colors.grey[400],
+                  ),
+                ),
               ],
             ),
           );
@@ -607,11 +655,13 @@ class _ApptListState extends State<ApptList> {
             for (var c = 0; c < cols; c++) {
               if (c > 0) slots.add(const SizedBox(width: gap));
               final idx = i + c;
-              slots.add(Expanded(
-                child: idx < items.length
-                    ? widget.cardBuilder(items[idx])
-                    : const SizedBox.shrink(),
-              ));
+              slots.add(
+                Expanded(
+                  child: idx < items.length
+                      ? widget.cardBuilder(items[idx])
+                      : const SizedBox.shrink(),
+                ),
+              );
             }
             rows.add(
               Padding(
@@ -730,7 +780,9 @@ class ApptActionBar extends StatelessWidget {
           foregroundColor: Colors.white,
           elevation: 0,
           padding: const EdgeInsets.symmetric(horizontal: 8),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
         ),
       ),
     );
@@ -752,7 +804,9 @@ class ApptActionBar extends StatelessWidget {
           foregroundColor: color,
           side: BorderSide(color: color, width: 1.4),
           padding: const EdgeInsets.symmetric(horizontal: 8),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
         ),
       ),
     );
@@ -763,21 +817,39 @@ class ApptActionBar extends StatelessWidget {
     final f = ApptFlags(apt);
     final items = <Widget>[
       if (f.canStart)
-        _filled('START', Icons.play_arrow_rounded, Colors.green.shade600, h.onStart),
+        _filled(
+          'START',
+          Icons.play_arrow_rounded,
+          Colors.green.shade600,
+          h.onStart,
+        ),
       if (f.canEnd)
-        _filled('END', Icons.stop_circle_outlined, Colors.orange.shade800, h.onEnd),
+        _filled(
+          'END',
+          Icons.stop_circle_outlined,
+          Colors.orange.shade800,
+          h.onEnd,
+        ),
       if (f.canPay)
         _filled('PAY', Icons.payments_rounded, Colors.teal.shade600, h.onPay),
       if (f.canBill)
         _filled('BILL', Icons.receipt_long_rounded, Colors.indigo, h.onBill),
       if (f.canEdit)
-        _outlined('SERVICES', Icons.add_circle_outline, AppTheme.primary,
-            h.onServices),
+        _outlined(
+          'SERVICES',
+          Icons.add_circle_outline,
+          AppTheme.primary,
+          h.onServices,
+        ),
       if (f.canReturn)
         _outlined('BACK TO QUEUE', Icons.undo_rounded, Colors.blue, h.onReturn),
       if (f.canNoShow)
-        _outlined('NO-SHOW', Icons.person_off_outlined, Colors.deepOrange,
-            h.onNoShow),
+        _outlined(
+          'NO-SHOW',
+          Icons.person_off_outlined,
+          Colors.deepOrange,
+          h.onNoShow,
+        ),
       if (f.canMove && h.onMove != null)
         _outlined('MOVE', Icons.event_repeat, Colors.blue, h.onMove!),
       if (f.canReassign && h.onReassign != null)
@@ -846,12 +918,12 @@ class ApptCard extends StatelessWidget {
     final Color accent = (f.isCancelled || f.isNoShow)
         ? Colors.red
         : isVip
-            ? Colors.amber.shade600
-            : f.isPendingPayment
-                ? Colors.orange
-                : (f.isCompleted && f.isPaid)
-                    ? Colors.green
-                    : Colors.blue.shade400;
+        ? Colors.amber.shade600
+        : f.isPendingPayment
+        ? Colors.orange
+        : (f.isCompleted && f.isPaid)
+        ? Colors.green
+        : Colors.blue.shade400;
 
     final (statusText, statusColor, statusIcon) = _statusInfo(f.status);
 
@@ -863,7 +935,9 @@ class ApptCard extends StatelessWidget {
 
     final services = List<Appt>.from(apt['services'] ?? const []);
     final duration = services.fold<int>(
-        0, (a, s) => a + ((s['duration'] as num?)?.toInt() ?? 0));
+      0,
+      (a, s) => a + ((s['duration'] as num?)?.toInt() ?? 0),
+    );
     final total = _n(apt, 'price');
     final discount = _n(apt, 'total_discount');
     final extra = _n(apt, 'extra_charge');
@@ -909,13 +983,19 @@ class ApptCard extends StatelessWidget {
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       if (queueText != null)
-                        ApptChip(queueText, labelColor,
-                            icon: isVip ? Icons.star : Icons.confirmation_number),
+                        ApptChip(
+                          queueText,
+                          labelColor,
+                          icon: isVip ? Icons.star : Icons.confirmation_number,
+                        ),
                       ApptChip(isVip ? 'VIP' : 'REGULAR', labelColor),
                       ApptChip(statusText, statusColor, icon: statusIcon),
                       if (!active)
-                        const ApptChip('INACTIVE', Colors.red,
-                            icon: Icons.person_off),
+                        const ApptChip(
+                          'INACTIVE',
+                          Colors.red,
+                          icon: Icons.person_off,
+                        ),
                       ..._warningChips(apt),
                     ],
                   ),
@@ -947,12 +1027,16 @@ class ApptCard extends StatelessWidget {
                               ),
                             ),
                             if (showBarber && barber.isNotEmpty)
-                              _line(Icons.content_cut, 'Barber: $barber', mu),
+                              _line(Icons.content_cut, 'Employee: $barber', mu),
                             if (phone.isNotEmpty)
                               _line(Icons.phone_outlined, phone, mu),
                             if (child.isNotEmpty)
-                              _line(Icons.child_care, 'For: $child', labelColor,
-                                  bold: true),
+                              _line(
+                                Icons.child_care,
+                                'For: $child',
+                                labelColor,
+                                bold: true,
+                              ),
                           ],
                         ),
                       ),
@@ -1042,7 +1126,11 @@ class ApptCard extends StatelessWidget {
                   // SERVICES
                   Row(
                     children: [
-                      Icon(Icons.content_cut, size: 13, color: AppTheme.primary),
+                      Icon(
+                        Icons.content_cut,
+                        size: 13,
+                        color: AppTheme.primary,
+                      ),
                       const SizedBox(width: 5),
                       Text(
                         'Services (${services.length})',
@@ -1054,13 +1142,18 @@ class ApptCard extends StatelessWidget {
                       ),
                       const Spacer(),
                       if (duration > 0)
-                        Text('$duration min',
-                            style: TextStyle(fontSize: 12, color: mu)),
+                        Text(
+                          '$duration min',
+                          style: TextStyle(fontSize: 12, color: mu),
+                        ),
                     ],
                   ),
                   const SizedBox(height: 6),
                   if (services.isEmpty)
-                    Text('No services', style: TextStyle(fontSize: 12, color: mu))
+                    Text(
+                      'No services',
+                      style: TextStyle(fontSize: 12, color: mu),
+                    )
                   else
                     for (final s in services) _serviceRow(s, sym, isDark),
 
@@ -1068,8 +1161,12 @@ class ApptCard extends StatelessWidget {
 
                   // TOTALS
                   if (discount > 0)
-                    _moneyRow('Discount', '−${apptMoney(sym, discount)}',
-                        Colors.green.shade700, icon: Icons.local_offer),
+                    _moneyRow(
+                      'Discount',
+                      '−${apptMoney(sym, discount)}',
+                      Colors.green.shade700,
+                      icon: Icons.local_offer,
+                    ),
                   if (extra > 0)
                     _moneyRow(
                       extraNote.isNotEmpty ? 'Extra ($extraNote)' : 'Extra',
@@ -1079,11 +1176,14 @@ class ApptCard extends StatelessWidget {
                     ),
                   Row(
                     children: [
-                      Text('Total',
-                          style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.bold,
-                              color: fg)),
+                      Text(
+                        'Total',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                          color: fg,
+                        ),
+                      ),
                       const Spacer(),
                       Text(
                         apptMoney(sym, total),
@@ -1097,23 +1197,37 @@ class ApptCard extends StatelessWidget {
                   ),
                   if (f.isPartial) ...[
                     const SizedBox(height: 4),
-                    _moneyRow('Paid', apptMoney(sym, paid), Colors.green.shade700),
-                    _moneyRow('Balance due', apptMoney(sym, balance),
-                        Colors.orange.shade800,
-                        bold: true),
+                    _moneyRow(
+                      'Paid',
+                      apptMoney(sym, paid),
+                      Colors.green.shade700,
+                    ),
+                    _moneyRow(
+                      'Balance due',
+                      apptMoney(sym, balance),
+                      Colors.orange.shade800,
+                      bold: true,
+                    ),
                   ],
                   if (f.isRefunded)
-                    _moneyRow('Refund due', apptMoney(sym, paid),
-                        Colors.red.shade600,
-                        bold: true),
-                  if (payNote.isNotEmpty && (f.isPaid || f.isPartial || f.isRefunded))
+                    _moneyRow(
+                      'Refund due',
+                      apptMoney(sym, paid),
+                      Colors.red.shade600,
+                      bold: true,
+                    ),
+                  if (payNote.isNotEmpty &&
+                      (f.isPaid || f.isPartial || f.isRefunded))
                     Padding(
                       padding: const EdgeInsets.only(top: 4),
-                      child: Text(payNote,
-                          style: TextStyle(
-                              fontSize: 11,
-                              fontStyle: FontStyle.italic,
-                              color: Colors.orange.shade700)),
+                      child: Text(
+                        payNote,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontStyle: FontStyle.italic,
+                          color: Colors.orange.shade700,
+                        ),
+                      ),
                     ),
 
                   if (notes.isNotEmpty) ...[
@@ -1141,7 +1255,12 @@ class ApptCard extends StatelessWidget {
 
                   // ACTIONS
                   const SizedBox(height: 14),
-                  if (f.canStart || f.canEnd || f.canPay || f.canBill || f.canEdit || f.canCancel)
+                  if (f.canStart ||
+                      f.canEnd ||
+                      f.canPay ||
+                      f.canBill ||
+                      f.canEdit ||
+                      f.canCancel)
                     ApptActionBar(apt: apt, h: h, busy: busy)
                   else
                     _footerBanner(f, sym, paid),
@@ -1155,26 +1274,26 @@ class ApptCard extends StatelessWidget {
   }
 
   Widget _line(IconData i, String t, Color c, {bool bold = false}) => Padding(
-        padding: const EdgeInsets.only(top: 2),
-        child: Row(
-          children: [
-            Icon(i, size: 12, color: c),
-            const SizedBox(width: 4),
-            Expanded(
-              child: Text(
-                t,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: c,
-                  fontWeight: bold ? FontWeight.w600 : FontWeight.normal,
-                ),
-              ),
+    padding: const EdgeInsets.only(top: 2),
+    child: Row(
+      children: [
+        Icon(i, size: 12, color: c),
+        const SizedBox(width: 4),
+        Expanded(
+          child: Text(
+            t,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12,
+              color: c,
+              fontWeight: bold ? FontWeight.w600 : FontWeight.normal,
             ),
-          ],
+          ),
         ),
-      );
+      ],
+    ),
+  );
 
   Widget _paymentChip(ApptFlags f) {
     if (f.isPaid) {
@@ -1189,8 +1308,13 @@ class ApptCard extends StatelessWidget {
     return ApptChip('UNPAID', Colors.orange.shade800, icon: Icons.schedule);
   }
 
-  Widget _moneyRow(String l, String v, Color c,
-      {IconData? icon, bool bold = false}) {
+  Widget _moneyRow(
+    String l,
+    String v,
+    Color c, {
+    IconData? icon,
+    bool bold = false,
+  }) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 3),
       child: Row(
@@ -1200,18 +1324,24 @@ class ApptCard extends StatelessWidget {
             const SizedBox(width: 4),
           ],
           Expanded(
-            child: Text(l,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                    fontSize: 12,
-                    color: c,
-                    fontWeight: bold ? FontWeight.bold : FontWeight.normal)),
-          ),
-          Text(v,
+            child: Text(
+              l,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                  fontSize: 12,
-                  color: c,
-                  fontWeight: bold ? FontWeight.bold : FontWeight.w500)),
+                fontSize: 12,
+                color: c,
+                fontWeight: bold ? FontWeight.bold : FontWeight.normal,
+              ),
+            ),
+          ),
+          Text(
+            v,
+            style: TextStyle(
+              fontSize: 12,
+              color: c,
+              fontWeight: bold ? FontWeight.bold : FontWeight.w500,
+            ),
+          ),
         ],
       ),
     );
@@ -1221,10 +1351,12 @@ class ApptCard extends StatelessWidget {
     final bad = f.isCancelled || f.isNoShow;
     final color = bad ? Colors.red : Colors.green;
     final text = f.isCancelled
-        ? (f.isRefunded ? 'Cancelled • Refund due ${apptMoney(sym, paid)}' : 'Cancelled')
+        ? (f.isRefunded
+              ? 'Cancelled • Refund due ${apptMoney(sym, paid)}'
+              : 'Cancelled')
         : f.isNoShow
-            ? 'No Show'
-            : 'Completed';
+        ? 'No Show'
+        : 'Completed';
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(10),
@@ -1254,31 +1386,39 @@ List<Widget> _warningChips(Appt a) {
     if (a['needs_attention'] == true)
       const ApptChip('NEEDS ATTENTION', Colors.red, icon: Icons.warning_amber),
     if (a['past_close'] == true)
-      const ApptChip('PAST CLOSING', Colors.deepOrange,
-          icon: Icons.nightlight_round),
+      const ApptChip(
+        'PAST CLOSING',
+        Colors.deepOrange,
+        icon: Icons.nightlight_round,
+      ),
     // from the barber's day plan
     if (a['no_time'] == true)
       const ApptChip('NO TIME LEFT', Colors.red, icon: Icons.timer_off),
     if (a['after_close'] == true && a['past_close'] != true)
-      const ApptChip('AFTER WORK END', Colors.deepOrange,
-          icon: Icons.more_time),
+      const ApptChip(
+        'AFTER WORK END',
+        Colors.deepOrange,
+        icon: Icons.more_time,
+      ),
   ];
 }
 
 Widget _warningText(String t) => Padding(
-      padding: const EdgeInsets.only(top: 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Icon(Icons.warning_amber, size: 16, color: Colors.deepOrange),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(t,
-                style: const TextStyle(fontSize: 12, color: Colors.deepOrange)),
-          ),
-        ],
+  padding: const EdgeInsets.only(top: 8),
+  child: Row(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const Icon(Icons.warning_amber, size: 16, color: Colors.deepOrange),
+      const SizedBox(width: 6),
+      Expanded(
+        child: Text(
+          t,
+          style: const TextStyle(fontSize: 12, color: Colors.deepOrange),
+        ),
       ),
-    );
+    ],
+  ),
+);
 
 Widget _serviceRow(Appt s, String sym, bool isDark) {
   final orig = _n(s, 'original_price');
@@ -1296,22 +1436,29 @@ Widget _serviceRow(Appt s, String sym, bool isDark) {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('• ${s['service_name'] ?? 'Service'}',
-                  style: TextStyle(fontSize: 12, color: _fg(isDark))),
+              Text(
+                '• ${s['service_name'] ?? 'Service'}',
+                style: TextStyle(fontSize: 12, color: _fg(isDark)),
+              ),
               if (variant.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(left: 10),
-                  child: Text(variant,
-                      style: TextStyle(fontSize: 10, color: _muted(isDark))),
+                  child: Text(
+                    variant,
+                    style: TextStyle(fontSize: 10, color: _muted(isDark)),
+                  ),
                 ),
               if (has && offer.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(left: 10),
-                  child: Text('Offer: $offer',
-                      style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w500,
-                          color: Colors.green.shade700)),
+                  child: Text(
+                    'Offer: $offer',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w500,
+                      color: Colors.green.shade700,
+                    ),
+                  ),
                 ),
             ],
           ),
@@ -1319,11 +1466,14 @@ Widget _serviceRow(Appt s, String sym, bool isDark) {
         if (has)
           Padding(
             padding: const EdgeInsets.only(right: 4),
-            child: Text(apptMoney(sym, orig),
-                style: TextStyle(
-                    fontSize: 10,
-                    decoration: TextDecoration.lineThrough,
-                    color: _muted(isDark))),
+            child: Text(
+              apptMoney(sym, orig),
+              style: TextStyle(
+                fontSize: 10,
+                decoration: TextDecoration.lineThrough,
+                color: _muted(isDark),
+              ),
+            ),
           ),
         Text(
           apptMoney(sym, has ? fin : orig),
@@ -1357,9 +1507,9 @@ void showApptDetails(
     builder: (ctx) {
       // close the sheet first, then run the action
       VoidCallback wrap(VoidCallback f) => () {
-            Navigator.pop(ctx);
-            f();
-          };
+        Navigator.pop(ctx);
+        f();
+      };
       final wrapped = ApptHandlers(
         onStart: wrap(h.onStart),
         onEnd: wrap(h.onEnd),
@@ -1439,7 +1589,10 @@ class _DetailsBody extends StatelessWidget {
         children: [
           SizedBox(
             width: 110,
-            child: Text(l, style: TextStyle(fontSize: 13, color: _muted(isDark))),
+            child: Text(
+              l,
+              style: TextStyle(fontSize: 13, color: _muted(isDark)),
+            ),
           ),
           Expanded(
             child: Text(
@@ -1463,16 +1616,22 @@ class _DetailsBody extends StatelessWidget {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(l,
-              style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: bold ? FontWeight.bold : FontWeight.normal,
-                  color: color ?? _muted(isDark))),
-          Text(v,
-              style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: bold ? FontWeight.bold : FontWeight.w600,
-                  color: color ?? _fg(isDark))),
+          Text(
+            l,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: bold ? FontWeight.bold : FontWeight.normal,
+              color: color ?? _muted(isDark),
+            ),
+          ),
+          Text(
+            v,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: bold ? FontWeight.bold : FontWeight.w600,
+              color: color ?? _fg(isDark),
+            ),
+          ),
         ],
       ),
     );
@@ -1491,7 +1650,9 @@ class _DetailsBody extends StatelessWidget {
     final notes = (apt['notes'] as String?) ?? '';
     final services = List<Appt>.from(apt['services'] ?? const []);
     final duration = services.fold<int>(
-        0, (a, s) => a + ((s['duration'] as num?)?.toInt() ?? 0));
+      0,
+      (a, s) => a + ((s['duration'] as num?)?.toInt() ?? 0),
+    );
     final subtotal = _n(apt, 'services_total');
     final discount = _n(apt, 'total_discount');
     final extra = _n(apt, 'extra_charge');
@@ -1510,9 +1671,14 @@ class _DetailsBody extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Booking #${apt['booking_number'] ?? 'N/A'}',
-            style: TextStyle(
-                fontSize: 17, fontWeight: FontWeight.bold, color: _fg(isDark))),
+        Text(
+          'Booking #${apt['booking_number'] ?? 'N/A'}',
+          style: TextStyle(
+            fontSize: 17,
+            fontWeight: FontWeight.bold,
+            color: _fg(isDark),
+          ),
+        ),
         const SizedBox(height: 8),
         Wrap(
           spacing: 6,
@@ -1526,24 +1692,26 @@ class _DetailsBody extends StatelessWidget {
                 f.isPaid
                     ? 'PAID'
                     : f.isPartial
-                        ? 'PARTIAL'
-                        : f.isRefunded
-                            ? 'REFUNDED'
-                            : 'UNPAID',
+                    ? 'PARTIAL'
+                    : f.isRefunded
+                    ? 'REFUNDED'
+                    : 'UNPAID',
                 f.isPaid
                     ? Colors.green.shade700
                     : f.isRefunded
-                        ? Colors.red.shade600
-                        : Colors.orange.shade800,
+                    ? Colors.red.shade600
+                    : Colors.orange.shade800,
               ),
           ],
         ),
         if (f.isPassed)
           _warningText(
-              'Not here when the time came, so another customer was started first. The booking is still open: please come as soon as possible.'),
+            'Not here when the time came, so another customer was started first. The booking is still open: please come as soon as possible.',
+          ),
         if (f.isWaiting && apt['needs_attention'] == true)
           _warningText(
-              'A holiday, leave or schedule change affects this booking.'),
+            'A holiday, leave or schedule change affects this booking.',
+          ),
         if (f.isWaiting && apt['past_close'] == true)
           _warningText('Because of delays this booking may end after closing.'),
         const SizedBox(height: 14),
@@ -1555,9 +1723,14 @@ class _DetailsBody extends StatelessWidget {
             size: 50,
             isDark: isDark,
           ),
-          title: Text(customer,
-              style: TextStyle(
-                  fontSize: 16, fontWeight: FontWeight.bold, color: _fg(isDark))),
+          title: Text(
+            customer,
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: _fg(isDark),
+            ),
+          ),
           subtitle: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1566,16 +1739,23 @@ class _DetailsBody extends StatelessWidget {
               if (email.isNotEmpty)
                 Text(email, style: TextStyle(color: _muted(isDark))),
               if (child.isNotEmpty)
-                Text('Booked for: $child',
-                    style: TextStyle(fontSize: 12, color: _muted(isDark))),
+                Text(
+                  'Booked for: $child',
+                  style: TextStyle(fontSize: 12, color: _muted(isDark)),
+                ),
             ],
           ),
         ),
         const Divider(),
         if (services.isNotEmpty) ...[
-          Text('Services (${services.length})',
-              style: TextStyle(
-                  fontSize: 14, fontWeight: FontWeight.bold, color: _fg(isDark))),
+          Text(
+            'Services (${services.length})',
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.bold,
+              color: _fg(isDark),
+            ),
+          ),
           const SizedBox(height: 6),
           for (final s in services)
             Container(
@@ -1591,27 +1771,38 @@ class _DetailsBody extends StatelessWidget {
                   _serviceRow(s, sym, isDark),
                   Padding(
                     padding: const EdgeInsets.only(left: 10),
-                    child: Text('${(s['duration'] as num?)?.toInt() ?? 30} min',
-                        style: TextStyle(fontSize: 11, color: _muted(isDark))),
+                    child: Text(
+                      '${(s['duration'] as num?)?.toInt() ?? 30} min',
+                      style: TextStyle(fontSize: 11, color: _muted(isDark)),
+                    ),
                   ),
                 ],
               ),
             ),
           const Divider(),
         ],
-        if (showBarber) _row('Barber', (apt['barber_name'] as String?) ?? ''),
+        if (showBarber) _row('Employee', (apt['barber_name'] as String?) ?? ''),
         _row('Business', (apt['salon_name'] as String?) ?? ''),
         _row('Date', (apt['display_date'] as String?) ?? ''),
-        _row('Time',
-            '${apt['local_start_time'] ?? ''} - ${apt['local_end_time'] ?? ''}'),
+        _row(
+          'Time',
+          '${apt['local_start_time'] ?? ''} - ${apt['local_end_time'] ?? ''}',
+        ),
         if (timeNote != null)
-          _row(f.isInProgress ? 'Progress' : 'Delay', timeNote,
-              color: f.isInProgress
-                  ? Colors.blue.shade600
-                  : Colors.orange.shade800),
+          _row(
+            f.isInProgress ? 'Progress' : 'Delay',
+            timeNote,
+            color: f.isInProgress
+                ? Colors.blue.shade600
+                : Colors.orange.shade800,
+          ),
         if (userTime.isNotEmpty)
-          _row('Your time', userTime,
-              color: isDark ? Colors.blue[300] : Colors.blue[700], italic: true),
+          _row(
+            'Your time',
+            userTime,
+            color: isDark ? Colors.blue[300] : Colors.blue[700],
+            italic: true,
+          ),
         _row('Duration', '$duration min'),
         if (reg != null) _row('Queue', 'Q$reg'),
         if (vq != null) _row('VIP queue', 'VIP-$vq'),
@@ -1628,19 +1819,26 @@ class _DetailsBody extends StatelessWidget {
               borderRadius: BorderRadius.circular(10),
               border: Border.all(color: Colors.blue.withValues(alpha: 0.3)),
             ),
-            child: Text('Notes: $notes',
-                style: TextStyle(fontSize: 12, color: Colors.blue.shade700)),
+            child: Text(
+              'Notes: $notes',
+              style: TextStyle(fontSize: 12, color: Colors.blue.shade700),
+            ),
           ),
         ],
         const Divider(height: 24),
         _price('Services subtotal', apptMoney(sym, subtotal)),
         if (discount > 0)
-          _price('Total discount', '−${apptMoney(sym, discount)}',
-              color: Colors.green.shade700),
+          _price(
+            'Total discount',
+            '−${apptMoney(sym, discount)}',
+            color: Colors.green.shade700,
+          ),
         if (extra > 0)
-          _price(extraNote.isNotEmpty ? 'Extra ($extraNote)' : 'Extra charge',
-              '+${apptMoney(sym, extra)}',
-              color: Colors.orange),
+          _price(
+            extraNote.isNotEmpty ? 'Extra ($extraNote)' : 'Extra charge',
+            '+${apptMoney(sym, extra)}',
+            color: Colors.orange,
+          ),
         const SizedBox(height: 6),
         Container(
           padding: const EdgeInsets.all(12),
@@ -1651,36 +1849,53 @@ class _DetailsBody extends StatelessWidget {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text('Total',
-                  style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.bold,
-                      color: _fg(isDark))),
-              Text(apptMoney(sym, total),
-                  style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                      color: AppTheme.primary)),
+              Text(
+                'Total',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.bold,
+                  color: _fg(isDark),
+                ),
+              ),
+              Text(
+                apptMoney(sym, total),
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: AppTheme.primary,
+                ),
+              ),
             ],
           ),
         ),
         if (f.isPartial) ...[
           const SizedBox(height: 6),
           _price('Paid', apptMoney(sym, paid), color: Colors.green.shade700),
-          _price('Balance due', apptMoney(sym, total - paid),
-              color: Colors.orange.shade800, bold: true),
+          _price(
+            'Balance due',
+            apptMoney(sym, total - paid),
+            color: Colors.orange.shade800,
+            bold: true,
+          ),
         ],
         if (f.isRefunded)
-          _price('Refund due', apptMoney(sym, paid),
-              color: Colors.red.shade600, bold: true),
+          _price(
+            'Refund due',
+            apptMoney(sym, paid),
+            color: Colors.red.shade600,
+            bold: true,
+          ),
         if (payNote.isNotEmpty && (f.isPaid || f.isPartial || f.isRefunded))
           Padding(
             padding: const EdgeInsets.only(top: 4),
-            child: Text(payNote,
-                style: TextStyle(
-                    fontSize: 12,
-                    fontStyle: FontStyle.italic,
-                    color: Colors.orange.shade700)),
+            child: Text(
+              payNote,
+              style: TextStyle(
+                fontSize: 12,
+                fontStyle: FontStyle.italic,
+                color: Colors.orange.shade700,
+              ),
+            ),
           ),
         const SizedBox(height: 18),
         ApptActionBar(apt: apt, h: h, busy: busy),
@@ -1713,13 +1928,21 @@ class ApptActions {
   static SupabaseClient get _sb => Supabase.instance.client;
   static const _defaultTz = 'Asia/Colombo';
 
-  /// The server's own message, without exception class names.
-  static String _errorText(Object e) => e is PostgrestException
-      ? e.message
-      : e.toString().replaceFirst('Exception: ', '');
+  /// Only messages meant for the user are shown. Anything else (network,
+  /// parsing, ...) becomes a generic text instead of raw exception text.
+  static String _errorText(Object e) {
+    if (e is _ApptError) return e.message;
+    if (e is DayError) return e.message; // from day_timeline_ui.dart
+    if (e is PostgrestException) return e.message;
+    return 'Something went wrong. Please check your connection and try again.';
+  }
 
-  static void snack(BuildContext c, String m, Color color,
-      {SnackBarAction? action}) {
+  static void snack(
+    BuildContext c,
+    String m,
+    Color color, {
+    SnackBarAction? action,
+  }) {
     if (!c.mounted) return;
     ScaffoldMessenger.of(c).showSnackBar(
       SnackBar(
@@ -1742,23 +1965,26 @@ class ApptActions {
     required String message,
     required String confirmLabel,
     String? note,
-  }) =>
-      _confirm(context,
-          isDark: isDark,
-          icon: icon,
-          color: color,
-          title: title,
-          message: message,
-          confirmLabel: confirmLabel,
-          note: note);
+  }) => _confirm(
+    context,
+    isDark: isDark,
+    icon: icon,
+    color: color,
+    title: title,
+    message: message,
+    confirmLabel: confirmLabel,
+    note: note,
+  );
 
   static Future<bool> _guarded(
-      BuildContext c, Future<bool> Function()? guard) async {
+    BuildContext c,
+    Future<bool> Function()? guard,
+  ) async {
     if (guard == null) return true;
     final ok = await guard();
     if (!c.mounted) return false;
     if (!ok) {
-      snack(c, 'Your barber account is not active.', Colors.red);
+      snack(c, 'Your employee account is not active.', Colors.red);
       return false;
     }
     return true;
@@ -1785,11 +2011,14 @@ class ApptActions {
             Icon(icon, color: color, size: 26),
             const SizedBox(width: 10),
             Expanded(
-              child: Text(title,
-                  style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                      color: _fg(isDark))),
+              child: Text(
+                title,
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: _fg(isDark),
+                ),
+              ),
             ),
           ],
         ),
@@ -1800,9 +2029,12 @@ class ApptActions {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(message,
-                    style: TextStyle(
-                        color: isDark ? Colors.white70 : Colors.black87)),
+                Text(
+                  message,
+                  style: TextStyle(
+                    color: isDark ? Colors.white70 : Colors.black87,
+                  ),
+                ),
                 if (rows.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   Container(
@@ -1822,8 +2054,10 @@ class ApptActions {
                                 Icon(row.$1, size: 16, color: AppTheme.primary),
                                 const SizedBox(width: 8),
                                 Expanded(
-                                  child: Text(row.$2,
-                                      style: TextStyle(color: _fg(isDark))),
+                                  child: Text(
+                                    row.$2,
+                                    style: TextStyle(color: _fg(isDark)),
+                                  ),
                                 ),
                               ],
                             ),
@@ -1840,19 +2074,27 @@ class ApptActions {
                     decoration: BoxDecoration(
                       color: Colors.orange.withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(8),
-                      border:
-                          Border.all(color: Colors.orange.withValues(alpha: 0.4)),
+                      border: Border.all(
+                        color: Colors.orange.withValues(alpha: 0.4),
+                      ),
                     ),
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Icon(Icons.info_outline,
-                            size: 16, color: Colors.orange.shade700),
+                        Icon(
+                          Icons.info_outline,
+                          size: 16,
+                          color: Colors.orange.shade700,
+                        ),
                         const SizedBox(width: 8),
                         Expanded(
-                          child: Text(note,
-                              style: TextStyle(
-                                  fontSize: 12, color: Colors.orange.shade700)),
+                          child: Text(
+                            note,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Colors.orange.shade700,
+                            ),
+                          ),
                         ),
                       ],
                     ),
@@ -1872,8 +2114,9 @@ class ApptActions {
             style: ElevatedButton.styleFrom(
               backgroundColor: color,
               foregroundColor: Colors.white,
-              shape:
-                  RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
             ),
             child: Text(confirmLabel),
           ),
@@ -1905,14 +2148,17 @@ class ApptActions {
       title: 'Start appointment?',
       message: 'Are you ready to start ${apt['customer_name']}\'s appointment?',
       rows: [
-        (Icons.access_time,
-            'Booked: ${apt['local_start_time'] ?? ''} - ${apt['local_end_time'] ?? ''}'),
+        (
+          Icons.access_time,
+          'Booked: ${apt['local_start_time'] ?? ''} - ${apt['local_end_time'] ?? ''}',
+        ),
         if (timeNote != null) (Icons.update, timeNote),
         (Icons.person, 'Customer: ${apt['customer_name']}'),
         if ((apt['barber_name'] as String?)?.isNotEmpty == true)
-          (Icons.content_cut, 'Barber: ${apt['barber_name']}'),
+          (Icons.content_cut, 'Employee: ${apt['barber_name']}'),
       ],
-      note: 'If you start late, the next appointments are adjusted automatically.',
+      note:
+          'If you start late, the next appointments are adjusted automatically.',
       confirmLabel: 'START NOW',
     );
     if (!ok || !context.mounted) return false;
@@ -1922,12 +2168,15 @@ class ApptActions {
     var changed = false; // something else was saved on the way
     try {
       for (var round = 0; round < 12; round++) {
-        final res = await _sb.rpc('adjust_on_appointment_start', params: {
-          'p_appointment_id': apt['id'],
-          'p_actual_start_time': null, // the server clock, not the phone's
-          'p_country_timezone': (apt['timezone'] as String?) ?? _defaultTz,
-          'p_block_choices': choices.isEmpty ? null : choices,
-        });
+        final res = await _sb.rpc(
+          'adjust_on_appointment_start',
+          params: {
+            'p_appointment_id': apt['id'],
+            'p_actual_start_time': null, // the server clock, not the phone's
+            'p_country_timezone': (apt['timezone'] as String?) ?? _defaultTz,
+            'p_block_choices': choices.isEmpty ? null : choices,
+          },
+        );
 
         if (res['success'] == true) {
           final d = (res['start_delay_minutes'] as num?)?.toInt() ?? 0;
@@ -1942,8 +2191,8 @@ class ApptActions {
           final msg = d > 0
               ? '⚠️ Started $d min late. Next appointments adjusted.'
               : d < 0
-                  ? '✅ Started ${d.abs()} min early.'
-                  : '✅ Appointment started!';
+              ? '✅ Started ${d.abs()} min early.'
+              : '✅ Appointment started!';
           snack(
             context,
             extra.isEmpty ? msg : '$msg\n$extra.',
@@ -2011,9 +2260,11 @@ class ApptActions {
           continue;
         }
 
-        throw Exception(res['message'] ?? 'Failed to start appointment');
+        throw _ApptError(res['message'] ?? 'Failed to start appointment');
       }
-      throw Exception('Could not start the appointment. Refresh and try again.');
+      throw _ApptError(
+        'Could not start the appointment. Refresh and try again.',
+      );
     } catch (e) {
       if (context.mounted) snack(context, _errorText(e), Colors.red);
       return changed;
@@ -2044,8 +2295,10 @@ class ApptActions {
       rows: [
         (Icons.person, '${apt['customer_name']}'),
         (Icons.payments_outlined, 'Total: ${apptMoney(sym, total)}'),
-        (paid ? Icons.check_circle : Icons.schedule,
-            paid ? 'Payment: PAID' : 'Payment: not paid yet'),
+        (
+          paid ? Icons.check_circle : Icons.schedule,
+          paid ? 'Payment: PAID' : 'Payment: not paid yet',
+        ),
       ],
       note: paid
           ? 'Payment already received. The appointment will move to COMPLETE.'
@@ -2055,18 +2308,24 @@ class ApptActions {
     if (!ok || !context.mounted) return false;
 
     // pressed long after the expected end: when did it really end?
-    final when = await DayActions.askEndTime(context,
-        id: (apt['id'] as num).toInt(), isDark: isDark);
+    final when = await DayActions.askEndTime(
+      context,
+      id: (apt['id'] as num).toInt(),
+      isDark: isDark,
+    );
     if (when == null || !context.mounted) return false;
 
     try {
-      final res = await _sb.rpc('adjust_queue_on_appointment_end', params: {
-        'p_appointment_id': apt['id'],
-        'p_actual_end_time': when.endUtc, // null = the server clock
-        'p_customer_decision': null,
-      });
+      final res = await _sb.rpc(
+        'adjust_queue_on_appointment_end',
+        params: {
+          'p_appointment_id': apt['id'],
+          'p_actual_end_time': when.endUtc, // null = the server clock
+          'p_customer_decision': null,
+        },
+      );
       if (res['success'] != true) {
-        throw Exception(res['message'] ?? 'Failed to complete appointment');
+        throw _ApptError(res['message'] ?? 'Failed to complete appointment');
       }
       final late = (res['delay_minutes'] as num?)?.toInt() ?? 0;
       final newPrice = (res['new_price'] as num?)?.toDouble();
@@ -2078,10 +2337,10 @@ class ApptActions {
       final msg = late > 0
           ? '⚠️ Completed $late min late. Next appointments adjusted.'
           : paid
-              ? '✅ Appointment completed'
-              : newPrice != null
-                  ? '✅ Completed. Total: ${apptMoney(sym, newPrice)} — Pending payment'
-                  : '✅ Completed — Pending payment';
+          ? '✅ Appointment completed'
+          : newPrice != null
+          ? '✅ Completed. Total: ${apptMoney(sym, newPrice)} — Pending payment'
+          : '✅ Completed — Pending payment';
       snack(
         context,
         afterClose > 0
@@ -2124,8 +2383,10 @@ class ApptActions {
       rows: [
         (Icons.person, '${apt['customer_name']}'),
         (Icons.receipt_long, 'Booking: ${apt['booking_number']}'),
-        (Icons.payments_outlined,
-            '${partial ? 'Balance' : 'Amount'}: ${apptMoney(sym, toCollect)}'),
+        (
+          Icons.payments_outlined,
+          '${partial ? 'Balance' : 'Amount'}: ${apptMoney(sym, toCollect)}',
+        ),
       ],
       note: inProgress
           ? 'The service is still in progress. Marking as paid will also END it and move it to COMPLETE.'
@@ -2137,8 +2398,11 @@ class ApptActions {
     // paying a running appointment ends it: if that is late, ask when it ended
     String? endedAt;
     if (inProgress) {
-      final when = await DayActions.askEndTime(context,
-          id: (apt['id'] as num).toInt(), isDark: isDark);
+      final when = await DayActions.askEndTime(
+        context,
+        id: (apt['id'] as num).toInt(),
+        isDark: isDark,
+      );
       if (when == null || !context.mounted) return false;
       endedAt = when.endUtc;
     }
@@ -2146,23 +2410,29 @@ class ApptActions {
     var endedFirst = false;
     try {
       if (endedAt != null) {
-        final done = await _sb.rpc('adjust_queue_on_appointment_end', params: {
-          'p_appointment_id': apt['id'],
-          'p_actual_end_time': endedAt,
-          'p_customer_decision': null,
-        });
+        final done = await _sb.rpc(
+          'adjust_queue_on_appointment_end',
+          params: {
+            'p_appointment_id': apt['id'],
+            'p_actual_end_time': endedAt,
+            'p_customer_decision': null,
+          },
+        );
         if (done['success'] != true) {
-          throw Exception(done['message'] ?? 'Failed to complete appointment');
+          throw _ApptError(done['message'] ?? 'Failed to complete appointment');
         }
         endedFirst = true;
       }
-      final res = await _sb.rpc('mark_appointment_payment', params: {
-        'p_appointment_id': apt['id'],
-        'p_payment_status': 'paid',
-        'p_note': null,
-      });
+      final res = await _sb.rpc(
+        'mark_appointment_payment',
+        params: {
+          'p_appointment_id': apt['id'],
+          'p_payment_status': 'paid',
+          'p_note': null,
+        },
+      );
       if (res['success'] != true) {
-        throw Exception(res['message'] ?? 'Failed to mark as paid');
+        throw _ApptError(res['message'] ?? 'Failed to mark as paid');
       }
       final ended = endedFirst || res['auto_completed'] == true;
       final paidTotal = (res['paid_amount'] as num?)?.toDouble() ?? price;
@@ -2216,8 +2486,10 @@ class ApptActions {
       message: 'Did ${apt['customer_name']} not come?',
       rows: [
         (Icons.event, '${apt['display_date']}'),
-        (Icons.access_time,
-            'Booked: ${apt['local_start_time'] ?? ''} - ${apt['local_end_time'] ?? ''}'),
+        (
+          Icons.access_time,
+          'Booked: ${apt['local_start_time'] ?? ''} - ${apt['local_end_time'] ?? ''}',
+        ),
       ],
       note:
           'The time becomes free for new bookings. Queue numbers do not change. A payment is not refunded automatically.',
@@ -2228,14 +2500,19 @@ class ApptActions {
     var changed = false;
     try {
       // a break that waited for this customer: take it now, or already taken?
-      final breaks =
-          await DayActions.settleWaitingBreaks(context, apt, isDark: isDark);
+      final breaks = await DayActions.settleWaitingBreaks(
+        context,
+        apt,
+        isDark: isDark,
+      );
       if (breaks == null || !context.mounted) return false;
       changed = breaks;
-      final res = await _sb.rpc('mark_appointment_no_show',
-          params: {'p_appointment_id': apt['id']});
+      final res = await _sb.rpc(
+        'mark_appointment_no_show',
+        params: {'p_appointment_id': apt['id']},
+      );
       if (res['success'] != true) {
-        throw Exception(res['message'] ?? 'Failed to mark as no-show');
+        throw _ApptError(res['message'] ?? 'Failed to mark as no-show');
       }
       if (context.mounted) snack(context, 'Marked as no-show', Colors.orange);
       return true;
@@ -2263,8 +2540,10 @@ class ApptActions {
       title: 'Back to the queue?',
       message: 'Is ${apt['customer_name']} here now?',
       rows: [
-        (Icons.access_time,
-            'Booked: ${apt['local_start_time'] ?? ''} - ${apt['local_end_time'] ?? ''}'),
+        (
+          Icons.access_time,
+          'Booked: ${apt['local_start_time'] ?? ''} - ${apt['local_end_time'] ?? ''}',
+        ),
       ],
       note:
           'The customer is served when you are next free. A break that already started is not moved. The customer is told the expected time.',
@@ -2273,10 +2552,12 @@ class ApptActions {
     if (!ok || !context.mounted) return false;
 
     try {
-      final res = await _sb.rpc('return_passed_appointment',
-          params: {'p_appointment_id': apt['id']});
+      final res = await _sb.rpc(
+        'return_passed_appointment',
+        params: {'p_appointment_id': apt['id']},
+      );
       if (res['success'] != true) {
-        throw Exception(res['message'] ?? 'Could not add the customer back');
+        throw _ApptError(res['message'] ?? 'Could not add the customer back');
       }
       if (context.mounted) {
         snack(context, '✅ ${res['message']}', Colors.green);
@@ -2304,22 +2585,26 @@ class ApptActions {
           'Move ${apt['customer_name']}\'s appointment to the next day that has free time?',
       rows: [
         (Icons.event, '${apt['display_date']}'),
-        (Icons.access_time,
-            'Booked: ${apt['local_start_time'] ?? ''} - ${apt['local_end_time'] ?? ''}'),
+        (
+          Icons.access_time,
+          'Booked: ${apt['local_start_time'] ?? ''} - ${apt['local_end_time'] ?? ''}',
+        ),
         if ((apt['barber_name'] as String?)?.isNotEmpty == true)
-          (Icons.content_cut, 'Barber: ${apt['barber_name']}'),
+          (Icons.content_cut, 'Employee: ${apt['barber_name']}'),
       ],
       note:
-          'Same barber. The first day with free time in the next 30 days is chosen, so the time can change. The customer is notified.',
+          'Same employee. The first day with free time in the next 30 days is chosen, so the time can change. The customer is notified.',
       confirmLabel: 'MOVE',
     );
     if (!ok || !context.mounted) return false;
 
     try {
-      final res = await _sb.rpc('move_appointment_to_next_day',
-          params: {'p_appointment_id': apt['id']});
+      final res = await _sb.rpc(
+        'move_appointment_to_next_day',
+        params: {'p_appointment_id': apt['id']},
+      );
       if (res['success'] != true) {
-        throw Exception(res['message'] ?? 'Failed to move the appointment');
+        throw _ApptError(res['message'] ?? 'Failed to move the appointment');
       }
       if (context.mounted) {
         snack(context, '✅ Moved to ${res['new_date']}', Colors.green);
@@ -2338,13 +2623,18 @@ class ApptActions {
     required bool isDark,
   }) async {
     try {
-      final res = await _sb.rpc('get_reassign_options',
-          params: {'p_appointment_id': apt['id']});
+      final res = await _sb.rpc(
+        'get_reassign_options',
+        params: {'p_appointment_id': apt['id']},
+      );
       final options = List<Map<String, dynamic>>.from(res as List);
       if (!context.mounted) return false;
       if (options.isEmpty) {
-        snack(context, 'No other barber is available for this salon.',
-            Colors.orange.shade800);
+        snack(
+          context,
+          'No other employee is available for this business.',
+          Colors.orange.shade800,
+        );
         return false;
       }
 
@@ -2352,13 +2642,17 @@ class ApptActions {
         context: context,
         builder: (ctx) => AlertDialog(
           backgroundColor: _panel(isDark),
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          title: Text('Reassign to another barber',
-              style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                  color: _fg(isDark))),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+          title: Text(
+            'Reassign to another employee',
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.bold,
+              color: _fg(isDark),
+            ),
+          ),
           content: SizedBox(
             width: 400,
             child: SingleChildScrollView(
@@ -2377,29 +2671,32 @@ class ApptActions {
                     ListTile(
                       contentPadding: EdgeInsets.zero,
                       enabled: o['is_free'] == true,
-                      leading: Icon(Icons.content_cut,
-                          color: o['is_free'] == true
-                              ? AppTheme.primary
-                              : Colors.grey),
+                      leading: Icon(
+                        Icons.content_cut,
+                        color: o['is_free'] == true
+                            ? AppTheme.primary
+                            : Colors.grey,
+                      ),
                       title: Text(
                         '${o['barber_name']}',
                         style: TextStyle(
-                            color: o['is_free'] == true
-                                ? _fg(isDark)
-                                : Colors.grey),
+                          color: o['is_free'] == true
+                              ? _fg(isDark)
+                              : Colors.grey,
+                        ),
                       ),
                       subtitle: Text(
                         o['is_free'] == true
                             ? 'Free at this time'
                             : 'Not free at this time',
                         style: TextStyle(
-                            fontSize: 12,
-                            color: o['is_free'] == true
-                                ? Colors.green
-                                : Colors.grey),
+                          fontSize: 12,
+                          color: o['is_free'] == true
+                              ? Colors.green
+                              : Colors.grey,
+                        ),
                       ),
-                      onTap: () =>
-                          Navigator.pop(ctx, o['barber_id'] as String),
+                      onTap: () => Navigator.pop(ctx, '${o['barber_id']}'),
                     ),
                 ],
               ),
@@ -2407,23 +2704,27 @@ class ApptActions {
           ),
           actions: [
             TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('CANCEL')),
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('CANCEL'),
+            ),
           ],
         ),
       );
       if (picked == null || !context.mounted) return false;
 
-      final done = await _sb.rpc('reassign_appointment_to_barber', params: {
-        'p_appointment_id': apt['id'],
-        'p_new_barber_id': picked,
-      });
+      final done = await _sb.rpc(
+        'reassign_appointment_to_barber',
+        params: {'p_appointment_id': apt['id'], 'p_new_barber_id': picked},
+      );
       if (done['success'] != true) {
-        throw Exception(done['message'] ?? 'Failed to reassign');
+        throw _ApptError(done['message'] ?? 'Failed to reassign');
       }
       if (context.mounted) {
-        snack(context, '✅ Reassigned to ${done['barber_name'] ?? 'the barber'}',
-            Colors.green);
+        snack(
+          context,
+          '✅ Reassigned to ${done['barber_name'] ?? 'the employee'}',
+          Colors.green,
+        );
       }
       return true;
     } catch (e) {
@@ -2452,20 +2753,26 @@ class ApptActions {
 
     var changed = false;
     try {
-      final breaks =
-          await DayActions.settleWaitingBreaks(context, apt, isDark: isDark);
+      final breaks = await DayActions.settleWaitingBreaks(
+        context,
+        apt,
+        isDark: isDark,
+      );
       if (breaks == null || !context.mounted) return false;
       changed = breaks;
       final user = _sb.auth.currentUser;
-      if (user == null) throw Exception('User not found');
-      final res = await _sb.rpc('cancel_booking_and_reorder', params: {
-        'p_appointment_id': apt['id'],
-        'p_cancelled_by': user.id,
-        'p_cancel_reason': reason,
-        'p_role': role,
-      });
+      if (user == null) throw _ApptError('User not found');
+      final res = await _sb.rpc(
+        'cancel_booking_and_reorder',
+        params: {
+          'p_appointment_id': apt['id'],
+          'p_cancelled_by': user.id,
+          'p_cancel_reason': reason,
+          'p_role': role,
+        },
+      );
       if (res['success'] != true) {
-        throw Exception(res['message'] ?? 'Cancellation failed');
+        throw _ApptError(res['message'] ?? 'Cancellation failed');
       }
       final message = res['message']?.toString() ?? 'Appointment cancelled';
 
@@ -2489,7 +2796,14 @@ class ApptActions {
         endTime: (apt['local_end_time'] as String?) ?? '',
       );
     } catch (e) {
-      if (context.mounted) snack(context, 'Bill error: $e', Colors.red);
+      debugPrint('Bill error: $e');
+      if (context.mounted) {
+        snack(
+          context,
+          'Could not create the bill. Please try again.',
+          Colors.red,
+        );
+      }
     }
   }
 
@@ -2528,7 +2842,7 @@ class _CancelDialog extends StatefulWidget {
 class _CancelDialogState extends State<_CancelDialog> {
   static const _reasons = <(String, String)>[
     ('Customer requested cancellation', '🙋 Customer Requested Cancellation'),
-    ('Barber unavailable', '👤 Barber Unavailable'),
+    ('Barber unavailable', '👤 Employee Unavailable'),
     ('Equipment issue', '🔧 Equipment Issue'),
     ('Schedule conflict', '📅 Schedule Conflict'),
     ('Other', '📝 Other'),
@@ -2573,9 +2887,14 @@ class _CancelDialogState extends State<_CancelDialog> {
           const Icon(Icons.cancel_outlined, color: Colors.red, size: 28),
           const SizedBox(width: 10),
           Expanded(
-            child: Text('Cancel appointment',
-                style: TextStyle(
-                    fontSize: 18, fontWeight: FontWeight.bold, color: _fg(d))),
+            child: Text(
+              'Cancel appointment',
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+                color: _fg(d),
+              ),
+            ),
           ),
         ],
       ),
@@ -2596,9 +2915,13 @@ class _CancelDialogState extends State<_CancelDialog> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('${a['customer_name']}',
-                        style: TextStyle(
-                            fontWeight: FontWeight.w600, color: _fg(d))),
+                    Text(
+                      '${a['customer_name']}',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        color: _fg(d),
+                      ),
+                    ),
                     const SizedBox(height: 4),
                     Text(
                       '${a['display_date']} at ${a['local_start_time'] ?? ''}',
@@ -2608,9 +2931,14 @@ class _CancelDialogState extends State<_CancelDialog> {
                 ),
               ),
               const SizedBox(height: 16),
-              Text('Reason for cancellation',
-                  style: TextStyle(
-                      fontSize: 13, fontWeight: FontWeight.w600, color: _fg(d))),
+              Text(
+                'Reason for cancellation',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: _fg(d),
+                ),
+              ),
               const SizedBox(height: 8),
               DropdownButtonFormField<String>(
                 initialValue: _reason,
@@ -2623,9 +2951,12 @@ class _CancelDialogState extends State<_CancelDialog> {
                   filled: true,
                   fillColor: d ? const Color(0xFF2A2A2A) : Colors.white,
                   border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12)),
-                  contentPadding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 12,
+                  ),
                 ),
                 items: [
                   for (final r in _reasons)
@@ -2649,7 +2980,8 @@ class _CancelDialogState extends State<_CancelDialog> {
                     filled: true,
                     fillColor: d ? const Color(0xFF2A2A2A) : Colors.white,
                     border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12)),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
                   ),
                 ),
               ],
@@ -2658,13 +2990,20 @@ class _CancelDialogState extends State<_CancelDialog> {
                   padding: const EdgeInsets.only(top: 10),
                   child: Row(
                     children: [
-                      const Icon(Icons.error_outline,
-                          size: 16, color: Colors.red),
+                      const Icon(
+                        Icons.error_outline,
+                        size: 16,
+                        color: Colors.red,
+                      ),
                       const SizedBox(width: 6),
                       Expanded(
-                        child: Text(_error!,
-                            style: const TextStyle(
-                                fontSize: 12, color: Colors.red)),
+                        child: Text(
+                          _error!,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: Colors.red,
+                          ),
+                        ),
                       ),
                     ],
                   ),
@@ -2676,13 +3015,18 @@ class _CancelDialogState extends State<_CancelDialog> {
                 decoration: BoxDecoration(
                   color: Colors.orange.withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: Colors.orange.withValues(alpha: 0.4)),
+                  border: Border.all(
+                    color: Colors.orange.withValues(alpha: 0.4),
+                  ),
                 ),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(Icons.warning_amber,
-                        size: 18, color: Colors.orange.shade700),
+                    Icon(
+                      Icons.warning_amber,
+                      size: 18,
+                      color: Colors.orange.shade700,
+                    ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
@@ -2690,7 +3034,9 @@ class _CancelDialogState extends State<_CancelDialog> {
                             ? 'Customer already paid ${apptMoney(sym, paid)}. It will be marked REFUNDED. Give the money back to the customer. The customer will be notified.'
                             : 'This cannot be undone. The customer will be notified.',
                         style: TextStyle(
-                            fontSize: 12, color: Colors.orange.shade700),
+                          fontSize: 12,
+                          color: Colors.orange.shade700,
+                        ),
                       ),
                     ),
                   ],
@@ -2710,8 +3056,9 @@ class _CancelDialogState extends State<_CancelDialog> {
           style: ElevatedButton.styleFrom(
             backgroundColor: Colors.red,
             foregroundColor: Colors.white,
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
           ),
           child: const Text('YES, CANCEL'),
         ),

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -30,6 +32,14 @@ import '../../theme/app_theme.dart';
 ///   - the preview here uses the same rule; the DB decides when saving
 ///
 /// Save සාර්ථක නම් `true` return කරනවා (screen එක refresh කරන්න).
+/// Error whose message is safe to show to the user.
+class _SheetError implements Exception {
+  final String message;
+  const _SheetError(this.message);
+  @override
+  String toString() => message;
+}
+
 class EditAppointmentServicesSheet extends StatefulWidget {
   final Map<String, dynamic> appointment;
 
@@ -74,6 +84,11 @@ class _EditAppointmentServicesSheetState
 
   String _search = '';
 
+  // Messages are shown INSIDE the sheet (a SnackBar would be hidden behind it)
+  String? _notice;
+  Color _noticeColor = Colors.red;
+  Timer? _noticeTimer;
+
   String get _sym {
     final s = widget.appointment['symbol']?.toString().trim() ?? '';
     return s.isEmpty ? 'Rs.' : s;
@@ -83,10 +98,11 @@ class _EditAppointmentServicesSheetState
   void initState() {
     super.initState();
 
-    final services = widget.appointment['services'] as List? ?? [];
+    final rawServices = widget.appointment['services'];
+    final services = rawServices is List ? rawServices : const [];
     for (final s in services) {
-      if (s == null) continue;
-      final raw = Map<String, dynamic>.from(s as Map);
+      if (s is! Map) continue;
+      final raw = Map<String, dynamic>.from(s);
 
       if (raw['id'] == null && raw['appointment_service_id'] != null) {
         raw['id'] = raw['appointment_service_id'];
@@ -134,6 +150,7 @@ class _EditAppointmentServicesSheetState
 
   @override
   void dispose() {
+    _noticeTimer?.cancel();
     _extraCtrl.dispose();
     _noteCtrl.dispose();
     _searchCtrl.dispose();
@@ -162,6 +179,7 @@ class _EditAppointmentServicesSheetState
   // LOAD
   // ---------------------------------------------------------------
   Future<void> _load() async {
+    if (!mounted) return;
     setState(() {
       _isLoading = true;
       _error = null;
@@ -172,7 +190,7 @@ class _EditAppointmentServicesSheetState
       if (salonId == null) {
         if (!mounted) return;
         setState(() {
-          _error = 'Salon id missing from appointment';
+          _error = 'Business information is missing for this appointment.';
           _isLoading = false;
         });
         return;
@@ -194,7 +212,10 @@ class _EditAppointmentServicesSheetState
         return;
       }
 
-      final serviceIds = servicesResponse.map((s) => s['id'] as int).toList();
+      final serviceIds = servicesResponse
+          .map((s) => _toInt(s['id'], fallback: -1))
+          .where((i) => i > 0)
+          .toList();
 
       final variantsResponse = await supabase
           .from('service_variants')
@@ -288,10 +309,10 @@ class _EditAppointmentServicesSheetState
       // services per category
       final Map<int, List<Map<String, dynamic>>> servicesByCat = {};
       for (final s in servicesResponse) {
-        final sid = s['id'] as int;
+        final sid = _toInt(s['id'], fallback: -1);
         final variants = variantsByService[sid] ?? [];
         if (variants.isEmpty) continue;
-        servicesByCat.putIfAbsent(s['category_id'] as int, () => []).add({
+        servicesByCat.putIfAbsent(_toInt(s['category_id']), () => []).add({
           'id': sid,
           'name': s['name']?.toString() ?? 'Service',
           'variants': variants,
@@ -299,15 +320,31 @@ class _EditAppointmentServicesSheetState
       }
 
       final List<Map<String, dynamic>> tree = [];
+      final usedCats = <int>{};
       for (final c in categories) {
-        final cid = c['id'] as int;
+        final cid = _toInt(c['id'], fallback: -1);
         final list = servicesByCat[cid] ?? [];
         if (list.isEmpty) continue;
+        usedCats.add(cid);
         tree.add({
           'id': cid,
           'name': c['display_name']?.toString() ?? 'Category',
           'color': c['color']?.toString(),
           'services': list,
+        });
+      }
+
+      // services whose category is missing / inactive: still show them
+      final leftover = <Map<String, dynamic>>[
+        for (final e in servicesByCat.entries)
+          if (!usedCats.contains(e.key)) ...e.value,
+      ];
+      if (leftover.isNotEmpty) {
+        tree.add({
+          'id': -1,
+          'name': 'Other',
+          'color': null,
+          'services': leftover,
         });
       }
 
@@ -320,7 +357,9 @@ class _EditAppointmentServicesSheetState
         try {
           final lineRows = await supabase
               .from('appointment_services')
-              .select('id, service_id, variant_id, offer_id, discount_amount, final_price')
+              .select(
+                'id, service_id, variant_id, offer_id, discount_amount, final_price',
+              )
               .eq('appointment_id', apptId);
 
           for (final row in lineRows) {
@@ -362,9 +401,9 @@ class _EditAppointmentServicesSheetState
             .from('offers')
             .select('id, title, discount_type, discount_value, minimum_spend')
             .inFilter('id', offerIds.toList());
-        offers = rows.map<Map<String, dynamic>>(
-          (r) => Map<String, dynamic>.from(r),
-        ).toList();
+        offers = rows
+            .map<Map<String, dynamic>>((r) => Map<String, dynamic>.from(r))
+            .toList();
 
         final scopeRows = await supabase
             .from('offer_services')
@@ -394,7 +433,8 @@ class _EditAppointmentServicesSheetState
       debugPrint('$st');
       if (!mounted) return;
       setState(() {
-        _error = 'Failed to load services: $e';
+        _error =
+            'Could not load services. Please check your connection and try again.';
         _isLoading = false;
       });
     }
@@ -508,7 +548,8 @@ class _EditAppointmentServicesSheetState
 
       if (bestLine == null || bestOffer == null) break;
       bestLine['discount_amount'] = bestDisc;
-      bestLine['final_price'] = _toDouble(bestLine['original_price']) - bestDisc;
+      bestLine['final_price'] =
+          _toDouble(bestLine['original_price']) - bestDisc;
       bestLine['offer_id'] = _toInt(bestOffer['id']);
       done.add(_toInt(bestOffer['id']));
     }
@@ -627,13 +668,26 @@ class _EditAppointmentServicesSheetState
 
   void _showSnack(String msg, {Color color = Colors.red}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
+    _noticeTimer?.cancel();
+    setState(() {
+      _notice = msg;
+      _noticeColor = color;
+    });
+    _noticeTimer = Timer(const Duration(seconds: 5), () {
+      if (mounted) setState(() => _notice = null);
+    });
   }
 
   Future<void> _save() async {
     if (_isSaving) return;
+
+    final apptId = widget.appointment['id'];
+    if (apptId == null) {
+      _showSnack(
+        'This appointment could not be found. Please close and try again.',
+      );
+      return;
+    }
 
     final text = _extraCtrl.text.trim();
     final extra = double.tryParse(text.isEmpty ? '0' : text);
@@ -647,13 +701,17 @@ class _EditAppointmentServicesSheetState
       return;
     }
 
-    setState(() => _isSaving = true);
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _isSaving = true;
+      _notice = null;
+    });
 
     try {
       final result = await supabase.rpc(
         'barber_update_appointment_services',
         params: {
-          'p_appointment_id': widget.appointment['id'],
+          'p_appointment_id': apptId,
           'p_add_variant_ids': _added.map((a) => a['variant_id']).toList(),
           'p_remove_ids': _removeIds.toList(),
           'p_extra_charge': extra,
@@ -661,37 +719,57 @@ class _EditAppointmentServicesSheetState
         },
       );
 
-      if (result['success'] == true) {
-        if (!mounted) return;
-        final newPrice = _toDouble(result['new_price']);
-        final newEndTime = result['new_end_time']?.toString();
-        final minutesChanged = _toInt(result['minutes_changed']);
-        final released = result['offers_released'];
+      if (result is! Map) {
+        throw const _SheetError('Update failed. Please try again.');
+      }
+      if (result['success'] != true) {
+        throw _SheetError(
+          result['message']?.toString() ?? 'Update failed. Please try again.',
+        );
+      }
 
-        String msg = '✅ Updated.';
-        if (result['new_price'] != null) {
-          msg += ' Total: $_sym ${newPrice.toStringAsFixed(2)}.';
-        }
-        if (minutesChanged != 0 && newEndTime != null) {
-          final shortTime = newEndTime.length >= 5
-              ? newEndTime.substring(0, 5)
-              : newEndTime;
-          msg += minutesChanged > 0
-              ? ' Duration +$minutesChanged min (ends $shortTime).'
-              : ' Duration $minutesChanged min (ends $shortTime).';
-        }
-        if (released is List && released.isNotEmpty) {
-          msg += ' Offer returned to the customer.';
-        }
-        _showSnack(msg, color: Colors.green.shade600);
-        Navigator.pop(context, true);
-      } else {
-        throw Exception(result['message'] ?? 'Update failed');
+      if (!mounted) return;
+      final newPrice = _toDouble(result['new_price']);
+      final newEndTime = result['new_end_time']?.toString();
+      final minutesChanged = _toInt(result['minutes_changed']);
+      final released = result['offers_released'];
+
+      String msg = '✅ Updated.';
+      if (result['new_price'] != null) {
+        msg += ' Total: $_sym ${newPrice.toStringAsFixed(2)}.';
       }
+      if (minutesChanged != 0 && newEndTime != null) {
+        final shortTime = newEndTime.length >= 5
+            ? newEndTime.substring(0, 5)
+            : newEndTime;
+        msg += minutesChanged > 0
+            ? ' Duration +$minutesChanged min (ends $shortTime).'
+            : ' Duration $minutesChanged min (ends $shortTime).';
+      }
+      if (released is List && released.isNotEmpty) {
+        msg += ' Offer returned to the customer.';
+      }
+
+      // the sheet closes now, so the message goes to the screen behind it
+      final messenger = ScaffoldMessenger.of(context);
+      Navigator.pop(context, true);
+      messenger.showSnackBar(
+        SnackBar(content: Text(msg), backgroundColor: Colors.green.shade600),
+      );
+    } on PostgrestException catch (e) {
+      debugPrint('❌ [EDIT SHEET] Save failed: ${e.message}');
+      _showSnack(
+        e.message.trim().isNotEmpty
+            ? e.message
+            : 'Could not save the changes. Please try again.',
+      );
+    } on _SheetError catch (e) {
+      _showSnack(e.message);
     } catch (e) {
-      if (mounted) {
-        _showSnack(e.toString().replaceFirst('Exception: ', ''));
-      }
+      debugPrint('❌ [EDIT SHEET] Save failed: $e');
+      _showSnack(
+        'Could not save the changes. Please check your connection and try again.',
+      );
     } finally {
       if (mounted) setState(() => _isSaving = false);
     }
@@ -1033,10 +1111,7 @@ class _EditAppointmentServicesSheetState
               Text(
                 'Each offer applies to ONE service only (the one with the '
                 'biggest discount), same as when the customer books.',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: Colors.green.shade700,
-                ),
+                style: TextStyle(fontSize: 11.5, color: Colors.green.shade700),
               ),
             ],
           ),
@@ -1332,317 +1407,364 @@ class _EditAppointmentServicesSheetState
   Widget build(BuildContext context) {
     final isDark = context.isDarkMode;
     final bg = isDark ? const Color(0xFF1E1E1E) : Colors.white;
-    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
     final tree = _filteredTree;
 
-    return FractionallySizedBox(
-      heightFactor: 0.92,
-      child: Container(
-        padding: EdgeInsets.only(bottom: bottomInset),
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-        ),
-        child: Column(
-          children: [
-            // Header
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Services & Extra Charge',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                            color: context.textColor,
-                          ),
-                        ),
-                        Text(
-                          widget.appointment['customer_name']?.toString() ?? '',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: context.secondaryTextColor,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    icon: Icon(Icons.close, color: context.textColor),
-                    onPressed: () => Navigator.pop(context, false),
-                  ),
-                ],
-              ),
-            ),
-
-            // Body
-            Expanded(
-              child: _isLoading
-                  ? Center(
-                      child: CircularProgressIndicator(color: AppTheme.primary),
-                    )
-                  : _error != null
-                  ? Center(
+    return PopScope(
+      // do not close the sheet while the save is running
+      canPop: !_isSaving,
+      child: FractionallySizedBox(
+        heightFactor: 0.92,
+        child: Container(
+          padding: EdgeInsets.only(bottom: bottomInset),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+          ),
+          child: Column(
+            children: [
+              // Header
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+                child: Row(
+                  children: [
+                    Expanded(
                       child: Column(
-                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 24),
-                            child: Text(
-                              _error!,
-                              textAlign: TextAlign.center,
-                              style: TextStyle(color: context.textColor),
+                          Text(
+                            'Services & Extra Charge',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                              color: context.textColor,
                             ),
                           ),
-                          const SizedBox(height: 8),
-                          TextButton(
-                            onPressed: _load,
-                            child: const Text('Retry'),
+                          Text(
+                            widget.appointment['customer_name']?.toString() ??
+                                '',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: context.secondaryTextColor,
+                            ),
                           ),
                         ],
                       ),
-                    )
-                  : GestureDetector(
-                      onTap: () => FocusScope.of(context).unfocus(),
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            _offerBanner(),
-
-                            _sectionTitle('Current services'),
-                            if (_existing.isEmpty)
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 6,
-                                ),
-                                child: Text(
-                                  'No services on this appointment yet',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: context.secondaryTextColor,
-                                    fontStyle: FontStyle.italic,
-                                  ),
-                                ),
-                              )
-                            else
-                              ..._existing.map(_existingRow),
-
-                            if (_added.isNotEmpty) ...[
-                              _sectionTitle('New services'),
-                              ...List.generate(_added.length, _addedRow),
-                            ],
-
-                            _sectionTitle('Add service'),
-                            Text(
-                              'Tick the options you want to add',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: context.secondaryTextColor,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            TextField(
-                              controller: _searchCtrl,
-                              onChanged: (v) => setState(
-                                () => _search = v.trim().toLowerCase(),
-                              ),
-                              style: TextStyle(color: context.textColor),
-                              decoration: InputDecoration(
-                                hintText: 'Search service or category...',
-                                hintStyle: TextStyle(
-                                  color: context.secondaryTextColor,
-                                ),
-                                prefixIcon: Icon(
-                                  Icons.search,
-                                  color: context.secondaryTextColor,
-                                ),
-                                suffixIcon: _search.isNotEmpty
-                                    ? IconButton(
-                                        icon: const Icon(Icons.clear, size: 18),
-                                        onPressed: () => setState(() {
-                                          _searchCtrl.clear();
-                                          _search = '';
-                                        }),
-                                      )
-                                    : null,
-                                isDense: true,
-                                filled: true,
-                                fillColor: isDark
-                                    ? const Color(0xFF2A2A2A)
-                                    : Colors.grey[50],
-                                border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            if (tree.isEmpty)
-                              Padding(
-                                padding: const EdgeInsets.all(12),
-                                child: Text(
-                                  'No services found',
-                                  style: TextStyle(
-                                    color: context.secondaryTextColor,
-                                  ),
-                                ),
-                              )
-                            else
-                              ...tree.map(_categoryBlock),
-
-                            _sectionTitle('Extra charge (optional)'),
-                            TextField(
-                              controller: _extraCtrl,
-                              keyboardType:
-                                  const TextInputType.numberWithOptions(
-                                    decimal: true,
-                                  ),
-                              inputFormatters: [
-                                FilteringTextInputFormatter.allow(
-                                  RegExp(r'^\d{0,8}(\.\d{0,2})?'),
-                                ),
-                              ],
-                              onTap: () {
-                                if (_extraCtrl.text == '0') _extraCtrl.clear();
-                              },
-                              onChanged: (_) => setState(() {}),
-                              style: TextStyle(color: context.textColor),
-                              decoration: InputDecoration(
-                                prefixText: '$_sym ',
-                                hintText: '0',
-                                helperText:
-                                    'Added on top of the services total (default 0)',
-                                isDense: true,
-                                filled: true,
-                                fillColor: isDark
-                                    ? const Color(0xFF2A2A2A)
-                                    : Colors.grey[50],
-                                border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 10),
-                            TextField(
-                              controller: _noteCtrl,
-                              maxLength: 120,
-                              style: TextStyle(color: context.textColor),
-                              decoration: InputDecoration(
-                                hintText: 'Note for extra charge (optional)',
-                                isDense: true,
-                                filled: true,
-                                fillColor: isDark
-                                    ? const Color(0xFF2A2A2A)
-                                    : Colors.grey[50],
-                                border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
                     ),
-            ),
-
-            // Sticky bottom
-            Container(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-              decoration: BoxDecoration(
-                color: bg,
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: isDark ? 0.3 : 0.1),
-                    blurRadius: 8,
-                    offset: const Offset(0, -2),
-                  ),
-                ],
-              ),
-              child: SafeArea(
-                top: false,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Row(
-                      children: [
-                        Text(
-                          'Total',
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w600,
-                            color: context.textColor,
-                          ),
-                        ),
-                        const Spacer(),
-                        Text(
-                          '$_sym ${_grandTotal.toStringAsFixed(2)}',
-                          style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold,
-                            color: AppTheme.primary,
-                          ),
-                        ),
-                      ],
-                    ),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                        'Services $_sym ${_servicesFinal.toStringAsFixed(2)}'
-                        '${_discountTotal > 0 ? '  •  Discount $_sym ${_discountTotal.toStringAsFixed(2)}' : ''}'
-                        '${_extra > 0 ? '  •  Extra $_sym ${_extra.toStringAsFixed(2)}' : ''}'
-                        '${_durationDelta != 0 ? '  •  ${_durationDelta > 0 ? '+' : ''}$_durationDelta min' : ''}',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: context.secondaryTextColor,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    SizedBox(
-                      width: double.infinity,
-                      child: ElevatedButton(
-                        onPressed: (_isSaving || _isLoading) ? null : _save,
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppTheme.primary,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                        child: _isSaving
-                            ? const SizedBox(
-                                width: 22,
-                                height: 22,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: Colors.white,
-                                ),
-                              )
-                            : const Text(
-                                'Save Changes',
-                                style: TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                      ),
+                    IconButton(
+                      icon: Icon(Icons.close, color: context.textColor),
+                      onPressed: _isSaving
+                          ? null
+                          : () => Navigator.pop(context, false),
                     ),
                   ],
                 ),
               ),
-            ),
-          ],
+
+              // Body
+              Expanded(
+                child: _isLoading
+                    ? Center(
+                        child: CircularProgressIndicator(
+                          color: AppTheme.primary,
+                        ),
+                      )
+                    : _error != null
+                    ? Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 24,
+                              ),
+                              child: Text(
+                                _error!,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(color: context.textColor),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            TextButton(
+                              onPressed: _load,
+                              child: const Text('Retry'),
+                            ),
+                          ],
+                        ),
+                      )
+                    : GestureDetector(
+                        onTap: () => FocusScope.of(context).unfocus(),
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              _offerBanner(),
+
+                              _sectionTitle('Current services'),
+                              if (_existing.isEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 6,
+                                  ),
+                                  child: Text(
+                                    'No services on this appointment yet',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: context.secondaryTextColor,
+                                      fontStyle: FontStyle.italic,
+                                    ),
+                                  ),
+                                )
+                              else
+                                ..._existing.map(_existingRow),
+
+                              if (_added.isNotEmpty) ...[
+                                _sectionTitle('New services'),
+                                ...List.generate(_added.length, _addedRow),
+                              ],
+
+                              _sectionTitle('Add service'),
+                              Text(
+                                'Tick the options you want to add',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: context.secondaryTextColor,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              TextField(
+                                controller: _searchCtrl,
+                                onChanged: (v) => setState(
+                                  () => _search = v.trim().toLowerCase(),
+                                ),
+                                style: TextStyle(color: context.textColor),
+                                decoration: InputDecoration(
+                                  hintText: 'Search service or category...',
+                                  hintStyle: TextStyle(
+                                    color: context.secondaryTextColor,
+                                  ),
+                                  prefixIcon: Icon(
+                                    Icons.search,
+                                    color: context.secondaryTextColor,
+                                  ),
+                                  suffixIcon: _search.isNotEmpty
+                                      ? IconButton(
+                                          icon: const Icon(
+                                            Icons.clear,
+                                            size: 18,
+                                          ),
+                                          onPressed: () => setState(() {
+                                            _searchCtrl.clear();
+                                            _search = '';
+                                          }),
+                                        )
+                                      : null,
+                                  isDense: true,
+                                  filled: true,
+                                  fillColor: isDark
+                                      ? const Color(0xFF2A2A2A)
+                                      : Colors.grey[50],
+                                  border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              if (tree.isEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.all(12),
+                                  child: Text(
+                                    'No services found',
+                                    style: TextStyle(
+                                      color: context.secondaryTextColor,
+                                    ),
+                                  ),
+                                )
+                              else
+                                ...tree.map(_categoryBlock),
+
+                              _sectionTitle('Extra charge (optional)'),
+                              TextField(
+                                controller: _extraCtrl,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                      decimal: true,
+                                    ),
+                                inputFormatters: [
+                                  FilteringTextInputFormatter.allow(
+                                    RegExp(r'^\d{0,8}(\.\d{0,2})?'),
+                                  ),
+                                ],
+                                onTap: () {
+                                  if (_extraCtrl.text == '0') {
+                                    _extraCtrl.clear();
+                                  }
+                                },
+                                onChanged: (_) => setState(() {}),
+                                style: TextStyle(color: context.textColor),
+                                decoration: InputDecoration(
+                                  prefixText: '$_sym ',
+                                  hintText: '0',
+                                  helperText:
+                                      'Added on top of the services total (default 0)',
+                                  isDense: true,
+                                  filled: true,
+                                  fillColor: isDark
+                                      ? const Color(0xFF2A2A2A)
+                                      : Colors.grey[50],
+                                  border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              TextField(
+                                controller: _noteCtrl,
+                                maxLength: 120,
+                                style: TextStyle(color: context.textColor),
+                                decoration: InputDecoration(
+                                  hintText: 'Note for extra charge (optional)',
+                                  isDense: true,
+                                  filled: true,
+                                  fillColor: isDark
+                                      ? const Color(0xFF2A2A2A)
+                                      : Colors.grey[50],
+                                  border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+              ),
+
+              // Sticky bottom
+              Container(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                decoration: BoxDecoration(
+                  color: bg,
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: isDark ? 0.3 : 0.1),
+                      blurRadius: 8,
+                      offset: const Offset(0, -2),
+                    ),
+                  ],
+                ),
+                child: SafeArea(
+                  top: false,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_notice != null)
+                        Container(
+                          width: double.infinity,
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: _noticeColor.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(
+                                Icons.info_outline,
+                                size: 16,
+                                color: _noticeColor,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  _notice!,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: _noticeColor,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      Row(
+                        children: [
+                          Text(
+                            'Total',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: context.textColor,
+                            ),
+                          ),
+                          const Spacer(),
+                          Text(
+                            '$_sym ${_grandTotal.toStringAsFixed(2)}',
+                            style: TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.bold,
+                              color: AppTheme.primary,
+                            ),
+                          ),
+                        ],
+                      ),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          'Services $_sym ${_servicesFinal.toStringAsFixed(2)}'
+                          '${_discountTotal > 0 ? '  •  Discount $_sym ${_discountTotal.toStringAsFixed(2)}' : ''}'
+                          '${_extra > 0 ? '  •  Extra $_sym ${_extra.toStringAsFixed(2)}' : ''}'
+                          '${_durationDelta != 0 ? '  •  ${_durationDelta > 0 ? '+' : ''}$_durationDelta min' : ''}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: context.secondaryTextColor,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton(
+                          onPressed: (_isSaving || _isLoading) ? null : _save,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppTheme.primary,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                          child: _isSaving
+                              ? const SizedBox(
+                                  width: 22,
+                                  height: 22,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Text(
+                                  'Save Changes',
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

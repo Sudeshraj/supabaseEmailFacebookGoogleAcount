@@ -129,11 +129,11 @@ class _BarberAppointmentsScreenState extends State<BarberAppointmentsScreen>
       if (!mounted || sb.isEmpty) return;
       _salons = {
         for (final r in sb)
-          if (r['salon_id'] != null)
-            r['salon_id'] as int:
-                ((r['salons'] as Map?)?['name'] as String?) ?? '',
+          if (_asInt(r['salon_id']) != null)
+            _asInt(r['salon_id'])!:
+                ((r['salons'] as Map?)?['name']?.toString()) ?? '',
       };
-      final salonId = sb.first['salon_id'] as int?;
+      final salonId = _asInt(sb.first['salon_id']);
       if (salonId == null) return;
       final r = await supabase
           .from('salons')
@@ -202,13 +202,19 @@ class _BarberAppointmentsScreenState extends State<BarberAppointmentsScreen>
       if (!mounted) return;
 
       if (role == null) {
-        _fail('Barber profile not found. Please contact support.');
+        _fail('Employee profile not found. Please contact support.');
         return;
       }
       final st = role['status'] as String? ?? 'active';
       if (st != 'active') {
         _fail(
-          'Your barber account is ${st == 'inactive' ? 'deactivated' : st == 'scheduled_for_deletion' ? 'scheduled for deletion' : st == 'deleted' ? 'deleted' : 'not active'}. Please contact support.',
+          'Your employee account is ${st == 'inactive'
+              ? 'deactivated'
+              : st == 'scheduled_for_deletion'
+              ? 'scheduled for deletion'
+              : st == 'deleted'
+              ? 'deleted'
+              : 'not active'}. Please contact support.',
         );
         return;
       }
@@ -235,7 +241,12 @@ class _BarberAppointmentsScreenState extends State<BarberAppointmentsScreen>
       _barberActive = true;
       await _loadAppointments(showSpinner: true);
     } catch (e) {
-      if (mounted) _fail('Failed to load data: $e');
+      debugPrint('Error loading data: $e');
+      if (mounted) {
+        _fail(
+          'Could not load your appointments. Please check your connection and try again.',
+        );
+      }
     }
   }
 
@@ -246,7 +257,11 @@ class _BarberAppointmentsScreenState extends State<BarberAppointmentsScreen>
 
   String get _dateDisplay {
     final today = _salonToday;
-    final sel = DateTime(_selectedDate.year, _selectedDate.month, _selectedDate.day);
+    final sel = DateTime(
+      _selectedDate.year,
+      _selectedDate.month,
+      _selectedDate.day,
+    );
     final f = DateFormat('MMM dd, yyyy').format(sel);
     if (sel == today) return 'Today, $f';
     if (sel == today.add(const Duration(days: 1))) return 'Tomorrow, $f';
@@ -310,23 +325,30 @@ class _BarberAppointmentsScreenState extends State<BarberAppointmentsScreen>
       final salons = <int, String>{
         ..._salons,
         for (final a in list)
-          if (a['salon_id'] != null)
-            a['salon_id'] as int: a['salon_name'] as String,
+          if (_asInt(a['salon_id']) != null)
+            _asInt(a['salon_id'])!: a['salon_name'].toString(),
       };
       final date = _dateString;
       final loaded = await Future.wait([
         for (final s in salons.entries)
           DayTimeline.load(
-              barberId: user.id,
-              salonId: s.key,
-              salonName: s.value,
-              date: date),
+            barberId: user.id,
+            salonId: s.key,
+            salonName: s.value,
+            date: date,
+          ),
       ]);
       final days = loaded.whereType<DayTimeline>().toList();
       for (final d in days) {
         d.markAppointments(list);
       }
-      final unclosed = await loadUnclosedAppointments(barberId: user.id);
+      // the "earlier days" banner is secondary: keep the old one if it fails
+      var unclosed = _unclosed;
+      try {
+        unclosed = await loadUnclosedAppointments(barberId: user.id);
+      } catch (e) {
+        debugPrint('Error loading unclosed appointments: $e');
+      }
       if (!mounted || seq != _loadSeq) return;
 
       // by booked time, in the salon's clock
@@ -348,7 +370,20 @@ class _BarberAppointmentsScreenState extends State<BarberAppointmentsScreen>
     } catch (e) {
       debugPrint('Error loading appointments: $e');
       if (mounted && !silent && seq == _loadSeq) {
-        setState(() => _error = 'Failed to load appointments: $e');
+        if (showSpinner || _all.isEmpty) {
+          // never leave another day's list under the new date
+          setState(() {
+            _all = [];
+            _filtered = [];
+            _days = [];
+            _counts = ApptCounts.from(const []);
+            _error =
+                'Could not load appointments. Please check your connection and try again.';
+          });
+        } else {
+          // pull-to-refresh failed: keep the list, keep auto refresh alive
+          _snack('Could not refresh. Showing previous data.');
+        }
       }
     } finally {
       if (mounted && _loading && seq == _loadSeq) {
@@ -360,6 +395,19 @@ class _BarberAppointmentsScreenState extends State<BarberAppointmentsScreen>
   List<Appt> _visible(List<Appt> list, List<DayTimeline> days) {
     final tab = _tabController.index;
     return buildDayEntries(filterAppts(list, tab), days, tab);
+  }
+
+  int? _asInt(dynamic v) {
+    if (v is num) return v.toInt();
+    if (v is String) return int.tryParse(v);
+    return null;
+  }
+
+  void _snack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(msg), behavior: SnackBarBehavior.floating),
+    );
   }
 
   String _fmt(String? t, DateTime d, String tz) {
@@ -384,13 +432,16 @@ class _BarberAppointmentsScreenState extends State<BarberAppointmentsScreen>
       date = _selectedDate;
     }
 
-    final code = (salon?['currency_code'] as String?) ??
+    final code =
+        (salon?['currency_code'] as String?) ??
         (apt['currency_code'] as String?) ??
         (_currencyCode.isNotEmpty ? _currencyCode : 'LKR');
 
     double servicesTotal = 0, totalDiscount = 0;
     final services = <Map<String, dynamic>>[];
-    for (final s in (apt['appointment_services'] as List?) ?? const []) {
+    final rawServices = apt['appointment_services'];
+    for (final s
+        in rawServices is List ? rawServices.whereType<Map>() : const <Map>[]) {
       final offer = s['offers'] as Map?;
       final orig = (s['original_price'] as num?)?.toDouble() ?? 0.0;
       final disc = (s['discount_amount'] as num?)?.toDouble() ?? 0.0;
@@ -415,15 +466,22 @@ class _BarberAppointmentsScreenState extends State<BarberAppointmentsScreen>
     }
 
     final extra = (apt['extra_charge'] as num?)?.toDouble() ?? 0.0;
-    final price = (apt['price'] as num?)?.toDouble() ??
+    final price =
+        (apt['price'] as num?)?.toDouble() ??
         (servicesTotal - totalDiscount + extra);
 
     final ls = _fmt(apt['start_time'] as String?, date, tz);
     final le = _fmt(apt['end_time'] as String?, date, tz);
-    final est =
-        _fmt(apptUtcClock(apt['estimated_start_time'] as String?), date, tz);
-    final estEnd =
-        _fmt(apptUtcClock(apt['estimated_end_time'] as String?), date, tz);
+    final est = _fmt(
+      apptUtcClock(apt['estimated_start_time'] as String?),
+      date,
+      tz,
+    );
+    final estEnd = _fmt(
+      apptUtcClock(apt['estimated_end_time'] as String?),
+      date,
+      tz,
+    );
 
     String userTime = '';
     if (_userTimezone.isNotEmpty && _userTimezone != tz) {
@@ -432,7 +490,8 @@ class _BarberAppointmentsScreenState extends State<BarberAppointmentsScreen>
       if (us.isNotEmpty && ue.isNotEmpty) userTime = '$us - $ue';
     }
 
-    final custActive = customer != null &&
+    final custActive =
+        customer != null &&
         customer['is_active'] != false &&
         customer['is_blocked'] != true;
 
@@ -440,8 +499,11 @@ class _BarberAppointmentsScreenState extends State<BarberAppointmentsScreen>
       'id': apt['id'],
       'booking_number': apt['booking_number'] ?? 'N/A',
       'customer_id': apt['customer_id'],
-      'customer_name': customer?['full_name'] ??
-          (apt['customer_id'] != null ? 'Deleted Customer' : 'Walk-in Customer'),
+      'customer_name':
+          customer?['full_name'] ??
+          (apt['customer_id'] != null
+              ? 'Deleted Customer'
+              : 'Walk-in Customer'),
       'customer_phone': customer?['phone'] ?? '',
       'customer_email': customer?['email'] ?? '',
       'customer_avatar': customer?['avatar_url'],
@@ -449,7 +511,7 @@ class _BarberAppointmentsScreenState extends State<BarberAppointmentsScreen>
       'barber_id': apt['barber_id'],
       'barber_name': _barberName,
       'salon_id': apt['salon_id'],
-      'salon_name': salon?['name'] ?? 'Salon',
+      'salon_name': salon?['name'] ?? 'Business',
       'timezone': tz,
       'currency_code': code,
       'symbol': _currencyService.getSymbol(code),
@@ -499,28 +561,69 @@ class _BarberAppointmentsScreenState extends State<BarberAppointmentsScreen>
     try {
       final changed = await action();
       if (changed && mounted) await _loadAppointments();
+    } catch (e) {
+      debugPrint('Appointment action failed: $e');
+      _snack('Something went wrong. Please try again.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
   ApptHandlers _handlers(Appt a) => ApptHandlers(
-        onStart: () => _run(() => ApptActions.start(context, a,
-            isDark: _isDark, guard: _checkBarberActive)),
-        onEnd: () => _run(() => ApptActions.end(context, a,
-            isDark: _isDark, guard: _checkBarberActive)),
-        onPay: () => _run(() => ApptActions.pay(context, a,
-            isDark: _isDark, guard: _checkBarberActive)),
-        onBill: () => ApptActions.bill(context, a),
-        onServices: () => _run(() =>
-            ApptActions.editServices(context, a, guard: _checkBarberActive)),
-        onNoShow: () => _run(() => ApptActions.noShow(context, a,
-            isDark: _isDark, guard: _checkBarberActive)),
-        onCancel: () => _run(() => ApptActions.cancel(context, a,
-            isDark: _isDark, role: 'barber', guard: _checkBarberActive)),
-        onReturn: () => _run(() => ApptActions.returnToQueue(context, a,
-            isDark: _isDark, guard: _checkBarberActive)),
-      );
+    onStart: () => _run(
+      () => ApptActions.start(
+        context,
+        a,
+        isDark: _isDark,
+        guard: _checkBarberActive,
+      ),
+    ),
+    onEnd: () => _run(
+      () => ApptActions.end(
+        context,
+        a,
+        isDark: _isDark,
+        guard: _checkBarberActive,
+      ),
+    ),
+    onPay: () => _run(
+      () => ApptActions.pay(
+        context,
+        a,
+        isDark: _isDark,
+        guard: _checkBarberActive,
+      ),
+    ),
+    onBill: () => ApptActions.bill(context, a),
+    onServices: () => _run(
+      () => ApptActions.editServices(context, a, guard: _checkBarberActive),
+    ),
+    onNoShow: () => _run(
+      () => ApptActions.noShow(
+        context,
+        a,
+        isDark: _isDark,
+        guard: _checkBarberActive,
+      ),
+    ),
+    onCancel: () => _run(
+      () => ApptActions.cancel(
+        context,
+        a,
+        isDark: _isDark,
+        role: 'barber',
+        guard: _checkBarberActive,
+      ),
+    ),
+    onReturn: () => _run(
+      () => ApptActions.returnToQueue(
+        context,
+        a,
+        isDark: _isDark,
+        guard: _checkBarberActive,
+      ),
+    ),
+  );
 
   // ---------------- break / leave / end of work ----------------
   Appt? _byId(int id) {
@@ -540,8 +643,14 @@ class _BarberAppointmentsScreenState extends State<BarberAppointmentsScreen>
         isDark: dark,
         busy: _busy,
         showSalon: _days.length > 1,
-        onExtend: () => _run(() => DayActions.extend(context, day,
-            isDark: _isDark, guard: _checkBarberActive)),
+        onExtend: () => _run(
+          () => DayActions.extend(
+            context,
+            day,
+            isDark: _isDark,
+            guard: _checkBarberActive,
+          ),
+        ),
       );
     }
     return DayBlockCard(
@@ -551,9 +660,16 @@ class _BarberAppointmentsScreenState extends State<BarberAppointmentsScreen>
       busy: _busy,
       showSalon: _days.length > 1,
       bookingNumber: (id) => _byId(id)?['booking_number']?.toString(),
-      onAction: (action) => _run(() => DayActions.block(
-          context, day, block, action,
-          isDark: _isDark, guard: _checkBarberActive)),
+      onAction: (action) => _run(
+        () => DayActions.block(
+          context,
+          day,
+          block,
+          action,
+          isDark: _isDark,
+          guard: _checkBarberActive,
+        ),
+      ),
       onNoShow: (id) {
         final a = _byId(id);
         if (a != null) _handlers(a).onNoShow();
@@ -566,12 +682,24 @@ class _BarberAppointmentsScreenState extends State<BarberAppointmentsScreen>
   // ============================================================
   Future<void> _pickDate() async {
     final today = _salonToday;
+    final firstDate = DateTime(today.year, today.month, today.day - 90);
+    // VIP bookings can be set up to a year ahead
+    final lastDate = DateTime(today.year, today.month, today.day + 365);
+
+    // initialDate must be inside [firstDate, lastDate] or the picker asserts
+    var initial = DateTime(
+      _selectedDate.year,
+      _selectedDate.month,
+      _selectedDate.day,
+    );
+    if (initial.isBefore(firstDate)) initial = firstDate;
+    if (initial.isAfter(lastDate)) initial = lastDate;
+
     final p = await showDatePicker(
       context: context,
-      initialDate: _selectedDate,
-      firstDate: today.subtract(const Duration(days: 90)),
-      // VIP bookings can be set up to a year ahead
-      lastDate: today.add(const Duration(days: 365)),
+      initialDate: initial,
+      firstDate: firstDate,
+      lastDate: lastDate,
     );
     if (p != null && mounted) {
       setState(() => _selectedDate = p);
@@ -580,7 +708,13 @@ class _BarberAppointmentsScreenState extends State<BarberAppointmentsScreen>
   }
 
   void _shiftDate(int days) {
-    setState(() => _selectedDate = _selectedDate.add(Duration(days: days)));
+    setState(
+      () => _selectedDate = DateTime(
+        _selectedDate.year,
+        _selectedDate.month,
+        _selectedDate.day + days,
+      ),
+    );
     _loadAppointments(showSpinner: true);
   }
 
@@ -609,32 +743,34 @@ class _BarberAppointmentsScreenState extends State<BarberAppointmentsScreen>
           tooltip: 'Back',
           onPressed: () => Navigator.maybePop(context),
         ),
-        title: const Text('My Appointments',
-            style: TextStyle(fontWeight: FontWeight.bold)),
+        title: const Text(
+          'My Appointments',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
         // ✅ refresh button removed (auto refresh + pull-down still work)
       ),
       body: SafeArea(
         child: _loading
             ? Center(child: CircularProgressIndicator(color: AppTheme.primary))
             : (_error != null && _all.isEmpty)
-                ? Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      ApptMessageView(
-                        icon: Icons.error_outline,
-                        message: _error!,
-                        isDark: dark,
-                        buttonText: 'Retry',
-                        onPressed: _init,
-                      ),
-                      if (!_barberActive)
-                        TextButton(
-                          onPressed: () => context.go('/login'),
-                          child: const Text('Go to Login'),
-                        ),
-                    ],
-                  )
-                : _content(dark),
+            ? Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  ApptMessageView(
+                    icon: Icons.error_outline,
+                    message: _error!,
+                    isDark: dark,
+                    buttonText: 'Retry',
+                    onPressed: _init,
+                  ),
+                  if (!_barberActive)
+                    TextButton(
+                      onPressed: () => context.go('/login'),
+                      child: const Text('Go to Login'),
+                    ),
+                ],
+              )
+            : _content(dark),
       ),
     );
   }
@@ -652,10 +788,14 @@ class _BarberAppointmentsScreenState extends State<BarberAppointmentsScreen>
             UnclosedBanner(
               count: _unclosed.length,
               isDark: dark,
-              onTap: () => _run(() => showUnclosedSheet(context,
+              onTap: () => _run(
+                () => showUnclosedSheet(
+                  context,
                   items: _unclosed,
                   isDark: _isDark,
-                  guard: _checkBarberActive)),
+                  guard: _checkBarberActive,
+                ),
+              ),
             ),
             const SizedBox(height: 10),
           ],
@@ -720,8 +860,8 @@ class _BarberAppointmentsScreenState extends State<BarberAppointmentsScreen>
   }
 
   Widget _dateBar(bool dark) {
-    final isToday = DateTime(_selectedDate.year, _selectedDate.month,
-            _selectedDate.day) ==
+    final isToday =
+        DateTime(_selectedDate.year, _selectedDate.month, _selectedDate.day) ==
         _salonToday;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
@@ -752,7 +892,11 @@ class _BarberAppointmentsScreenState extends State<BarberAppointmentsScreen>
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Icon(Icons.edit_calendar, size: 18, color: AppTheme.primary),
+                    Icon(
+                      Icons.edit_calendar,
+                      size: 18,
+                      color: AppTheme.primary,
+                    ),
                     const SizedBox(width: 8),
                     Flexible(
                       child: Text(

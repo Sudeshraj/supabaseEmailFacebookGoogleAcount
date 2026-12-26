@@ -38,7 +38,7 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
   int _oneStarCount = 0;
 
   // Barber name
-  String _barberName = 'Barber';
+  String _barberName = 'Employee';
 
   // ✅ Salon timezone (for appointment time conversion)
   static const String _kDefaultSalonTimezone = 'Asia/Colombo';
@@ -62,9 +62,25 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
   final ScrollController _reviewsScrollController = ScrollController();
   final ScrollController _statsScrollController = ScrollController();
 
-  // ✅ Responsive
-  bool _isWeb = false;
-  bool _isTablet = false;
+  // Stale-response guard + busy flag
+  int _loadSeq = 0;
+  bool _submittingReply = false;
+
+  int? get _salonIdInt => int.tryParse(widget.salonId ?? '');
+
+  int? _asInt(dynamic v) {
+    if (v is num) return v.toInt();
+    if (v is String) return int.tryParse(v);
+    return null;
+  }
+
+  List<Map<String, dynamic>> _asMapList(dynamic raw) {
+    if (raw is! List) return [];
+    return [
+      for (final r in raw)
+        if (r is Map) Map<String, dynamic>.from(r),
+    ];
+  }
 
   @override
   void initState() {
@@ -73,35 +89,19 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
     _initialize();
   }
 
-  /// ✅ Timezone loaded FIRST (reviews depend on it for TZ conversion)
+  /// Timezone loaded FIRST (reviews depend on it for TZ conversion)
   Future<void> _initialize() async {
-    await TimezoneService.initialize();
+    try {
+      await TimezoneService.initialize();
+    } catch (e) {
+      debugPrint('❌ Timezone init failed: $e');
+    }
 
-    // ✅ Load timezone + barber name in parallel (no dependencies)
+    // Timezone + employee name in parallel (no dependencies)
     await Future.wait([_loadBarberName(), _loadSalonTimezone()]);
 
-    // ✅ Load reviews AFTER timezone (uses TZ for appointment times)
+    // Reviews AFTER timezone (uses TZ for appointment times)
     await _loadReviews();
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _checkScreenSize();
-  }
-
-  /// ✅ MediaQuery.sizeOf (only reacts to size changes)
-  void _checkScreenSize() {
-    final size = MediaQuery.sizeOf(context);
-    final isWeb = size.width > 800;
-    final isTablet = size.shortestSide >= 600;
-
-    if (_isWeb != isWeb || _isTablet != isTablet) {
-      setState(() {
-        _isWeb = isWeb;
-        _isTablet = isTablet;
-      });
-    }
   }
 
   @override
@@ -129,13 +129,14 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
   // ✅ LOAD SALON TIMEZONE
   // ============================================================
   Future<void> _loadSalonTimezone() async {
-    if (widget.salonId == null) return;
+    final salonIdInt = _salonIdInt;
+    if (salonIdInt == null) return;
 
     try {
       final salonResponse = await supabase
           .from('salons')
           .select('timezone')
-          .eq('id', int.parse(widget.salonId!))
+          .eq('id', salonIdInt)
           .maybeSingle();
 
       if (salonResponse != null && mounted) {
@@ -180,13 +181,12 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
           .eq('id', barberId)
           .maybeSingle();
 
-      if (response != null && mounted) {
-        setState(() {
-          _barberName = response['full_name'] ?? 'Barber';
-        });
+      final name = response?['full_name']?.toString().trim() ?? '';
+      if (name.isNotEmpty && mounted) {
+        setState(() => _barberName = name);
       }
     } catch (e) {
-      debugPrint('Error loading barber name: $e');
+      debugPrint('Error loading employee name: $e');
     }
   }
 
@@ -194,17 +194,21 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
   // ✅ LOAD REVIEWS — FIXED QUERY (appointment_services)
   // ✅ mounted checks between all awaits
   // ============================================================
-  Future<void> _loadReviews() async {
+  Future<void> _loadReviews({bool showLoader = true}) async {
     if (!mounted) return;
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
+    final seq = ++_loadSeq;
+
+    if (showLoader) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    }
 
     try {
       final currentUser = supabase.auth.currentUser;
       if (currentUser == null) {
-        if (!mounted) return;
+        if (!mounted || seq != _loadSeq) return;
         setState(() {
           _errorMessage = 'Please login to view reviews';
           _isLoading = false;
@@ -212,9 +216,19 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
         return;
       }
 
+      final salonIdInt = _salonIdInt;
+      if (widget.salonId != null && salonIdInt == null) {
+        if (!mounted || seq != _loadSeq) return;
+        setState(() {
+          _errorMessage = 'Invalid business';
+          _isLoading = false;
+        });
+        return;
+      }
+
       final barberId = widget.barberId ?? currentUser.id;
 
-      // ✅ appointments has NO service_id — use appointment_services
+      // appointments has NO service_id — use appointment_services
       var query = supabase
           .from('reviews')
           .select('''
@@ -252,17 +266,19 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
           .eq('barber_id', barberId)
           .eq('status', 'published');
 
-      if (widget.salonId != null) {
-        query = query.eq('salon_id', int.parse(widget.salonId!));
+      if (salonIdInt != null) {
+        query = query.eq('salon_id', salonIdInt);
       }
 
       final response = await query.order('created_at', ascending: false);
 
-      // ✅ mounted check after await
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
+
+      final rows = _asMapList(response);
 
       final List<Map<String, dynamic>> reviewsList = [];
       int totalRating = 0;
+      int ratedCount = 0;
       int fiveStar = 0;
       int fourStar = 0;
       int threeStar = 0;
@@ -271,72 +287,52 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
 
       // Load customer profiles
       final Set<String> customerIds = {};
-      for (var item in response) {
-        final customerId = item['customer_id'] as String?;
-        if (customerId != null) customerIds.add(customerId);
+      for (final item in rows) {
+        final customerId = item['customer_id']?.toString();
+        if (customerId != null && customerId.isNotEmpty) {
+          customerIds.add(customerId);
+        }
       }
 
-      Map<String, Map<String, dynamic>> customerProfiles = {};
+      final Map<String, Map<String, dynamic>> customerProfiles = {};
       if (customerIds.isNotEmpty) {
         final profilesResponse = await supabase
             .from('profiles')
             .select('id, full_name, avatar_url')
             .inFilter('id', customerIds.toList());
 
-        // ✅ mounted check after await
-        if (!mounted) return;
+        if (!mounted || seq != _loadSeq) return;
 
-        for (var profile in profilesResponse) {
-          customerProfiles[profile['id']] = {
+        for (final profile in _asMapList(profilesResponse)) {
+          final id = profile['id']?.toString();
+          if (id == null) continue;
+          customerProfiles[id] = {
             'full_name': profile['full_name'] ?? 'Anonymous',
             'avatar_url': profile['avatar_url'],
           };
         }
       }
 
-      // Load salon names
-      final Set<int> salonIds = {};
-      for (var item in response) {
-        final salonId = item['salon_id'] as int?;
-        if (salonId != null) salonIds.add(salonId);
-      }
-
-      Map<int, String> salonNames = {};
-      if (salonIds.isNotEmpty) {
-        final salonsResponse = await supabase
-            .from('salons')
-            .select('id, name, logo_url')
-            .inFilter('id', salonIds.toList());
-
-        // ✅ mounted check after await
-        if (!mounted) return;
-
-        for (var salon in salonsResponse) {
-          salonNames[salon['id']] = salon['name'] ?? 'Unknown Salon';
-        }
-      }
-
       final blockedIds = await loadBlockedUserIds();
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
 
-      for (var item in response) {
-        final customerId = item['customer_id'] as String?;
+      for (final item in rows) {
+        final customerId = item['customer_id']?.toString();
         // blocked customer: the stars still count, name/text/photos are hidden
         final isBlocked = blockedIds.contains(customerId);
         final customer = customerId != null
             ? customerProfiles[customerId]
             : null;
-        final appointment = item['appointments'] as Map?;
-        final salonId = item['salon_id'] as int?;
-        final salonName = salonId != null
-            ? salonNames[salonId]
-            : 'Unknown Salon';
+        final appointmentRaw = item['appointments'];
+        final appointment = appointmentRaw is Map ? appointmentRaw : null;
 
-        // ✅ Multi-service name resolution
-        final appointmentServices =
-            appointment?['appointment_services'] as List?;
+        // Multi-service name resolution
+        final servicesRaw = appointment?['appointment_services'];
+        final appointmentServices = servicesRaw is List
+            ? servicesRaw.whereType<Map>().toList()
+            : <Map>[];
         String serviceName = 'Unknown Service';
-        if (appointmentServices != null && appointmentServices.isNotEmpty) {
+        if (appointmentServices.isNotEmpty) {
           final names = appointmentServices
               .map((s) => s['service_name']?.toString() ?? '')
               .where((n) => n.isNotEmpty)
@@ -349,7 +345,10 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
         }
 
         final rating = (item['overall_rating'] as num?)?.toDouble() ?? 0.0;
-        totalRating += rating.toInt();
+        if (rating >= 1) {
+          totalRating += rating.toInt();
+          ratedCount++;
+        }
 
         if (rating >= 5) {
           fiveStar++;
@@ -363,14 +362,14 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
           oneStar++;
         }
 
-        // ✅ Parse appointment_date for TZ conversion
-        DateTime? appointmentDate;
+        // Parse appointment_date for TZ conversion
         final appointmentDateStr = appointment?['appointment_date']?.toString();
+        DateTime? appointmentDate;
         if (appointmentDateStr != null && appointmentDateStr.isNotEmpty) {
-          try {
-            appointmentDate = DateTime.parse(appointmentDateStr);
-          } catch (_) {}
+          appointmentDate = DateTime.tryParse(appointmentDateStr);
         }
+
+        List safeList(dynamic v) => v is List ? v : <dynamic>[];
 
         reviewsList.add({
           'id': item['id'],
@@ -383,16 +382,15 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
               : customer?['full_name'] ?? 'Anonymous',
           'customer_avatar': isBlocked ? null : customer?['avatar_url'],
           'salon_id': item['salon_id'],
-          'salon_name': salonName,
           'overall_rating': rating,
           'service_quality': (item['service_quality'] as num?)?.toDouble() ?? 0,
           'punctuality': (item['punctuality'] as num?)?.toDouble() ?? 0,
           'professionalism': (item['professionalism'] as num?)?.toDouble() ?? 0,
           'cleanliness': (item['cleanliness'] as num?)?.toDouble() ?? 0,
           'comment': isBlocked ? null : item['comment'],
-          'pros': isBlocked ? [] : item['pros'] as List? ?? [],
-          'cons': isBlocked ? [] : item['cons'] as List? ?? [],
-          'photos': isBlocked ? [] : item['photos'] as List? ?? [],
+          'pros': isBlocked ? [] : safeList(item['pros']),
+          'cons': isBlocked ? [] : safeList(item['cons']),
+          'photos': isBlocked ? [] : safeList(item['photos']),
           'barber_response': item['barber_response'],
           'owner_response': item['owner_response'],
           'helpful_count': item['helpful_count'] ?? 0,
@@ -405,11 +403,8 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
         });
       }
 
-      final averageRating = reviewsList.isNotEmpty
-          ? totalRating / reviewsList.length
-          : 0.0;
+      final averageRating = ratedCount > 0 ? totalRating / ratedCount : 0.0;
 
-      if (!mounted) return;
       setState(() {
         _reviews = reviewsList;
         _totalReviews = reviewsList.length;
@@ -420,19 +415,28 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
         _twoStarCount = twoStar;
         _oneStarCount = oneStar;
         _isLoading = false;
-        _applyFilters(); // ✅ Update filtered cache
+        _errorMessage = null;
+        _applyFilters();
       });
 
       debugPrint('✅ Loaded ${reviewsList.length} reviews');
     } catch (e) {
       debugPrint('❌ Error loading reviews: $e');
-      if (!mounted) return;
-      setState(() {
-        _errorMessage = 'Error loading reviews: ${e.toString()}';
-        _isLoading = false;
-      });
+      if (!mounted || seq != _loadSeq) return;
+
+      if (showLoader) {
+        setState(() {
+          _errorMessage =
+              'Could not load reviews. Please check your connection and try again.';
+          _isLoading = false;
+        });
+      } else {
+        _showSnack('Could not refresh. Showing previous data.', Colors.orange);
+      }
     }
   }
+
+  Future<void> _refresh() => _loadReviews(showLoader: false);
 
   // ============================================================
   // ✅ FILTER REVIEWS (cached, recomputed on state change)
@@ -496,11 +500,16 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
   // ✅ REPLY TO REVIEW (with authorization check)
   // ============================================================
   Future<void> _submitReply(int reviewId) async {
+    if (_submittingReply) return;
+
     final controller = _getReplyController(reviewId);
-    if (controller.text.trim().isEmpty) {
+    final text = controller.text.trim();
+    if (text.isEmpty) {
       _showSnack('Please enter a reply', Colors.orange);
       return;
     }
+
+    setState(() => _submittingReply = true);
 
     try {
       final currentUser = supabase.auth.currentUser;
@@ -509,7 +518,7 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
         return;
       }
 
-      // ✅ Authorization check (type-safe)
+      // Authorization check (type-safe)
       final review = _reviews.firstWhere(
         (r) => r['id'] == reviewId,
         orElse: () => <String, dynamic>{},
@@ -520,13 +529,20 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
         return;
       }
 
-      await supabase
+      final updated = await supabase
           .from('reviews')
           .update({
-            'barber_response': controller.text.trim(),
+            'barber_response': text,
             'updated_at': DateTime.now().toIso8601String(),
           })
-          .eq('id', reviewId);
+          .eq('id', reviewId)
+          .eq('barber_id', currentUser.id)
+          .select('id');
+
+      // No row updated (blocked by policy / review gone) → not a success
+      if (updated.isEmpty) {
+        throw StateError('Reply was not saved');
+      }
 
       if (!mounted) return;
 
@@ -535,21 +551,19 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
       });
       controller.clear();
 
-      await _loadReviews();
+      await _loadReviews(showLoader: false);
 
-      if (mounted) {
-        _showSnack('✅ Reply submitted successfully', Colors.green);
-      }
+      _showSnack('✅ Reply submitted successfully', Colors.green);
     } catch (e) {
       debugPrint('❌ Error submitting reply: $e');
-      if (mounted) {
-        _showSnack(
-          e.toString().contains('BLOCKED_WORD')
-              ? 'Your reply has a word that is not allowed.'
-              : 'Error submitting reply: ${e.toString()}',
-          Colors.red,
-        );
-      }
+      _showSnack(
+        e.toString().contains('BLOCKED_WORD')
+            ? 'Your reply has a word that is not allowed.'
+            : 'Could not submit your reply. Please try again.',
+        Colors.red,
+      );
+    } finally {
+      if (mounted) setState(() => _submittingReply = false);
     }
   }
 
@@ -567,6 +581,7 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
   @override
   Widget build(BuildContext context) {
     final isDark = context.isDarkMode;
+    final isWeb = MediaQuery.sizeOf(context).width > 800;
 
     return Scaffold(
       backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
@@ -578,7 +593,7 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
             Text(
               'My Reviews',
               style: TextStyle(
-                fontSize: _isWeb ? 22 : 18,
+                fontSize: isWeb ? 22 : 18,
                 fontWeight: FontWeight.bold,
                 color: Colors.white,
               ),
@@ -587,7 +602,7 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
               Text(
                 _barberName,
                 style: TextStyle(
-                  fontSize: _isWeb ? 14 : 12,
+                  fontSize: isWeb ? 14 : 12,
                   fontWeight: FontWeight.normal,
                   color: Colors.white70,
                 ),
@@ -597,10 +612,10 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
         backgroundColor: AppTheme.primary,
         foregroundColor: Colors.white,
         elevation: 0,
-        centerTitle: _isWeb,
+        centerTitle: isWeb,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: Colors.white),
-          onPressed: () => Navigator.pop(context),
+          onPressed: () => Navigator.of(context).maybePop(),
           tooltip: 'Back',
         ),
         actions: [
@@ -612,7 +627,7 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
                 context,
                 MaterialPageRoute(builder: (_) => const BlockedListScreen()),
               );
-              await _loadReviews();
+              await _loadReviews(showLoader: false);
             },
           ),
         ],
@@ -657,7 +672,7 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
                     ),
                     const SizedBox(height: 24),
                     ElevatedButton(
-                      onPressed: _loadReviews,
+                      onPressed: () => _loadReviews(),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: AppTheme.primary,
                         foregroundColor: Colors.white,
@@ -667,7 +682,7 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
                   ],
                 ),
               )
-            : _isWeb
+            : isWeb
             ? _buildWebLayout(isDark)
             : _buildMobileLayout(isDark),
       ),
@@ -676,6 +691,8 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
 
   // ✅ WEB LAYOUT — TabBar body එකේ (Appointments screen වගේ)
   Widget _buildWebLayout(bool isDark) {
+    final isTablet = MediaQuery.sizeOf(context).shortestSide >= 600;
+
     return Center(
       child: Container(
         constraints: const BoxConstraints(maxWidth: 1000),
@@ -752,39 +769,27 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
                           thickness: 8.0,
                           radius: const Radius.circular(10),
                           scrollbarOrientation: ScrollbarOrientation.right,
-                          child: SingleChildScrollView(
-                            controller: _reviewsScrollController,
-                            physics: const AlwaysScrollableScrollPhysics(),
-                            padding: const EdgeInsets.all(16),
-                            child: _filteredReviewsCache.isEmpty
-                                ? _buildEmptyState()
-                                : _isTablet
-                                ? GridView.builder(
-                                    shrinkWrap: true,
-                                    physics:
-                                        const NeverScrollableScrollPhysics(),
-                                    gridDelegate:
-                                        const SliverGridDelegateWithFixedCrossAxisCount(
-                                          crossAxisCount: 2,
-                                          crossAxisSpacing: 16,
-                                          mainAxisSpacing: 16,
-                                          childAspectRatio: 1.2,
-                                        ),
-                                    itemCount: _filteredReviewsCache.length,
-                                    itemBuilder: (context, index) =>
-                                        _buildReviewCard(
-                                          _filteredReviewsCache[index],
-                                          isDark,
-                                        ),
-                                  )
-                                : Column(
-                                    children: _filteredReviewsCache
-                                        .map(
-                                          (review) =>
-                                              _buildReviewCard(review, isDark),
-                                        )
-                                        .toList(),
-                                  ),
+                          child: RefreshIndicator(
+                            onRefresh: _refresh,
+                            child: SingleChildScrollView(
+                              controller: _reviewsScrollController,
+                              physics: const AlwaysScrollableScrollPhysics(),
+                              padding: const EdgeInsets.all(16),
+                              child: _filteredReviewsCache.isEmpty
+                                  ? _buildEmptyState()
+                                  : isTablet
+                                  ? _buildTwoColumns(isDark)
+                                  : Column(
+                                      children: _filteredReviewsCache
+                                          .map(
+                                            (review) => _buildReviewCard(
+                                              review,
+                                              isDark,
+                                            ),
+                                          )
+                                          .toList(),
+                                    ),
+                            ),
                           ),
                         ),
                       ),
@@ -798,10 +803,13 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
                     thickness: 8.0,
                     radius: const Radius.circular(10),
                     scrollbarOrientation: ScrollbarOrientation.right,
-                    child: SingleChildScrollView(
-                      controller: _statsScrollController,
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      child: _buildStatsTab(),
+                    child: RefreshIndicator(
+                      onRefresh: _refresh,
+                      child: SingleChildScrollView(
+                        controller: _statsScrollController,
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        child: _buildStatsTab(),
+                      ),
                     ),
                   ),
                 ],
@@ -869,21 +877,43 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
                 children: [
                   _buildFilters(),
                   Expanded(
-                    child: _filteredReviewsCache.isEmpty
-                        ? _buildEmptyState()
-                        : ListView.builder(
-                            padding: const EdgeInsets.all(16),
-                            itemCount: _filteredReviewsCache.length,
-                            itemBuilder: (context, index) => _buildReviewCard(
-                              _filteredReviewsCache[index],
-                              isDark,
+                    child: RefreshIndicator(
+                      onRefresh: _refresh,
+                      child: _filteredReviewsCache.isEmpty
+                          ? LayoutBuilder(
+                              builder: (context, constraints) =>
+                                  SingleChildScrollView(
+                                    physics:
+                                        const AlwaysScrollableScrollPhysics(),
+                                    child: ConstrainedBox(
+                                      constraints: BoxConstraints(
+                                        minHeight: constraints.maxHeight,
+                                      ),
+                                      child: _buildEmptyState(),
+                                    ),
+                                  ),
+                            )
+                          : ListView.builder(
+                              physics: const AlwaysScrollableScrollPhysics(),
+                              padding: const EdgeInsets.all(16),
+                              itemCount: _filteredReviewsCache.length,
+                              itemBuilder: (context, index) => _buildReviewCard(
+                                _filteredReviewsCache[index],
+                                isDark,
+                              ),
                             ),
-                          ),
+                    ),
                   ),
                 ],
               ),
               // Stats Tab - Mobile
-              SingleChildScrollView(child: _buildStatsTab()),
+              RefreshIndicator(
+                onRefresh: _refresh,
+                child: SingleChildScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  child: _buildStatsTab(),
+                ),
+              ),
             ],
           ),
         ),
@@ -1071,7 +1101,7 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
   // BUILD REVIEW CARD
   // ============================================================
   Widget _buildReviewCard(Map<String, dynamic> review, bool isDark) {
-    final reviewId = review['id'] as int;
+    final reviewId = _asInt(review['id']) ?? 0;
     final rating = review['overall_rating'] as double? ?? 0;
     final customerName = review['customer_name']?.toString() ?? 'Anonymous';
     final customerAvatar = review['customer_avatar']?.toString();
@@ -1080,7 +1110,7 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
     final serviceName = review['service_name']?.toString() ?? 'Unknown';
     final barberResponse = review['barber_response']?.toString();
     final ownerResponse = review['owner_response']?.toString();
-    final helpfulCount = review['helpful_count'] as int? ?? 0;
+    final helpfulCount = _asInt(review['helpful_count']) ?? 0;
     final isReplying = _replyingToReviewId == reviewId;
 
     // ✅ Appointment info
@@ -1123,6 +1153,10 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
                   backgroundImage:
                       customerAvatar != null && customerAvatar.isNotEmpty
                       ? CachedNetworkImageProvider(customerAvatar)
+                      : null,
+                  onBackgroundImageError:
+                      customerAvatar != null && customerAvatar.isNotEmpty
+                      ? (_, _) {}
                       : null,
                   child: customerAvatar == null || customerAvatar.isEmpty
                       ? Text(
@@ -1203,7 +1237,7 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
                   userId: review['customer_id']?.toString() ?? '',
                   userName: customerName,
                   isBlocked: review['is_blocked'] == true,
-                  onBlocked: _loadReviews,
+                  onBlocked: () => _loadReviews(showLoader: false),
                 ),
               ],
             ),
@@ -1463,7 +1497,7 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
                         const Icon(Icons.store, size: 14, color: Colors.purple),
                         const SizedBox(width: 8),
                         Text(
-                          'Salon Owner Reply',
+                          'Business Owner Reply',
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -1548,12 +1582,23 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
                         ),
                         const SizedBox(width: 8),
                         ElevatedButton(
-                          onPressed: () => _submitReply(reviewId),
+                          onPressed: _submittingReply
+                              ? null
+                              : () => _submitReply(reviewId),
                           style: ElevatedButton.styleFrom(
                             backgroundColor: AppTheme.primary,
                             foregroundColor: Colors.white,
                           ),
-                          child: const Text('Submit Reply'),
+                          child: _submittingReply
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Text('Submit Reply'),
                         ),
                       ],
                     ),
@@ -1611,6 +1656,25 @@ class _BarberReviewsScreenState extends State<BarberReviewsScreen>
           ],
         ),
       ),
+    );
+  }
+
+  /// Two independent columns (cards have different heights, so a fixed-ratio
+  /// grid would overflow).
+  Widget _buildTwoColumns(bool isDark) {
+    final left = <Widget>[];
+    final right = <Widget>[];
+    for (var i = 0; i < _filteredReviewsCache.length; i++) {
+      final card = _buildReviewCard(_filteredReviewsCache[i], isDark);
+      (i.isEven ? left : right).add(card);
+    }
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(child: Column(children: left)),
+        const SizedBox(width: 16),
+        Expanded(child: Column(children: right)),
+      ],
     );
   }
 

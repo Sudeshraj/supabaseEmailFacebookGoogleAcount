@@ -9,6 +9,14 @@ import 'package:flutter_application_1/theme/app_theme.dart';
 import 'package:flutter_application_1/services/currency_service.dart';
 import 'package:flutter_application_1/services/timezone_service.dart';
 
+/// Error whose message is safe to show to the user.
+class _ReportsError implements Exception {
+  final String message;
+  const _ReportsError(this.message);
+  @override
+  String toString() => message;
+}
+
 class ReportsScreen extends StatefulWidget {
   final String? salonId;
   final String role;
@@ -20,87 +28,76 @@ class ReportsScreen extends StatefulWidget {
 }
 
 class _ReportsScreenState extends State<ReportsScreen> {
-  // ✅ Default salon timezone (DB default — NOT user timezone)
+  // Default business timezone (DB default - NOT user timezone)
   static const String _kDefaultSalonTimezone = 'Asia/Colombo';
+
+  // Rows fetched per request (Supabase returns max 1000 rows per request)
+  static const int _kPageSize = 1000;
 
   final supabase = Supabase.instance.client;
 
-  // ==================== ✅ CURRENCY SERVICE ====================
+  // ==================== CURRENCY SERVICE ====================
   final CurrencyService _currencyService = CurrencyService.instance;
 
-  // ✅ Empty initial - DB එකෙන් load වෙනකම් fallback getter use කරනවා
+  // Empty until loaded from DB - fallback getter is used meanwhile
   String _salonCurrencyCode = '';
 
-  // ==================== ✅ TIMEZONE ====================
+  // ==================== TIMEZONE ====================
   String _salonTimezone = '';
   String _userTimezone = '';
 
-  // ✅ Effective currency code getter - DB load fail නම් fallback
   String get _effectiveCurrencyCode {
-    // Priority 1: DB value (loaded)
-    if (_salonCurrencyCode.isNotEmpty) {
-      return _salonCurrencyCode;
-    }
-
-    // Priority 2: Derive from salon timezone
+    if (_salonCurrencyCode.isNotEmpty) return _salonCurrencyCode;
     if (_salonTimezone.isNotEmpty) {
       return TimezoneService.getCurrencyForTimezone(_salonTimezone);
     }
-
-    // Priority 3: Absolute last resort
     return 'LKR';
   }
 
-  // ✅ Currency getter
   String get _salonCurrencySymbol =>
       _currencyService.getSymbol(_effectiveCurrencyCode);
 
-  // ✅ Salon timezone "now" getter - fallback to salon default (NOT device)
-  DateTime get _salonNow {
-    final tz = _salonTimezone.isNotEmpty
-        ? _salonTimezone
-        : _kDefaultSalonTimezone;
-    try {
-      return TimezoneService.getNowInTimezone(tz);
-    } catch (e) {
-      debugPrint('❌ Error getting salon now: $e');
-      return DateTime.now();
-    }
-  }
-
-  // ✅ Check if user timezone differs from salon timezone
   bool get _isDifferentTimezone {
     return _salonTimezone.isNotEmpty &&
         _userTimezone.isNotEmpty &&
         _salonTimezone != _userTimezone;
   }
 
-  // Report data
-  bool _isLoading = true;
+  // ==================== STATE ====================
+  bool _isLoading = true; // full-screen loader
+  bool _refreshing = false; // silent refresh
+  bool _hasData = false;
+  bool _infoLoaded = false; // business info + user timezone loaded once
   String? _errorMessage;
   String? _salonName;
 
-  // Date range
+  // Stale-response guard
+  int _loadSeq = 0;
+
+  // Selected filters
   DateTime? _startDate;
   DateTime? _endDate;
   String _dateRange = 'This Month';
+  String _selectedFilter = 'All';
+
+  // Filters of the data that is on screen (used to undo a failed change)
+  DateTime? _loadedStart;
+  DateTime? _loadedEnd;
+  String _loadedRange = 'This Month';
+  String _loadedFilter = 'All';
 
   // Report data
   List<Map<String, dynamic>> _reportData = [];
   Map<String, dynamic> _summaryData = {};
-
-  // Charts
   List<Map<String, dynamic>> _chartData = [];
+  List<Map<String, dynamic>> _serviceStats = [];
+  List<Map<String, dynamic>> _barberStats = [];
 
-  // Filter
-  String _selectedFilter = 'All';
+  // Responsive (computed in build)
+  bool _isWeb = false;
+  bool _isDark = false;
 
-  // Web Scroll Controller
   final ScrollController _scrollController = ScrollController();
-
-  // Responsive
-  late bool _isWeb;
-  late bool _isDark;
 
   @override
   void initState() {
@@ -111,21 +108,44 @@ class _ReportsScreenState extends State<ReportsScreen> {
   }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _isWeb = context.isWeb;
-    _isDark = context.isDarkMode;
-  }
-
-  @override
   void dispose() {
     _scrollController.dispose();
     super.dispose();
   }
 
   // ============================================================
-  // ✅ CURRENCY HELPERS
+  // SMALL HELPERS
   // ============================================================
+  double _asDouble(dynamic v) {
+    if (v is num) return v.toDouble();
+    if (v is String) return double.tryParse(v) ?? 0.0;
+    return 0.0;
+  }
+
+  int _asInt(dynamic v) {
+    if (v is int) return v;
+    if (v is num) return v.toInt();
+    if (v is String) return int.tryParse(v) ?? 0;
+    return 0;
+  }
+
+  void _snack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          backgroundColor: Colors.red[700],
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+  }
+
+  String _friendlyError(Object e) {
+    if (e is _ReportsError) return e.message;
+    return 'Could not load reports. Please check your connection and try again.';
+  }
 
   String _formatPrice(dynamic price) {
     return _currencyService.format(
@@ -133,10 +153,6 @@ class _ReportsScreenState extends State<ReportsScreen> {
       currencyCode: _effectiveCurrencyCode,
     );
   }
-
-  // ============================================================
-  // ✅ TIMEZONE HELPERS
-  // ============================================================
 
   String _getSalonTimezoneDisplay() {
     final tz = _salonTimezone.isNotEmpty
@@ -149,575 +165,506 @@ class _ReportsScreenState extends State<ReportsScreen> {
     return TimezoneService.getFullTimezoneDisplayFor(_userTimezone);
   }
 
-  // ============================================================
-  // ✅ DATE RANGE INITIALIZATION
-  // ============================================================
-  void _initializeDateRange() {
-    final now = _salonNow;
-    switch (_dateRange) {
-      case 'Today':
-        _startDate = DateTime(now.year, now.month, now.day);
-        _endDate = DateTime(now.year, now.month, now.day);
-        break;
-      case 'This Week':
-        final weekStart = now.subtract(Duration(days: now.weekday - 1));
-        _startDate = DateTime(weekStart.year, weekStart.month, weekStart.day);
-        _endDate = DateTime(now.year, now.month, now.day);
-        break;
-      case 'This Month':
-        _startDate = DateTime(now.year, now.month, 1);
-        _endDate = DateTime(now.year, now.month, now.day);
-        break;
-      case 'Custom':
-        if (_startDate == null) {
-          final thirtyDaysAgo = now.subtract(const Duration(days: 30));
-          _startDate = DateTime(
-            thirtyDaysAgo.year,
-            thirtyDaysAgo.month,
-            thirtyDaysAgo.day,
-          );
-          _endDate = DateTime(now.year, now.month, now.day);
-        }
-        break;
+  /// "Now" in the business timezone (falls back to default business tz, NOT device)
+  DateTime _salonNowFor(String timezone) {
+    final tz = timezone.isNotEmpty ? timezone : _kDefaultSalonTimezone;
+    try {
+      return TimezoneService.getNowInTimezone(tz);
+    } catch (e) {
+      debugPrint('Error getting business now: $e');
+      return DateTime.now();
     }
   }
 
-  // ============================================================
-  // ✅ CONVERT FILTER LABEL → DB STATUS VALUE
-  // ============================================================
-  /// "No Show" → "no_show", "Completed" → "completed", "All" → null
+  /// Start/end for a preset ('Custom' uses the stored dates).
+  (DateTime, DateTime) _rangeFor(String preset, DateTime now) {
+    final today = DateTime(now.year, now.month, now.day);
+    switch (preset) {
+      case 'Today':
+        return (today, today);
+      case 'This Week':
+        return (
+          DateTime(now.year, now.month, now.day - (now.weekday - 1)),
+          today,
+        );
+      case 'Custom':
+        final s = _startDate ?? DateTime(now.year, now.month, now.day - 30);
+        final e = _endDate ?? today;
+        return (s, e);
+      case 'This Month':
+      default:
+        return (DateTime(now.year, now.month, 1), today);
+    }
+  }
+
+  /// "No Show" -> "no_show", "Completed" -> "completed", "All" -> null
   String? _filterLabelToDbStatus(String label) {
     if (label == 'All') return null;
     return label.toLowerCase().replaceAll(' ', '_');
   }
 
-  Future<void> _loadData() async {
-    if (!mounted) return;
+  List<String> _extractServiceNamesList(Map<String, dynamic> appointment) {
+    final result = <String>[];
+    final apptServices = appointment['appointment_services'];
+    if (apptServices is! List) return result;
+
+    for (final aps in apptServices) {
+      if (aps is! Map) continue;
+
+      final snapshotName = aps['service_name']?.toString();
+      if (snapshotName != null && snapshotName.isNotEmpty) {
+        result.add(snapshotName);
+        continue;
+      }
+
+      final svc = aps['services'];
+      if (svc is Map) {
+        final svcName = svc['name']?.toString();
+        if (svcName != null && svcName.isNotEmpty) result.add(svcName);
+      }
+    }
+    return result;
+  }
+
+  // Supabase returns max 1000 rows per request -> read page by page
+  Future<List<Map<String, dynamic>>> _fetchAll(
+    dynamic Function(int from, int to) build,
+  ) async {
+    final all = <Map<String, dynamic>>[];
+    var from = 0;
+    while (true) {
+      final res = await build(from, from + _kPageSize - 1);
+      final page = res is List ? res : const [];
+      for (final r in page) {
+        if (r is Map) all.add(Map<String, dynamic>.from(r));
+      }
+      if (page.length < _kPageSize) break;
+      from += _kPageSize;
+      if (from > 100000) break; // safety stop
+    }
+    return all;
+  }
+
+  // ============================================================
+  // LOAD DATA
+  // ============================================================
+
+  /// Returns true on success (or when superseded by a newer load).
+  /// [showLoader] = full-screen spinner. Otherwise old data stays on screen.
+  /// [keepOnError] = on failure keep old data and show a snackbar.
+  Future<bool> _loadData({
+    bool showLoader = true,
+    bool keepOnError = false,
+  }) async {
+    if (!mounted) return true;
+    final seq = ++_loadSeq;
+
+    final rangeLabel = _dateRange;
+    final statusFilter = _selectedFilter;
 
     setState(() {
-      _isLoading = true;
-      _errorMessage = null;
+      if (showLoader) {
+        _isLoading = true;
+        _errorMessage = null;
+      } else {
+        _refreshing = true;
+      }
     });
 
     try {
       final currentUser = supabase.auth.currentUser;
       if (currentUser == null) {
-        if (!mounted) return;
-        setState(() {
-          _errorMessage = 'Please login to view reports';
-          _isLoading = false;
-        });
-        return;
+        throw const _ReportsError('Please login to view reports');
       }
 
-      // ✅ STEP 1: Load salon data
-      if (widget.salonId != null) {
-        final salonIdInt = int.tryParse(widget.salonId!);
+      final role = widget.role;
+      if (role != 'owner' && role != 'barber') {
+        throw const _ReportsError('Reports are not available for this account');
+      }
+
+      int? salonIdInt;
+      if (widget.salonId != null && widget.salonId!.isNotEmpty) {
+        salonIdInt = int.tryParse(widget.salonId!);
         if (salonIdInt == null) {
-          if (!mounted) return;
-          setState(() {
-            _errorMessage = 'Invalid salon ID';
-            _isLoading = false;
-          });
-          return;
-        }
-
-        final salonResponse = await supabase
-            .from('salons')
-            .select('name, currency_code, timezone')
-            .eq('id', salonIdInt)
-            .maybeSingle();
-
-        if (salonResponse != null) {
-          final name = salonResponse['name'] as String?;
-          if (name != null && name.isNotEmpty) {
-            _salonName = name;
-          }
-
-          final currencyCode = salonResponse['currency_code'] as String?;
-          if (currencyCode != null && currencyCode.isNotEmpty) {
-            _salonCurrencyCode = currencyCode;
-          }
-
-          final timezone = salonResponse['timezone'] as String?;
-          if (timezone != null && timezone.isNotEmpty) {
-            _salonTimezone = timezone;
-          }
-
-          debugPrint('✅ Salon name: $_salonName');
-          debugPrint('✅ Salon currency: $_salonCurrencyCode');
-          debugPrint('✅ Salon timezone: $_salonTimezone');
+          throw const _ReportsError('Invalid business ID');
         }
       }
-
-      // ✅ STEP 2: Load user timezone
-      final prefs = await SharedPreferences.getInstance();
-      _userTimezone = prefs.getString(TimezoneService.kUserTimezone) ??
-          TimezoneService.getCurrentTimezone();
-
-      if (_userTimezone.isEmpty) {
-        _userTimezone = _kDefaultSalonTimezone;
+      if (role == 'owner' && salonIdInt == null) {
+        throw const _ReportsError('No business selected');
       }
 
-      debugPrint('✅ User timezone: $_userTimezone');
-      debugPrint('✅ Effective currency: $_effectiveCurrencyCode');
+      // STEP 1: business info + user timezone (once, or on retry)
+      String? newName;
+      String? newCurrency;
+      String? newTimezone;
+      String? userTz;
 
-      // ✅ STEP 3: Initialize date range (with correct salon timezone)
-      _initializeDateRange();
+      if (showLoader || !_infoLoaded) {
+        if (salonIdInt != null) {
+          final salonResponse = await supabase
+              .from('salons')
+              .select('name, currency_code, timezone')
+              .eq('id', salonIdInt)
+              .maybeSingle();
 
-      // ✅ STEP 4: Load reports
-      if (widget.role == 'owner') {
-        await _loadOwnerReports(currentUser.id);
-      } else if (widget.role == 'barber') {
-        await _loadBarberReports(currentUser.id);
+          if (seq != _loadSeq) return true;
+
+          if (salonResponse != null) {
+            final name = salonResponse['name']?.toString();
+            if (name != null && name.isNotEmpty) newName = name;
+            final currencyCode = salonResponse['currency_code']?.toString();
+            if (currencyCode != null && currencyCode.isNotEmpty) {
+              newCurrency = currencyCode;
+            }
+            final timezone = salonResponse['timezone']?.toString();
+            if (timezone != null && timezone.isNotEmpty) {
+              newTimezone = timezone;
+            }
+          }
+        }
+
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          userTz =
+              prefs.getString(TimezoneService.kUserTimezone) ??
+              TimezoneService.getCurrentTimezone();
+        } catch (e) {
+          debugPrint('Could not read user timezone: $e');
+        }
+        if (userTz == null || userTz.isEmpty) userTz = _kDefaultSalonTimezone;
       }
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _errorMessage = 'Error loading reports: ${e.toString()}';
-        _isLoading = false;
+
+      if (seq != _loadSeq) return true;
+
+      // STEP 2: date range (business timezone)
+      final effectiveTz = newTimezone ?? _salonTimezone;
+      final (start, end) = _rangeFor(rangeLabel, _salonNowFor(effectiveTz));
+      final startStr = DateFormat('yyyy-MM-dd').format(start);
+      final endStr = DateFormat('yyyy-MM-dd').format(end);
+
+      // STEP 3: appointments
+      final dbStatus = _filterLabelToDbStatus(statusFilter);
+      final isOwner = role == 'owner';
+      final uid = currentUser.id;
+      final sid = salonIdInt;
+
+      final rows = await _fetchAll((from, to) {
+        var query = supabase
+            .from('appointments')
+            .select('''
+              id,
+              booking_number,
+              customer_id,
+              barber_id,
+              appointment_date,
+              start_time,
+              end_time,
+              status,
+              price,
+              salon_id,
+              created_at,
+              profiles!appointments_customer_id_fkey (
+                full_name,
+                email,
+                phone
+              ),
+              appointment_services (
+                service_name,
+                services (
+                  name
+                )
+              )
+            ''')
+            .gte('appointment_date', startStr)
+            .lte('appointment_date', endStr);
+
+        if (isOwner) {
+          query = query.eq('salon_id', sid!);
+        } else {
+          query = query.eq('barber_id', uid);
+          if (sid != null) query = query.eq('salon_id', sid);
+        }
+
+        if (dbStatus != null) {
+          query = query.eq('status', dbStatus);
+        }
+
+        return query
+            .order('appointment_date', ascending: false)
+            .order('id', ascending: false)
+            .range(from, to);
       });
-    }
-  }
 
-  // ============================================================
-  // ✅ HELPER: Extract service names from appointment_services
-  // ============================================================
-  String _extractServiceName(Map<String, dynamic> appointment) {
-    try {
-      final apptServices = appointment['appointment_services'] as List?;
-      if (apptServices == null || apptServices.isEmpty) {
-        return 'Unknown';
-      }
+      if (seq != _loadSeq) return true;
 
-      final names = <String>[];
-      for (var aps in apptServices) {
-        final apMap = aps as Map?;
-        if (apMap == null) continue;
+      final result = _compute(rows, includeBarbers: isOwner);
 
-        final snapshotName = apMap['service_name'] as String?;
-        if (snapshotName != null && snapshotName.isNotEmpty) {
-          names.add(snapshotName);
-          continue;
-        }
-
-        final svc = apMap['services'] as Map?;
-        final svcName = svc?['name'] as String?;
-        if (svcName != null && svcName.isNotEmpty) {
-          names.add(svcName);
+      // STEP 4: employee names (owner only, not critical)
+      final barberCounts = result['barberCounts'] as Map<String, int>;
+      final barberNames = <String, String>{};
+      if (isOwner && barberCounts.isNotEmpty) {
+        try {
+          final barberResponse = await supabase
+              .from('profiles')
+              .select('id, full_name')
+              .inFilter('id', barberCounts.keys.toList());
+          for (final b in barberResponse) {
+            final id = b['id']?.toString();
+            if (id == null) continue;
+            barberNames[id] = b['full_name']?.toString() ?? 'Unknown Employee';
+          }
+        } catch (e) {
+          debugPrint('Could not load employee names: $e');
         }
       }
 
-      return names.isEmpty ? 'Unknown' : names.join(', ');
+      if (seq != _loadSeq) return true;
+
+      final barberStats =
+          barberCounts.entries
+              .map(
+                (e) => <String, dynamic>{
+                  'barber_id': e.key,
+                  'barber_name': barberNames[e.key] ?? 'Unknown',
+                  'count': e.value,
+                },
+              )
+              .toList()
+            ..sort((a, b) => (b['count'] as int).compareTo(a['count'] as int));
+
+      if (!mounted) return true;
+      setState(() {
+        if (newName != null) _salonName = newName;
+        if (newCurrency != null) _salonCurrencyCode = newCurrency;
+        if (newTimezone != null) _salonTimezone = newTimezone;
+        if (userTz != null) {
+          _userTimezone = userTz;
+          _infoLoaded = true;
+        }
+
+        _startDate = start;
+        _endDate = end;
+        _loadedStart = start;
+        _loadedEnd = end;
+        _loadedRange = rangeLabel;
+        _loadedFilter = statusFilter;
+
+        _reportData = result['rows'] as List<Map<String, dynamic>>;
+        _chartData = result['chart'] as List<Map<String, dynamic>>;
+        _serviceStats = result['services'] as List<Map<String, dynamic>>;
+        _barberStats = barberStats;
+        _summaryData = result['summary'] as Map<String, dynamic>;
+
+        _hasData = true;
+        _errorMessage = null;
+        _isLoading = false;
+        _refreshing = false;
+      });
+      return true;
     } catch (e) {
-      debugPrint('Error extracting service name: $e');
-      return 'Unknown';
-    }
-  }
+      debugPrint('Reports load error: $e');
+      if (!mounted) return true;
+      if (seq != _loadSeq) return true;
 
-  List<String> _extractServiceNamesList(Map<String, dynamic> appointment) {
-    final result = <String>[];
-    try {
-      final apptServices = appointment['appointment_services'] as List?;
-      if (apptServices == null || apptServices.isEmpty) return result;
+      final message = _friendlyError(e);
 
-      for (var aps in apptServices) {
-        final apMap = aps as Map?;
-        if (apMap == null) continue;
-
-        final snapshotName = apMap['service_name'] as String?;
-        if (snapshotName != null && snapshotName.isNotEmpty) {
-          result.add(snapshotName);
-          continue;
-        }
-
-        final svc = apMap['services'] as Map?;
-        final svcName = svc?['name'] as String?;
-        if (svcName != null && svcName.isNotEmpty) {
-          result.add(svcName);
-        }
-      }
-    } catch (e) {
-      debugPrint('Error extracting service names list: $e');
-    }
-    return result;
-  }
-
-  // ============================================================
-  // LOAD OWNER REPORTS
-  // ============================================================
-  Future<void> _loadOwnerReports(String ownerId) async {
-    try {
-      final salonId =
-          widget.salonId != null ? int.tryParse(widget.salonId!) : null;
-
-      if (salonId == null) {
-        if (!mounted) return;
+      if (keepOnError && _hasData) {
+        setState(() => _refreshing = false);
+        _snack(message);
+      } else {
         setState(() {
-          _errorMessage = 'No salon selected';
+          _errorMessage = message;
+          _hasData = false;
+          _reportData = [];
+          _chartData = [];
+          _serviceStats = [];
+          _barberStats = [];
+          _summaryData = {};
           _isLoading = false;
-        });
-        return;
-      }
-
-      // ✅ Defensive null check
-      if (_startDate == null || _endDate == null) {
-        _initializeDateRange();
-      }
-
-      final startStr = DateFormat('yyyy-MM-dd').format(_startDate!);
-      final endStr = DateFormat('yyyy-MM-dd').format(_endDate!);
-
-      var query = supabase
-          .from('appointments')
-          .select('''
-            id,
-            booking_number,
-            customer_id,
-            barber_id,
-            appointment_date,
-            start_time,
-            end_time,
-            status,
-            price,
-            salon_id,
-            created_at,
-            profiles!appointments_customer_id_fkey (
-              full_name,
-              email,
-              phone
-            ),
-            appointment_services (
-              service_name,
-              services (
-                name
-              )
-            )
-          ''')
-          .eq('salon_id', salonId)
-          .gte('appointment_date', startStr)
-          .lte('appointment_date', endStr);
-
-      // ✅ FIX: Convert "No Show" → "no_show"
-      final dbStatus = _filterLabelToDbStatus(_selectedFilter);
-      if (dbStatus != null) {
-        query = query.eq('status', dbStatus);
-      }
-
-      final response = await query.order('appointment_date', ascending: false);
-
-      final List<Map<String, dynamic>> processedData = [];
-      // ✅ FIX: Revenue as double
-      double totalRevenue = 0.0;
-      int totalAppointments = 0;
-      int completedCount = 0;
-      int pendingCount = 0;
-      int cancelledCount = 0;
-      int noShowCount = 0;
-
-      final Map<String, int> dailyData = {};
-      final Map<String, int> serviceData = {};
-      final Map<String, int> barberData = {};
-
-      for (var item in response) {
-        final customer = item['profiles'] as Map?;
-        // ✅ FIX: Use double, not int
-        final price = (item['price'] as num?)?.toDouble() ?? 0.0;
-        final status = item['status'] as String? ?? 'pending';
-        final date = item['appointment_date'] as String;
-
-        final serviceName = _extractServiceName(item);
-        final serviceNamesList = _extractServiceNamesList(item);
-
-        totalAppointments++;
-        totalRevenue += price;
-
-        switch (status) {
-          case 'completed':
-            completedCount++;
-            break;
-          case 'pending':
-          case 'confirmed':
-            pendingCount++;
-            break;
-          case 'cancelled':
-            cancelledCount++;
-            break;
-          case 'no_show':
-            noShowCount++;
-            break;
-        }
-
-        dailyData[date] = (dailyData[date] ?? 0) + 1;
-
-        for (final name in serviceNamesList) {
-          serviceData[name] = (serviceData[name] ?? 0) + 1;
-        }
-
-        final barberId = item['barber_id'] as String?;
-        if (barberId != null) {
-          barberData[barberId] = (barberData[barberId] ?? 0) + 1;
-        }
-
-        processedData.add({
-          'id': item['id'],
-          'booking_number': item['booking_number'],
-          'customer_name': customer?['full_name'] ?? 'Unknown',
-          'customer_email': customer?['email'] ?? '',
-          'customer_phone': customer?['phone'] ?? '',
-          'service_name': serviceName,
-          'barber_id': item['barber_id'],
-          'appointment_date': date,
-          'start_time': item['start_time'],
-          'end_time': item['end_time'],
-          'status': status,
-          'price': price,
-          'created_at': item['created_at'],
+          _refreshing = false;
         });
       }
-
-      final barberIds = barberData.keys.toList();
-      Map<String, String> barberNames = {};
-      if (barberIds.isNotEmpty) {
-        final barberResponse = await supabase
-            .from('profiles')
-            .select('id, full_name')
-            .inFilter('id', barberIds);
-
-        for (var barber in barberResponse) {
-          final id = barber['id'] as String?;
-          if (id == null) continue;
-          barberNames[id] = barber['full_name'] as String? ?? 'Unknown Barber';
-        }
-      }
-
-      final List<Map<String, dynamic>> barberStats = [];
-      barberData.forEach((id, count) {
-        barberStats.add({
-          'barber_id': id,
-          'barber_name': barberNames[id] ?? 'Unknown',
-          'count': count,
-        });
-      });
-      barberStats.sort(
-        (a, b) => (b['count'] as int).compareTo(a['count'] as int),
-      );
-
-      final chartData = dailyData.entries
-          .map((e) => <String, dynamic>{'date': e.key, 'count': e.value})
-          .toList()
-        ..sort(
-          (a, b) => (a['date'] as String).compareTo(b['date'] as String),
-        );
-
-      final serviceStats = serviceData.entries
-          .map((e) => <String, dynamic>{'service': e.key, 'count': e.value})
-          .toList()
-        ..sort((a, b) => (b['count'] as int).compareTo(a['count'] as int));
-
-      if (!mounted) return;
-      setState(() {
-        _reportData = processedData;
-        _chartData = chartData;
-        _summaryData = {
-          'total_appointments': totalAppointments,
-          'total_revenue': totalRevenue,
-          'completed': completedCount,
-          'pending': pendingCount,
-          'cancelled': cancelledCount,
-          'no_show': noShowCount,
-          'service_stats': serviceStats,
-          'barber_stats': barberStats,
-          'date_range': '$_startDate to $_endDate',
-        };
-        _isLoading = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _errorMessage = 'Error loading reports: ${e.toString()}';
-        _isLoading = false;
-      });
+      return false;
     }
   }
 
   // ============================================================
-  // LOAD BARBER REPORTS
+  // COMPUTE (revenue counts COMPLETED appointments only)
   // ============================================================
-  Future<void> _loadBarberReports(String barberId) async {
-    try {
-      final salonId =
-          widget.salonId != null ? int.tryParse(widget.salonId!) : null;
+  Map<String, dynamic> _compute(
+    List<Map<String, dynamic>> rows, {
+    required bool includeBarbers,
+  }) {
+    final List<Map<String, dynamic>> processed = [];
+    double totalRevenue = 0.0;
+    int completedCount = 0;
+    int pendingCount = 0;
+    int cancelledCount = 0;
+    int noShowCount = 0;
 
-      // ✅ Defensive null check
-      if (_startDate == null || _endDate == null) {
-        _initializeDateRange();
+    final dailyData = <String, int>{};
+    final serviceData = <String, int>{};
+    final barberCounts = <String, int>{};
+
+    for (final item in rows) {
+      final customer = item['profiles'];
+      final price = _asDouble(item['price']);
+      final status = item['status']?.toString() ?? 'pending';
+      final date = item['appointment_date']?.toString() ?? '';
+
+      switch (status) {
+        case 'completed':
+          completedCount++;
+          totalRevenue += price;
+          break;
+        case 'pending':
+        case 'confirmed':
+          pendingCount++;
+          break;
+        case 'cancelled':
+          cancelledCount++;
+          break;
+        case 'no_show':
+          noShowCount++;
+          break;
       }
 
-      final startStr = DateFormat('yyyy-MM-dd').format(_startDate!);
-      final endStr = DateFormat('yyyy-MM-dd').format(_endDate!);
-
-      var query = supabase
-          .from('appointments')
-          .select('''
-            id,
-            booking_number,
-            customer_id,
-            barber_id,
-            appointment_date,
-            start_time,
-            end_time,
-            status,
-            price,
-            salon_id,
-            created_at,
-            profiles!appointments_customer_id_fkey (
-              full_name,
-              email,
-              phone
-            ),
-            appointment_services (
-              service_name,
-              services (
-                name
-              )
-            )
-          ''')
-          .eq('barber_id', barberId)
-          .gte('appointment_date', startStr)
-          .lte('appointment_date', endStr);
-
-      if (salonId != null) {
-        query = query.eq('salon_id', salonId);
-      }
-
-      // ✅ FIX: Convert "No Show" → "no_show"
-      final dbStatus = _filterLabelToDbStatus(_selectedFilter);
-      if (dbStatus != null) {
-        query = query.eq('status', dbStatus);
-      }
-
-      final response = await query.order('appointment_date', ascending: false);
-
-      final List<Map<String, dynamic>> processedData = [];
-      // ✅ FIX: Revenue as double
-      double totalRevenue = 0.0;
-      int totalAppointments = 0;
-      int completedCount = 0;
-      int pendingCount = 0;
-      int cancelledCount = 0;
-      int noShowCount = 0;
-
-      final Map<String, int> dailyData = {};
-      final Map<String, int> serviceData = {};
-
-      for (var item in response) {
-        final customer = item['profiles'] as Map?;
-        // ✅ FIX: Use double, not int
-        final price = (item['price'] as num?)?.toDouble() ?? 0.0;
-        final status = item['status'] as String? ?? 'pending';
-        final date = item['appointment_date'] as String;
-
-        final serviceName = _extractServiceName(item);
-        final serviceNamesList = _extractServiceNamesList(item);
-
-        totalAppointments++;
-        totalRevenue += price;
-
-        switch (status) {
-          case 'completed':
-            completedCount++;
-            break;
-          case 'pending':
-          case 'confirmed':
-            pendingCount++;
-            break;
-          case 'cancelled':
-            cancelledCount++;
-            break;
-          case 'no_show':
-            noShowCount++;
-            break;
-        }
-
+      if (date.isNotEmpty) {
         dailyData[date] = (dailyData[date] ?? 0) + 1;
-
-        for (final name in serviceNamesList) {
-          serviceData[name] = (serviceData[name] ?? 0) + 1;
-        }
-
-        processedData.add({
-          'id': item['id'],
-          'booking_number': item['booking_number'],
-          'customer_name': customer?['full_name'] ?? 'Unknown',
-          'customer_email': customer?['email'] ?? '',
-          'customer_phone': customer?['phone'] ?? '',
-          'service_name': serviceName,
-          'appointment_date': date,
-          'start_time': item['start_time'],
-          'end_time': item['end_time'],
-          'status': status,
-          'price': price,
-          'created_at': item['created_at'],
-        });
       }
 
-      final chartData = dailyData.entries
-          .map((e) => <String, dynamic>{'date': e.key, 'count': e.value})
-          .toList()
-        ..sort(
-          (a, b) => (a['date'] as String).compareTo(b['date'] as String),
-        );
+      final serviceNames = _extractServiceNamesList(item);
+      for (final name in serviceNames) {
+        serviceData[name] = (serviceData[name] ?? 0) + 1;
+      }
 
-      final serviceStats = serviceData.entries
-          .map((e) => <String, dynamic>{'service': e.key, 'count': e.value})
-          .toList()
-        ..sort((a, b) => (b['count'] as int).compareTo(a['count'] as int));
+      if (includeBarbers) {
+        final barberId = item['barber_id']?.toString();
+        if (barberId != null && barberId.isNotEmpty) {
+          barberCounts[barberId] = (barberCounts[barberId] ?? 0) + 1;
+        }
+      }
 
-      if (!mounted) return;
-      setState(() {
-        _reportData = processedData;
-        _chartData = chartData;
-        _summaryData = {
-          'total_appointments': totalAppointments,
-          'total_revenue': totalRevenue,
-          'completed': completedCount,
-          'pending': pendingCount,
-          'cancelled': cancelledCount,
-          'no_show': noShowCount,
-          'service_stats': serviceStats,
-          'date_range': '$_startDate to $_endDate',
-        };
-        _isLoading = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _errorMessage = 'Error loading reports: ${e.toString()}';
-        _isLoading = false;
+      processed.add({
+        'id': item['id'],
+        'booking_number': item['booking_number'],
+        'customer_name':
+            (customer is Map ? customer['full_name']?.toString() : null) ??
+            'Unknown',
+        'service_name': serviceNames.isEmpty
+            ? 'Unknown'
+            : serviceNames.join(', '),
+        'appointment_date': date,
+        'start_time': item['start_time'],
+        'end_time': item['end_time'],
+        'status': status,
+        'price': price,
       });
     }
+
+    final chartKeys = dailyData.keys.toList()..sort();
+    final chart = chartKeys
+        .map((k) => <String, dynamic>{'date': k, 'count': dailyData[k] ?? 0})
+        .toList();
+
+    final services =
+        serviceData.entries
+            .map((e) => <String, dynamic>{'service': e.key, 'count': e.value})
+            .toList()
+          ..sort((a, b) => (b['count'] as int).compareTo(a['count'] as int));
+
+    return {
+      'rows': processed,
+      'chart': chart,
+      'services': services,
+      'barberCounts': barberCounts,
+      'summary': <String, dynamic>{
+        'total_appointments': rows.length,
+        'total_revenue': totalRevenue,
+        'completed': completedCount,
+        'pending': pendingCount,
+        'cancelled': cancelledCount,
+        'no_show': noShowCount,
+      },
+    };
   }
 
   // ============================================================
-  // DATE RANGE PICKER
+  // FILTER ACTIONS
   // ============================================================
+  void _revertFilters() {
+    _dateRange = _loadedRange;
+    _selectedFilter = _loadedFilter;
+    _startDate = _loadedStart;
+    _endDate = _loadedEnd;
+  }
+
+  Future<void> _applyAndLoad() async {
+    final ok = await _loadData(showLoader: false, keepOnError: true);
+    if (!ok && mounted) {
+      // load failed: filters must match the data that is still on screen
+      setState(_revertFilters);
+    }
+  }
+
+  Future<void> _changePreset(String range) async {
+    if (range == 'Custom') {
+      await _selectDateRange();
+      return;
+    }
+    if (range == _dateRange) return;
+    setState(() => _dateRange = range);
+    await _applyAndLoad();
+  }
+
+  Future<void> _changeStatus(String status) async {
+    if (status == _selectedFilter) return;
+    setState(() => _selectedFilter = status);
+    await _applyAndLoad();
+  }
+
+  DateTime _clampDate(DateTime d, DateTime first, DateTime last) {
+    if (d.isBefore(first)) return first;
+    if (d.isAfter(last)) return last;
+    return d;
+  }
+
   Future<void> _selectDateRange() async {
+    final now = _salonNowFor(_salonTimezone);
+    final today = DateTime(now.year, now.month, now.day);
+    final first = DateTime(2020, 1, 1);
+
+    final initStart = _clampDate(
+      _startDate ?? DateTime(today.year, today.month, today.day - 30),
+      first,
+      today,
+    );
+    var initEnd = _clampDate(_endDate ?? today, first, today);
+    if (initEnd.isBefore(initStart)) initEnd = initStart;
+
     final picked = await showDateRangePicker(
       context: context,
-      firstDate: DateTime(2020, 1, 1),
-      lastDate: _salonNow,
-      initialDateRange: DateTimeRange(start: _startDate!, end: _endDate!),
+      firstDate: first,
+      lastDate: today,
+      initialDateRange: DateTimeRange(start: initStart, end: initEnd),
     );
 
-    if (picked != null && mounted) {
-      setState(() {
-        _startDate = picked.start;
-        _endDate = picked.end;
-        _dateRange = 'Custom';
-      });
-      _loadData();
-    }
+    if (picked == null || !mounted) return; // cancelled: nothing changes
+
+    setState(() {
+      _startDate = DateTime(
+        picked.start.year,
+        picked.start.month,
+        picked.start.day,
+      );
+      _endDate = DateTime(picked.end.year, picked.end.month, picked.end.day);
+      _dateRange = 'Custom';
+    });
+    await _applyAndLoad();
+  }
+
+  Future<void> _pullToRefresh() async {
+    await _loadData(showLoader: false, keepOnError: true);
   }
 
   // ============================================================
@@ -750,6 +697,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
                   fontWeight: FontWeight.normal,
                   color: Colors.white70,
                 ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
           ],
         ),
@@ -759,7 +708,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
         centerTitle: _isWeb,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: Colors.white),
-          onPressed: () => Navigator.pop(context),
+          onPressed: () => Navigator.of(context).maybePop(),
           tooltip: 'Back',
         ),
         actions: [
@@ -789,64 +738,66 @@ class _ReportsScreenState extends State<ReportsScreen> {
             ),
         ],
       ),
-      body: _isLoading
-          ? Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  CircularProgressIndicator(color: AppTheme.primary),
-                  const SizedBox(height: 16),
-                  Text(
-                    'Loading reports...',
-                    style: TextStyle(
-                      color: _isDark ? Colors.white60 : Colors.grey,
-                    ),
-                  ),
-                ],
-              ),
-            )
-          : _errorMessage != null
-              ? Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        Icons.error_outline,
-                        size: 64,
-                        color: _isDark ? Colors.white30 : Colors.grey[400],
-                      ),
-                      const SizedBox(height: 16),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 24),
-                        child: Text(
-                          _errorMessage!,
-                          style: TextStyle(
-                            color: _isDark ? Colors.white60 : Colors.grey[600],
-                          ),
-                          textAlign: TextAlign.center,
-                        ),
-                      ),
-                      const SizedBox(height: 24),
-                      ElevatedButton(
-                        onPressed: _loadData,
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppTheme.primary,
-                          foregroundColor: Colors.white,
-                        ),
-                        child: const Text('Retry'),
-                      ),
-                    ],
-                  ),
-                )
-              : SafeArea(
-                  child: _isWeb ? _buildWebLayout() : _buildMobileLayout(),
-                ),
+      body: _buildBody(),
     );
   }
 
-  // ============================================================
+  Widget _buildBody() {
+    if (_isLoading) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const CircularProgressIndicator(color: AppTheme.primary),
+            const SizedBox(height: 16),
+            Text(
+              'Loading reports...',
+              style: TextStyle(color: _isDark ? Colors.white60 : Colors.grey),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (_errorMessage != null) {
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                Icons.error_outline,
+                size: 64,
+                color: _isDark ? Colors.white30 : Colors.grey[400],
+              ),
+              const SizedBox(height: 16),
+              Text(
+                _errorMessage!,
+                style: TextStyle(
+                  color: _isDark ? Colors.white60 : Colors.grey[600],
+                ),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 24),
+              ElevatedButton(
+                onPressed: () => _loadData(),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.primary,
+                  foregroundColor: Colors.white,
+                ),
+                child: const Text('Retry'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return SafeArea(child: _isWeb ? _buildWebLayout() : _buildMobileLayout());
+  }
+
   // WEB LAYOUT
-  // ============================================================
   Widget _buildWebLayout() {
     return Center(
       child: Container(
@@ -862,11 +813,14 @@ class _ReportsScreenState extends State<ReportsScreen> {
                 thickness: 8.0,
                 radius: const Radius.circular(10),
                 scrollbarOrientation: ScrollbarOrientation.right,
-                child: SingleChildScrollView(
-                  controller: _scrollController,
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  padding: const EdgeInsets.all(16),
-                  child: _buildContent(),
+                child: RefreshIndicator(
+                  onRefresh: _pullToRefresh,
+                  child: SingleChildScrollView(
+                    controller: _scrollController,
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.all(16),
+                    child: _buildContent(),
+                  ),
                 ),
               ),
             ),
@@ -876,27 +830,26 @@ class _ReportsScreenState extends State<ReportsScreen> {
     );
   }
 
-  // ============================================================
   // MOBILE LAYOUT
-  // ============================================================
   Widget _buildMobileLayout() {
     return Column(
       children: [
         _buildFilters(),
         Expanded(
-          child: SingleChildScrollView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.all(16),
-            child: _buildContent(),
+          child: RefreshIndicator(
+            onRefresh: _pullToRefresh,
+            child: SingleChildScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.all(16),
+              child: _buildContent(),
+            ),
           ),
         ),
       ],
     );
   }
 
-  // ============================================================
   // CONTENT
-  // ============================================================
   Widget _buildContent() {
     return Column(
       children: [
@@ -912,6 +865,53 @@ class _ReportsScreenState extends State<ReportsScreen> {
         const SizedBox(height: 16),
         _buildReportTable(),
         const SizedBox(height: 20),
+      ],
+    );
+  }
+
+  // ============================================================
+  // SHARED CARD WIDGETS
+  // ============================================================
+  Widget _card({required Widget child, double padding = 16}) {
+    return Card(
+      elevation: 2,
+      color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(
+          color: _isDark ? Colors.grey[800]! : Colors.grey[200]!,
+          width: 1,
+        ),
+      ),
+      child: Padding(padding: EdgeInsets.all(padding), child: child),
+    );
+  }
+
+  Widget _cardTitle(IconData icon, String title, {String? trailing}) {
+    return Row(
+      children: [
+        Icon(icon, color: AppTheme.primary),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            title,
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: _isDark ? Colors.white : Colors.black87,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        if (trailing != null)
+          Text(
+            trailing,
+            style: TextStyle(
+              fontSize: 11,
+              color: _isDark ? Colors.white70 : Colors.grey[500],
+            ),
+          ),
       ],
     );
   }
@@ -943,7 +943,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Salon timezone: ${_getSalonTimezoneDisplay()}',
+                  'Business timezone: ${_getSalonTimezoneDisplay()}',
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -952,7 +952,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  'All reports shown in salon\'s timezone. Your timezone: ${_getUserTimezoneDisplay()}',
+                  'All reports are shown in the business timezone. Your timezone: ${_getUserTimezoneDisplay()}',
                   style: TextStyle(
                     fontSize: 11,
                     color: _isDark ? Colors.white70 : Colors.grey[700],
@@ -969,9 +969,36 @@ class _ReportsScreenState extends State<ReportsScreen> {
   // ============================================================
   // FILTERS
   // ============================================================
+  Widget _filterChip({
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: FilterChip(
+        label: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11,
+            color: selected
+                ? Colors.white
+                : (_isDark ? Colors.white70 : Colors.grey[700]),
+          ),
+        ),
+        selected: selected,
+        onSelected: (_) => onTap(),
+        backgroundColor: _isDark ? const Color(0xFF2A2A2A) : Colors.grey[100],
+        selectedColor: AppTheme.primary,
+        checkmarkColor: Colors.white,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+      ),
+    );
+  }
+
   Widget _buildFilters() {
-    final dateRanges = ['Today', 'This Week', 'This Month', 'Custom'];
-    final statuses = ['All', 'Completed', 'Pending', 'Cancelled', 'No Show'];
+    const dateRanges = ['Today', 'This Week', 'This Month', 'Custom'];
+    const statuses = ['All', 'Completed', 'Pending', 'Cancelled', 'No Show'];
 
     return Container(
       padding: const EdgeInsets.all(12),
@@ -992,50 +1019,21 @@ class _ReportsScreenState extends State<ReportsScreen> {
                 child: SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: Row(
-                    children: dateRanges.map((range) {
-                      final isSelected = _dateRange == range;
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: FilterChip(
-                          label: Text(
-                            range,
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: isSelected
-                                  ? Colors.white
-                                  : (_isDark
-                                      ? Colors.white70
-                                      : Colors.grey[700]),
-                            ),
+                    children: dateRanges
+                        .map(
+                          (range) => _filterChip(
+                            label: range,
+                            selected: _dateRange == range,
+                            onTap: () => _changePreset(range),
                           ),
-                          selected: isSelected,
-                          onSelected: (selected) {
-                            setState(() {
-                              _dateRange = range;
-                              _initializeDateRange();
-                              if (range == 'Custom') {
-                                _selectDateRange();
-                              } else {
-                                _loadData();
-                              }
-                            });
-                          },
-                          backgroundColor: _isDark
-                              ? const Color(0xFF2A2A2A)
-                              : Colors.grey[100],
-                          selectedColor: AppTheme.primary,
-                          checkmarkColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                        ),
-                      );
-                    }).toList(),
+                        )
+                        .toList(),
                   ),
                 ),
               ),
             ],
           ),
           const SizedBox(height: 8),
-
           Row(
             children: [
               Text(
@@ -1050,61 +1048,44 @@ class _ReportsScreenState extends State<ReportsScreen> {
                 child: SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: Row(
-                    children: statuses.map((status) {
-                      final isSelected = _selectedFilter == status;
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: FilterChip(
-                          label: Text(
-                            status,
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: isSelected
-                                  ? Colors.white
-                                  : (_isDark
-                                      ? Colors.white70
-                                      : Colors.grey[700]),
+                    children: statuses
+                        .map(
+                          (status) => _filterChip(
+                            label: status,
+                            selected: _selectedFilter == status,
+                            // tapping the selected chip again = back to "All"
+                            onTap: () => _changeStatus(
+                              _selectedFilter == status ? 'All' : status,
                             ),
                           ),
-                          selected: isSelected,
-                          onSelected: (selected) {
-                            setState(() {
-                              _selectedFilter = selected ? status : 'All';
-                            });
-                            _loadData();
-                          },
-                          backgroundColor: _isDark
-                              ? const Color(0xFF2A2A2A)
-                              : Colors.grey[100],
-                          selectedColor: AppTheme.primary,
-                          checkmarkColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                        ),
-                      );
-                    }).toList(),
+                        )
+                        .toList(),
                   ),
                 ),
               ),
             ],
           ),
-
-          if (_dateRange == 'Custom' &&
-              _startDate != null &&
-              _endDate != null)
+          if (_dateRange == 'Custom' && _startDate != null && _endDate != null)
             Padding(
               padding: const EdgeInsets.only(top: 8),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    '${DateFormat('MMM dd, yyyy').format(_startDate!)} - ${DateFormat('MMM dd, yyyy').format(_endDate!)}',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: AppTheme.primary,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ],
+              child: Text(
+                '${DateFormat('MMM dd, yyyy').format(_startDate!)} - ${DateFormat('MMM dd, yyyy').format(_endDate!)}',
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: AppTheme.primary,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+          if (_refreshing)
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: ClipRRect(
+                borderRadius: BorderRadius.all(Radius.circular(4)),
+                child: LinearProgressIndicator(
+                  minHeight: 3,
+                  color: AppTheme.primary,
+                ),
               ),
             ),
         ],
@@ -1116,16 +1097,16 @@ class _ReportsScreenState extends State<ReportsScreen> {
   // SUMMARY CARDS
   // ============================================================
   Widget _buildSummaryCards() {
-    final total = _summaryData['total_appointments'] ?? 0;
-    final revenue = _summaryData['total_revenue'] ?? 0.0;
-    final completed = _summaryData['completed'] ?? 0;
-    final pending = _summaryData['pending'] ?? 0;
-    final cancelled = _summaryData['cancelled'] ?? 0;
-    final noShow = _summaryData['no_show'] ?? 0;
+    final total = _asInt(_summaryData['total_appointments']);
+    final revenue = _asDouble(_summaryData['total_revenue']);
+    final completed = _asInt(_summaryData['completed']);
+    final pending = _asInt(_summaryData['pending']);
+    final cancelled = _asInt(_summaryData['cancelled']);
+    final noShow = _asInt(_summaryData['no_show']);
 
-    final isMobile = MediaQuery.of(context).size.width < 600;
+    final isMobile = MediaQuery.sizeOf(context).width < 600;
 
-    final cards = [
+    final cards = <Widget>[
       _buildSummaryCard(
         title: 'Total Appointments',
         value: '$total',
@@ -1197,476 +1178,369 @@ class _ReportsScreenState extends State<ReportsScreen> {
     final hasIconText = iconText != null;
     final shouldShowIcon = !(hasIconText && hideIconTextOnMobile);
 
-    return Card(
-      elevation: 2,
-      color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(
-          color: _isDark ? Colors.grey[800]! : Colors.grey[200]!,
-          width: 1,
-        ),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            if (shouldShowIcon)
-              hasIconText
-                  ? Text(
-                      iconText,
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                        color: color,
-                      ),
-                    )
-                  : Icon(icon, color: color, size: 24),
-            if (shouldShowIcon) const SizedBox(height: 4),
-            Text(
-              value,
-              style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
-                color: color,
-              ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
+    return _card(
+      padding: 12,
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          if (shouldShowIcon)
+            hasIconText
+                ? Text(
+                    iconText,
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                      color: color,
+                    ),
+                  )
+                : Icon(icon ?? Icons.bar_chart, color: color, size: 24),
+          if (shouldShowIcon) const SizedBox(height: 4),
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.bold,
+              color: color,
             ),
-            const SizedBox(height: 2),
-            Text(
-              title,
-              style: TextStyle(
-                fontSize: 10,
-                color: _isDark ? Colors.white60 : Colors.grey[600],
-              ),
-              textAlign: TextAlign.center,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 2),
+          Text(
+            title,
+            style: TextStyle(
+              fontSize: 10,
+              color: _isDark ? Colors.white60 : Colors.grey[600],
             ),
-          ],
-        ),
+            textAlign: TextAlign.center,
+          ),
+        ],
       ),
     );
   }
 
   // ============================================================
-  // CHART
+  // CHART (scrolls horizontally when there are many days)
   // ============================================================
   Widget _buildChart() {
     if (_chartData.isEmpty) {
-      return Card(
-        elevation: 2,
-        color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(
-            color: _isDark ? Colors.grey[800]! : Colors.grey[200]!,
-            width: 1,
-          ),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            children: [
-              Row(
+      return _card(
+        padding: 20,
+        child: Column(
+          children: [
+            _cardTitle(Icons.show_chart, 'Appointments Trend'),
+            const SizedBox(height: 20),
+            Container(
+              height: 150,
+              alignment: Alignment.center,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const Icon(Icons.show_chart, color: AppTheme.primary),
-                  const SizedBox(width: 8),
+                  Icon(
+                    Icons.insert_chart_outlined,
+                    size: 48,
+                    color: _isDark ? Colors.white70 : Colors.grey[300],
+                  ),
+                  const SizedBox(height: 8),
                   Text(
-                    'Appointments Trend',
+                    'No data available for chart',
                     style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      color: _isDark ? Colors.white : Colors.black87,
+                      color: _isDark ? Colors.white70 : Colors.grey[500],
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 20),
-              Container(
-                height: 150,
-                alignment: Alignment.center,
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      Icons.insert_chart_outlined,
-                      size: 48,
-                      color: _isDark ? Colors.white70 : Colors.grey[300],
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      'No data available for chart',
-                      style: TextStyle(
-                        color: _isDark ? Colors.white70 : Colors.grey[500],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       );
     }
 
-    final maxValue = _chartData.fold(0, (max, item) {
-          final val = item['count'] as int? ?? 0;
+    final maxValue =
+        _chartData.fold<int>(0, (max, item) {
+          final val = _asInt(item['count']);
           return val > max ? val : max;
         }) +
         1;
 
-    return Card(
-      elevation: 2,
-      color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(
-          color: _isDark ? Colors.grey[800]! : Colors.grey[200]!,
-          width: 1,
-        ),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.show_chart, color: AppTheme.primary),
-                const SizedBox(width: 8),
-                Text(
-                  'Appointments Trend',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: _isDark ? Colors.white : Colors.black87,
-                  ),
-                ),
-                const Spacer(),
-                Text(
-                  '${_chartData.length} days',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: _isDark ? Colors.white70 : Colors.grey[500],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              height: 150,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: _chartData.map((item) {
-                  final count = item['count'] as int? ?? 0;
-                  final date = item['date'] as String? ?? '';
-                  final height = (count / maxValue) * 120;
+    final labelColor = _isDark ? Colors.white70 : Colors.grey;
+    final n = _chartData.length;
 
-                  return Expanded(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        Text(
-                          '$count',
-                          style: TextStyle(
-                            fontSize: 9,
-                            color: _isDark ? Colors.white60 : Colors.grey,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Container(
-                          height: height > 0 ? height : 2,
-                          width: 16,
-                          decoration: BoxDecoration(
-                            gradient: const LinearGradient(
-                              colors: [
-                                AppTheme.primary,
-                                AppTheme.primaryLight,
-                              ],
+    return _card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _cardTitle(
+            Icons.show_chart,
+            'Appointments Trend',
+            trailing: '$n ${n == 1 ? 'day' : 'days'}',
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            height: 150,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                const slotWidth = 36.0;
+                final needed = n * slotWidth;
+                final overflowing = needed > constraints.maxWidth;
+                final width = overflowing ? needed : constraints.maxWidth;
+
+                final chart = SizedBox(
+                  width: width,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: _chartData.map((item) {
+                      final count = _asInt(item['count']);
+                      final date = item['date']?.toString() ?? '';
+                      final height = (count / maxValue) * 110;
+
+                      return Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            Text(
+                              '$count',
+                              style: TextStyle(fontSize: 9, color: labelColor),
                             ),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
+                            const SizedBox(height: 2),
+                            Container(
+                              height: height > 0 ? height : 2,
+                              width: 16,
+                              decoration: BoxDecoration(
+                                gradient: const LinearGradient(
+                                  colors: [
+                                    AppTheme.primary,
+                                    AppTheme.primaryLight,
+                                  ],
+                                ),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              _formatDateLabel(date),
+                              style: TextStyle(fontSize: 8, color: labelColor),
+                              maxLines: 1,
+                              overflow: TextOverflow.clip,
+                              textAlign: TextAlign.center,
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          _formatDateLabel(date),
-                          style: TextStyle(
-                            fontSize: 8,
-                            color: _isDark ? Colors.white70 : Colors.grey,
-                          ),
-                        ),
-                      ],
-                    ),
+                      );
+                    }).toList(),
+                  ),
+                );
+
+                if (overflowing) {
+                  return SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: chart,
                   );
-                }).toList(),
-              ),
+                }
+                return chart;
+              },
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
 
   String _formatDateLabel(String date) {
-    try {
-      final parts = date.split('-');
-      if (parts.length == 3) {
-        return '${parts[2]}/${parts[1]}';
-      }
-      return date;
-    } catch (e) {
-      return date;
+    final parts = date.split('-');
+    if (parts.length == 3) {
+      return '${parts[2]}/${parts[1]}';
     }
+    return date;
   }
 
   // ============================================================
   // SERVICE STATS
   // ============================================================
   Widget _buildServiceStats() {
-    final serviceStats = _summaryData['service_stats'] as List? ?? [];
-
-    if (serviceStats.isEmpty) {
+    if (_serviceStats.isEmpty) {
       return const SizedBox.shrink();
     }
 
-    final totalServiceCount = serviceStats.fold<int>(
+    final totalServiceCount = _serviceStats.fold<int>(
       0,
-      (sum, item) => sum + ((item['count'] as int?) ?? 0),
+      (sum, item) => sum + _asInt(item['count']),
     );
 
-    return Card(
-      elevation: 2,
-      color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(
-          color: _isDark ? Colors.grey[800]! : Colors.grey[200]!,
-          width: 1,
-        ),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.content_cut, color: AppTheme.primary),
-                const SizedBox(width: 8),
-                Text(
-                  'Service Statistics',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: _isDark ? Colors.white : Colors.black87,
-                  ),
-                ),
-                const Spacer(),
-                Text(
-                  '${serviceStats.length} services',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: _isDark ? Colors.white70 : Colors.grey[500],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            ...serviceStats.take(5).map((item) {
-              final service = item['service'] as String? ?? 'Unknown';
-              final count = item['count'] as int? ?? 0;
+    return _card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _cardTitle(
+            Icons.content_cut,
+            'Service Statistics',
+            trailing:
+                '${_serviceStats.length} ${_serviceStats.length == 1 ? 'service' : 'services'}',
+          ),
+          const SizedBox(height: 12),
+          ..._serviceStats.take(5).map((item) {
+            final service = item['service']?.toString() ?? 'Unknown';
+            final count = _asInt(item['count']);
 
-              final percentage = totalServiceCount > 0
-                  ? (count / totalServiceCount * 100).toStringAsFixed(1)
-                  : '0.0';
+            final percentage = totalServiceCount > 0
+                ? (count / totalServiceCount * 100).toStringAsFixed(1)
+                : '0.0';
 
-              return Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Row(
-                  children: [
-                    SizedBox(
-                      width: 80,
-                      child: Text(
-                        service,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                          color: _isDark ? Colors.white : Colors.black87,
-                        ),
-                        overflow: TextOverflow.ellipsis,
+            return Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 80,
+                    child: Text(
+                      service,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: _isDark ? Colors.white : Colors.black87,
                       ),
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    Expanded(
-                      child: Container(
-                        height: 8,
-                        decoration: BoxDecoration(
-                          color: _isDark ? Colors.grey[800] : Colors.grey[200],
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: FractionallySizedBox(
-                          widthFactor: totalServiceCount > 0
-                              ? count / totalServiceCount
-                              : 0,
-                          child: Container(
-                            decoration: BoxDecoration(
-                              gradient: const LinearGradient(
-                                colors: [
-                                  AppTheme.primary,
-                                  AppTheme.primaryLight,
-                                ],
-                              ),
-                              borderRadius: BorderRadius.circular(4),
+                  ),
+                  Expanded(
+                    child: Container(
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: _isDark ? Colors.grey[800] : Colors.grey[200],
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: FractionallySizedBox(
+                        alignment: Alignment.centerLeft,
+                        widthFactor: totalServiceCount > 0
+                            ? (count / totalServiceCount).clamp(0.0, 1.0)
+                            : 0,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            gradient: const LinearGradient(
+                              colors: [AppTheme.primary, AppTheme.primaryLight],
                             ),
+                            borderRadius: BorderRadius.circular(4),
                           ),
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    Text(
-                      '$count ($percentage%)',
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: _isDark ? Colors.white60 : Colors.grey[600],
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            }),
-            if (serviceStats.length > 5)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Center(
-                  child: Text(
-                    '+ ${serviceStats.length - 5} more services',
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    '$count ($percentage%)',
                     style: TextStyle(
                       fontSize: 11,
-                      color: _isDark ? Colors.white70 : Colors.grey[500],
-                      fontStyle: FontStyle.italic,
+                      color: _isDark ? Colors.white60 : Colors.grey[600],
                     ),
+                  ),
+                ],
+              ),
+            );
+          }),
+          if (_serviceStats.length > 5)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Center(
+                child: Text(
+                  '+ ${_serviceStats.length - 5} more services',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: _isDark ? Colors.white70 : Colors.grey[500],
+                    fontStyle: FontStyle.italic,
                   ),
                 ),
               ),
-          ],
-        ),
+            ),
+        ],
       ),
     );
   }
 
   // ============================================================
-  // BARBER STATS (Owner only)
+  // EMPLOYEE STATS (Owner only)
   // ============================================================
   Widget _buildBarberStats() {
-    final barberStats = _summaryData['barber_stats'] as List? ?? [];
-
-    if (barberStats.isEmpty) {
+    if (_barberStats.isEmpty) {
       return const SizedBox.shrink();
     }
 
-    return Card(
-      elevation: 2,
-      color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(
-          color: _isDark ? Colors.grey[800]! : Colors.grey[200]!,
-          width: 1,
-        ),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.people, color: AppTheme.primary),
-                const SizedBox(width: 8),
-                Text(
-                  'Barber Performance',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: _isDark ? Colors.white : Colors.black87,
-                  ),
-                ),
-                const Spacer(),
-                Text(
-                  '${barberStats.length} barbers',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: _isDark ? Colors.white70 : Colors.grey[500],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            ...barberStats.map((item) {
-              final name = item['barber_name'] as String? ?? 'Unknown';
-              final count = item['count'] as int? ?? 0;
+    return _card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _cardTitle(
+            Icons.people,
+            'Employee Performance',
+            trailing:
+                '${_barberStats.length} ${_barberStats.length == 1 ? 'employee' : 'employees'}',
+          ),
+          const SizedBox(height: 12),
+          ..._barberStats.map((item) {
+            final name = item['barber_name']?.toString() ?? 'Unknown';
+            final count = _asInt(item['count']);
 
-              return Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 4,
-                      height: 30,
-                      decoration: BoxDecoration(
-                        color: AppTheme.primary,
-                        borderRadius: BorderRadius.circular(2),
-                      ),
+            return Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                children: [
+                  Container(
+                    width: 4,
+                    height: 30,
+                    decoration: BoxDecoration(
+                      color: AppTheme.primary,
+                      borderRadius: BorderRadius.circular(2),
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            name,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w500,
-                              color: _isDark ? Colors.white : Colors.black87,
-                            ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          name,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            color: _isDark ? Colors.white : Colors.black87,
                           ),
-                          Text(
-                            '$count appointments',
-                            style: TextStyle(
-                              fontSize: 11,
-                              color:
-                                  _isDark ? Colors.white70 : Colors.grey[500],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppTheme.primary.withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Text(
-                        '$count',
-                        style: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.bold,
-                          color: AppTheme.primary,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
+                        Text(
+                          '$count ${count == 1 ? 'appointment' : 'appointments'}',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: _isDark ? Colors.white70 : Colors.grey[500],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppTheme.primary.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      '$count',
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.bold,
+                        color: AppTheme.primary,
                       ),
                     ),
-                  ],
-                ),
-              );
-            }),
-          ],
-        ),
+                  ),
+                ],
+              ),
+            );
+          }),
+        ],
       ),
     );
   }
@@ -1676,18 +1550,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
   // ============================================================
   Widget _buildReportTable() {
     if (_reportData.isEmpty) {
-      return Card(
-        elevation: 2,
-        color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(
-            color: _isDark ? Colors.grey[800]! : Colors.grey[200]!,
-            width: 1,
-          ),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.all(32),
+      return _card(
+        padding: 32,
+        child: SizedBox(
+          width: double.infinity,
           child: Column(
             children: [
               Icon(
@@ -1723,27 +1589,11 @@ class _ReportsScreenState extends State<ReportsScreen> {
         children: [
           Padding(
             padding: const EdgeInsets.all(16),
-            child: Row(
-              children: [
-                const Icon(Icons.table_chart, color: AppTheme.primary),
-                const SizedBox(width: 8),
-                Text(
-                  'Appointment Details',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: _isDark ? Colors.white : Colors.black87,
-                  ),
-                ),
-                const Spacer(),
-                Text(
-                  '${_reportData.length} records',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: _isDark ? Colors.white70 : Colors.grey[500],
-                  ),
-                ),
-              ],
+            child: _cardTitle(
+              Icons.table_chart,
+              'Appointment Details',
+              trailing:
+                  '${_reportData.length} ${_reportData.length == 1 ? 'record' : 'records'}',
             ),
           ),
           const Divider(),
@@ -1753,7 +1603,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
               itemCount: _reportData.length,
               itemBuilder: (context, index) {
                 final item = _reportData[index];
-                final status = item['status'] as String? ?? 'pending';
+                final status = item['status']?.toString() ?? 'pending';
                 Color statusColor;
                 switch (status) {
                   case 'completed':
@@ -1783,7 +1633,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                       Row(
                         children: [
                           SizedBox(
-                            width: 70,
+                            width: 78,
                             child: Text(
                               item['appointment_date']?.toString() ?? '',
                               style: TextStyle(
@@ -1803,6 +1653,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
                                 Text(
                                   item['customer_name']?.toString() ??
                                       'Unknown',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     fontSize: 13,
                                     fontWeight: FontWeight.w500,
@@ -1850,7 +1702,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                               borderRadius: BorderRadius.circular(12),
                             ),
                             child: Text(
-                              status.toUpperCase(),
+                              status.replaceAll('_', ' ').toUpperCase(),
                               style: TextStyle(
                                 fontSize: 9,
                                 fontWeight: FontWeight.w600,

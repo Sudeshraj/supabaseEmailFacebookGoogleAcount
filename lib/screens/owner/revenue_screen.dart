@@ -9,77 +9,61 @@ import 'package:flutter_application_1/theme/app_theme.dart';
 import 'package:flutter_application_1/services/currency_service.dart';
 import 'package:flutter_application_1/services/timezone_service.dart';
 
+/// Error whose message is safe to show to the user.
+class _RevenueError implements Exception {
+  final String message;
+  const _RevenueError(this.message);
+  @override
+  String toString() => message;
+}
+
 class RevenueScreen extends StatefulWidget {
   final String? salonId;
   final String role; // 'owner', 'barber'
 
-  const RevenueScreen({
-    super.key,
-    this.salonId,
-    required this.role,
-  });
+  const RevenueScreen({super.key, this.salonId, required this.role});
 
   @override
   State<RevenueScreen> createState() => _RevenueScreenState();
 }
 
 class _RevenueScreenState extends State<RevenueScreen> {
-  // ✅ Default salon timezone (DB default — NOT user timezone)
+  // Default business timezone (DB default - NOT user timezone)
   static const String _kDefaultSalonTimezone = 'Asia/Colombo';
+
+  // Rows fetched per request (Supabase returns max 1000 rows per request)
+  static const int _kPageSize = 1000;
 
   final supabase = Supabase.instance.client;
 
-  // ==================== ✅ CURRENCY SERVICE ====================
+  // ==================== CURRENCY SERVICE ====================
   final CurrencyService _currencyService = CurrencyService.instance;
 
-  // ✅ Empty initial - DB එකෙන් load වෙනකම් fallback getter use කරනවා
+  // Empty until loaded from DB - fallback getter is used meanwhile
   String _salonCurrencyCode = '';
 
-  // ==================== ✅ TIMEZONE ====================
+  // ==================== TIMEZONE ====================
   String _salonTimezone = '';
   String _userTimezone = '';
 
-  // ✅ Effective currency code getter - DB load fail නම් fallback
   String get _effectiveCurrencyCode {
-    // Priority 1: DB value (loaded)
-    if (_salonCurrencyCode.isNotEmpty) {
-      return _salonCurrencyCode;
-    }
-
-    // Priority 2: Derive from salon timezone
+    if (_salonCurrencyCode.isNotEmpty) return _salonCurrencyCode;
     if (_salonTimezone.isNotEmpty) {
       return TimezoneService.getCurrencyForTimezone(_salonTimezone);
     }
-
-    // Priority 3: Absolute last resort
     return 'LKR';
   }
 
-  // ✅ Currency getter
   String get _salonCurrencySymbol =>
       _currencyService.getSymbol(_effectiveCurrencyCode);
 
-  // ✅ Salon timezone "now" getter - fallback to salon default (NOT device)
-  DateTime get _salonNow {
-    final tz = _salonTimezone.isNotEmpty
-        ? _salonTimezone
-        : _kDefaultSalonTimezone;
-    try {
-      return TimezoneService.getNowInTimezone(tz);
-    } catch (e) {
-      debugPrint('❌ Error getting salon now: $e');
-      return DateTime.now();
-    }
-  }
-
-  // ✅ Check if user timezone differs from salon timezone
   bool get _isDifferentTimezone {
     return _salonTimezone.isNotEmpty &&
         _userTimezone.isNotEmpty &&
         _salonTimezone != _userTimezone;
   }
 
-  // ==================== ✅ REVENUE (DOUBLE precision) ====================
+  // ==================== REVENUE (double precision) ====================
   double _todayRevenue = 0.0;
   double _weekRevenue = 0.0;
   double _monthRevenue = 0.0;
@@ -90,30 +74,69 @@ class _RevenueScreenState extends State<RevenueScreen> {
   int _monthAppointments = 0;
   int _totalAppointments = 0;
 
-  // Charts data (revenue values are double)
+  // Chart data: [{'label': String, 'revenue': double}]
   List<Map<String, dynamic>> _dailyRevenue = [];
   List<Map<String, dynamic>> _weeklyRevenue = [];
   List<Map<String, dynamic>> _monthlyRevenue = [];
+  String _bestMonthText = 'No data';
 
   bool _isLoading = true;
+  bool _hasData = false;
+  bool _infoLoaded = false;
   String? _errorMessage;
   String _selectedPeriod = 'Today'; // Today, Week, Month
-
-  // Salon name
   String? _salonName;
 
-  // ✅ Responsive variables
-  late bool _isWeb;
-  late bool _isDark;
+  // Stale-response guard
+  int _loadSeq = 0;
 
-  // ✅ Scroll Controller for web
+  // Responsive (computed in build)
+  bool _isWeb = false;
+  bool _isDark = false;
+
   final ScrollController _scrollController = ScrollController();
 
-  // ============================================================
-  // ✅ CURRENCY HELPERS
-  // ============================================================
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _loadData();
+    });
+  }
 
-  /// Format price with effective currency
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  // ============================================================
+  // HELPERS
+  // ============================================================
+  double _asDouble(dynamic v) {
+    if (v is num) return v.toDouble();
+    if (v is String) return double.tryParse(v) ?? 0.0;
+    return 0.0;
+  }
+
+  void _snack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          backgroundColor: Colors.red[700],
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+  }
+
+  String _friendlyError(Object e) {
+    if (e is _RevenueError) return e.message;
+    return 'Could not load revenue. Please check your connection and try again.';
+  }
+
   String _formatPrice(dynamic price) {
     return _currencyService.format(
       price: price,
@@ -121,24 +144,18 @@ class _RevenueScreenState extends State<RevenueScreen> {
     );
   }
 
-  /// Format price for compact display (e.g., "Rs. 1.5k" or "$ 1.5k")
+  /// Compact price ("Rs1.5k")
   String _formatCompactPrice(dynamic price) {
-    final num value = (price as num?) ?? 0;
+    final num value = price is num ? price : (num.tryParse('$price') ?? 0);
 
     if (value >= 1000000) {
-      final millions = value / 1000000;
-      return '$_salonCurrencySymbol${millions.toStringAsFixed(1)}M';
+      return '$_salonCurrencySymbol${(value / 1000000).toStringAsFixed(1)}M';
     } else if (value >= 1000) {
-      final thousands = value / 1000;
-      return '$_salonCurrencySymbol${thousands.toStringAsFixed(1)}k';
+      return '$_salonCurrencySymbol${(value / 1000).toStringAsFixed(1)}k';
     } else {
       return '$_salonCurrencySymbol${value.toStringAsFixed(0)}';
     }
   }
-
-  // ============================================================
-  // ✅ TIMEZONE HELPERS
-  // ============================================================
 
   String _getSalonTimezoneDisplay() {
     final tz = _salonTimezone.isNotEmpty
@@ -151,430 +168,316 @@ class _RevenueScreenState extends State<RevenueScreen> {
     return TimezoneService.getFullTimezoneDisplayFor(_userTimezone);
   }
 
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _loadData();
-    });
+  /// "Now" in the business timezone (falls back to default business tz, NOT device)
+  DateTime _salonNowFor(String timezone) {
+    final tz = timezone.isNotEmpty ? timezone : _kDefaultSalonTimezone;
+    try {
+      return TimezoneService.getNowInTimezone(tz);
+    } catch (e) {
+      debugPrint('Error getting business now: $e');
+      return DateTime.now();
+    }
   }
 
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _isWeb = context.isWeb;
-    _isDark = context.isDarkMode;
+  String _ymd(DateTime d) => DateFormat('yyyy-MM-dd').format(d);
+  String _ym(DateTime d) => DateFormat('yyyy-MM').format(d);
+
+  // Supabase returns max 1000 rows per request -> read page by page
+  Future<List<Map<String, dynamic>>> _fetchAll(
+    dynamic Function(int from, int to) build,
+  ) async {
+    final all = <Map<String, dynamic>>[];
+    var from = 0;
+    while (true) {
+      final res = await build(from, from + _kPageSize - 1);
+      final page = res is List ? res : const [];
+      for (final r in page) {
+        if (r is Map) all.add(Map<String, dynamic>.from(r));
+      }
+      if (page.length < _kPageSize) break;
+      from += _kPageSize;
+      if (from > 200000) break; // safety stop
+    }
+    return all;
   }
 
-  @override
-  void dispose() {
-    _scrollController.dispose();
-    super.dispose();
-  }
+  // ============================================================
+  // LOAD DATA
+  // ============================================================
 
-  Future<void> _loadData() async {
-    if (!mounted) return;
+  /// Returns true on success (or when superseded by a newer load).
+  /// [showLoader] = full-screen spinner. Otherwise old data stays on screen.
+  Future<bool> _loadData({bool showLoader = true}) async {
+    if (!mounted) return true;
+    final seq = ++_loadSeq;
 
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
+    if (showLoader) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    }
 
     try {
       final currentUser = supabase.auth.currentUser;
       if (currentUser == null) {
-        if (!mounted) return;
-        setState(() {
-          _errorMessage = 'Please login to view revenue';
-          _isLoading = false;
-        });
-        return;
+        throw const _RevenueError('Please login to view revenue');
       }
 
-      // ✅ STEP 1: Load salon data
-      if (widget.salonId != null) {
-        final salonIdInt = int.tryParse(widget.salonId!);
+      final role = widget.role;
+      if (role != 'owner' && role != 'barber') {
+        throw const _RevenueError('Revenue is not available for this account');
+      }
+
+      int? salonIdInt;
+      if (widget.salonId != null && widget.salonId!.isNotEmpty) {
+        salonIdInt = int.tryParse(widget.salonId!);
         if (salonIdInt == null) {
-          if (!mounted) return;
-          setState(() {
-            _errorMessage = 'Invalid salon ID';
-            _isLoading = false;
-          });
-          return;
-        }
-
-        final salonResponse = await supabase
-            .from('salons')
-            .select('name, currency_code, timezone')
-            .eq('id', salonIdInt)
-            .maybeSingle();
-
-        if (salonResponse != null) {
-          final name = salonResponse['name'] as String?;
-          if (name != null && name.isNotEmpty) {
-            _salonName = name;
-          }
-
-          final currencyCode = salonResponse['currency_code'] as String?;
-          if (currencyCode != null && currencyCode.isNotEmpty) {
-            _salonCurrencyCode = currencyCode;
-          }
-
-          final timezone = salonResponse['timezone'] as String?;
-          if (timezone != null && timezone.isNotEmpty) {
-            _salonTimezone = timezone;
-          }
-
-          debugPrint('✅ Salon name: $_salonName');
-          debugPrint('✅ Salon currency: $_salonCurrencyCode');
-          debugPrint('✅ Salon timezone: $_salonTimezone');
+          throw const _RevenueError('Invalid business ID');
         }
       }
-
-      // ✅ STEP 2: Load user timezone
-      final prefs = await SharedPreferences.getInstance();
-      _userTimezone = prefs.getString(TimezoneService.kUserTimezone) ??
-          TimezoneService.getCurrentTimezone();
-
-      if (_userTimezone.isEmpty) {
-        _userTimezone = _kDefaultSalonTimezone;
+      if (role == 'owner' && salonIdInt == null) {
+        throw const _RevenueError('No business selected');
       }
 
-      debugPrint('✅ User timezone: $_userTimezone');
-      debugPrint('✅ Effective currency: $_effectiveCurrencyCode');
+      // STEP 1: business info + user timezone
+      String? newName;
+      String? newCurrency;
+      String? newTimezone;
+      String? userTz;
 
-      // ✅ STEP 3: Load revenue data
-      if (widget.role == 'owner') {
-        await _loadOwnerRevenue(currentUser.id);
-      } else if (widget.role == 'barber') {
-        await _loadBarberRevenue(currentUser.id);
+      if (showLoader || !_infoLoaded) {
+        if (salonIdInt != null) {
+          final salonResponse = await supabase
+              .from('salons')
+              .select('name, currency_code, timezone')
+              .eq('id', salonIdInt)
+              .maybeSingle();
+
+          if (seq != _loadSeq) return true;
+
+          if (salonResponse != null) {
+            final name = salonResponse['name']?.toString();
+            if (name != null && name.isNotEmpty) newName = name;
+            final currencyCode = salonResponse['currency_code']?.toString();
+            if (currencyCode != null && currencyCode.isNotEmpty) {
+              newCurrency = currencyCode;
+            }
+            final timezone = salonResponse['timezone']?.toString();
+            if (timezone != null && timezone.isNotEmpty) {
+              newTimezone = timezone;
+            }
+          }
+        }
+
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          userTz =
+              prefs.getString(TimezoneService.kUserTimezone) ??
+              TimezoneService.getCurrentTimezone();
+        } catch (e) {
+          debugPrint('Could not read user timezone: $e');
+        }
+        if (userTz == null || userTz.isEmpty) userTz = _kDefaultSalonTimezone;
       }
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _errorMessage = 'Error loading revenue: ${e.toString()}';
-        _isLoading = false;
-      });
-    }
-  }
 
-  // ============================================================
-  // LOAD OWNER REVENUE
-  // ============================================================
-  Future<void> _loadOwnerRevenue(String ownerId) async {
-    try {
-      final salonId =
-          widget.salonId != null ? int.tryParse(widget.salonId!) : null;
+      if (seq != _loadSeq) return true;
 
-      if (salonId == null) {
-        if (!mounted) return;
-        setState(() {
-          _errorMessage = 'No salon selected';
-          _isLoading = false;
-        });
-        return;
-      }
+      // STEP 2: all completed appointments (paged) - everything is computed here
+      final isOwner = role == 'owner';
+      final uid = currentUser.id;
+      final sid = salonIdInt;
 
-      // ✅ Use SALON timezone for "today"
-      final today = _salonNow;
-      final todayStr = DateFormat('yyyy-MM-dd').format(today);
-
-      final weekStart = today.subtract(Duration(days: today.weekday - 1));
-      final weekStartStr = DateFormat('yyyy-MM-dd').format(weekStart);
-
-      final monthStart = DateTime(today.year, today.month, 1);
-      final monthStartStr = DateFormat('yyyy-MM-dd').format(monthStart);
-
-      final allTimeStart = DateTime(2000, 1, 1);
-      final allTimeStartStr = DateFormat('yyyy-MM-dd').format(allTimeStart);
-
-      final sevenDaysAgo = today.subtract(const Duration(days: 6));
-      final sevenDaysAgoStr = DateFormat('yyyy-MM-dd').format(sevenDaysAgo);
-
-      final results = await Future.wait([
-        // 0: Today
-        supabase
-            .from('appointments')
-            .select('price, status')
-            .eq('salon_id', salonId)
-            .eq('appointment_date', todayStr)
-            .eq('status', 'completed'),
-
-        // 1: Week
-        supabase
-            .from('appointments')
-            .select('price, status')
-            .eq('salon_id', salonId)
-            .gte('appointment_date', weekStartStr)
-            .eq('status', 'completed'),
-
-        // 2: Month
-        supabase
-            .from('appointments')
-            .select('price, status')
-            .eq('salon_id', salonId)
-            .gte('appointment_date', monthStartStr)
-            .eq('status', 'completed'),
-
-        // 3: All time
-        supabase
-            .from('appointments')
-            .select('price, status')
-            .eq('salon_id', salonId)
-            .gte('appointment_date', allTimeStartStr)
-            .eq('status', 'completed'),
-
-        // 4: Daily chart data (last 7 days)
-        supabase
-            .from('appointments')
-            .select('appointment_date, price, status')
-            .eq('salon_id', salonId)
-            .gte('appointment_date', sevenDaysAgoStr)
-            .eq('status', 'completed'),
-
-        // 5: All data (for monthly chart)
-        supabase
-            .from('appointments')
-            .select('appointment_date, price, status')
-            .eq('salon_id', salonId)
-            .eq('status', 'completed'),
-      ]);
-
-      final todayData = results[0] as List;
-      final weekData = results[1] as List;
-      final monthData = results[2] as List;
-      final allTimeData = results[3] as List;
-      final dailyData = results[4] as List;
-      final allData = results[5] as List;
-
-      // ✅ Revenue with DOUBLE precision (no .toInt()!)
-      _todayRevenue = todayData.fold<double>(
-        0.0,
-        (sum, item) => sum + ((item['price'] as num?)?.toDouble() ?? 0.0),
-      );
-      _todayAppointments = todayData.length;
-
-      _weekRevenue = weekData.fold<double>(
-        0.0,
-        (sum, item) => sum + ((item['price'] as num?)?.toDouble() ?? 0.0),
-      );
-      _weekAppointments = weekData.length;
-
-      _monthRevenue = monthData.fold<double>(
-        0.0,
-        (sum, item) => sum + ((item['price'] as num?)?.toDouble() ?? 0.0),
-      );
-      _monthAppointments = monthData.length;
-
-      _totalRevenue = allTimeData.fold<double>(
-        0.0,
-        (sum, item) => sum + ((item['price'] as num?)?.toDouble() ?? 0.0),
-      );
-      _totalAppointments = allTimeData.length;
-
-      // ✅ Daily revenue (last 7 days) — double values
-      final Map<String, double> dailyMap = {};
-      for (var item in dailyData) {
-        final date = item['appointment_date'] as String;
-        final price = (item['price'] as num?)?.toDouble() ?? 0.0;
-        dailyMap[date] = (dailyMap[date] ?? 0.0) + price;
-      }
-      _dailyRevenue = dailyMap.entries
-          .map((e) => <String, dynamic>{
-                'date': e.key,
-                'revenue': e.value,
-              })
-          .toList()
-        ..sort((a, b) => (a['date'] as String).compareTo(b['date'] as String));
-
-      // ✅ Monthly revenue (all time) — double values
-      final Map<String, double> monthlyMap = {};
-      for (var item in allData) {
-        final date = item['appointment_date'] as String;
-        final month = date.substring(0, 7);
-        final price = (item['price'] as num?)?.toDouble() ?? 0.0;
-        monthlyMap[month] = (monthlyMap[month] ?? 0.0) + price;
-      }
-      _monthlyRevenue = monthlyMap.entries
-          .map((e) => <String, dynamic>{
-                'month': e.key,
-                'revenue': e.value,
-              })
-          .toList()
-        ..sort(
-            (a, b) => (a['month'] as String).compareTo(b['month'] as String));
-
-      // ✅ Weekly revenue — Monday-based week key
-      final Map<String, double> weeklyMap = {};
-      for (var item in weekData) {
-        final date = item['appointment_date'] as String;
-        final dateObj = DateTime.parse(date);
-        final weekKey = DateFormat('yyyy-MM-dd').format(
-          dateObj.subtract(Duration(days: dateObj.weekday - 1)),
-        );
-        final price = (item['price'] as num?)?.toDouble() ?? 0.0;
-        weeklyMap[weekKey] = (weeklyMap[weekKey] ?? 0.0) + price;
-      }
-      _weeklyRevenue = weeklyMap.entries
-          .map((e) => <String, dynamic>{
-                'week': e.key,
-                'revenue': e.value,
-              })
-          .toList()
-        ..sort((a, b) => (a['week'] as String).compareTo(b['week'] as String));
-
-      if (!mounted) return;
-      setState(() {
-        _isLoading = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _errorMessage = 'Error loading revenue: ${e.toString()}';
-        _isLoading = false;
-      });
-    }
-  }
-
-  // ============================================================
-  // LOAD BARBER REVENUE
-  // ============================================================
-  Future<void> _loadBarberRevenue(String barberId) async {
-    try {
-      final today = _salonNow;
-      final todayStr = DateFormat('yyyy-MM-dd').format(today);
-
-      final weekStart = today.subtract(Duration(days: today.weekday - 1));
-      final weekStartStr = DateFormat('yyyy-MM-dd').format(weekStart);
-
-      final monthStart = DateTime(today.year, today.month, 1);
-      final monthStartStr = DateFormat('yyyy-MM-dd').format(monthStart);
-
-      final allTimeStart = DateTime(2000, 1, 1);
-      final allTimeStartStr = DateFormat('yyyy-MM-dd').format(allTimeStart);
-
-      final sevenDaysAgo = today.subtract(const Duration(days: 6));
-      final sevenDaysAgoStr = DateFormat('yyyy-MM-dd').format(sevenDaysAgo);
-
-      final salonId =
-          widget.salonId != null ? int.tryParse(widget.salonId!) : null;
-
-      PostgrestFilterBuilder<PostgrestList> buildBaseQuery() {
+      final rows = await _fetchAll((from, to) {
         var q = supabase
             .from('appointments')
-            .select('price, status, appointment_date')
-            .eq('barber_id', barberId)
+            .select('appointment_date, price')
             .eq('status', 'completed');
 
-        if (salonId != null) {
-          q = q.eq('salon_id', salonId);
+        if (isOwner) {
+          q = q.eq('salon_id', sid!);
+        } else {
+          q = q.eq('barber_id', uid);
+          if (sid != null) q = q.eq('salon_id', sid);
         }
-        return q;
-      }
 
-      final results = await Future.wait([
-        buildBaseQuery().eq('appointment_date', todayStr),
-        buildBaseQuery().gte('appointment_date', weekStartStr),
-        buildBaseQuery().gte('appointment_date', monthStartStr),
-        buildBaseQuery().gte('appointment_date', allTimeStartStr),
-        buildBaseQuery().gte('appointment_date', sevenDaysAgoStr),
-        buildBaseQuery(),
-      ]);
+        return q
+            .order('appointment_date', ascending: true)
+            .order('id', ascending: true)
+            .range(from, to);
+      });
 
-      final todayData = results[0] as List;
-      final weekData = results[1] as List;
-      final monthData = results[2] as List;
-      final allTimeData = results[3] as List;
-      final dailyData = results[4] as List;
-      final allData = results[5] as List;
+      if (seq != _loadSeq) return true;
 
-      // ✅ Revenue with DOUBLE precision
-      _todayRevenue = todayData.fold<double>(
-        0.0,
-        (sum, item) => sum + ((item['price'] as num?)?.toDouble() ?? 0.0),
-      );
-      _todayAppointments = todayData.length;
+      final now = _salonNowFor(newTimezone ?? _salonTimezone);
+      final result = _compute(rows, now);
 
-      _weekRevenue = weekData.fold<double>(
-        0.0,
-        (sum, item) => sum + ((item['price'] as num?)?.toDouble() ?? 0.0),
-      );
-      _weekAppointments = weekData.length;
-
-      _monthRevenue = monthData.fold<double>(
-        0.0,
-        (sum, item) => sum + ((item['price'] as num?)?.toDouble() ?? 0.0),
-      );
-      _monthAppointments = monthData.length;
-
-      _totalRevenue = allTimeData.fold<double>(
-        0.0,
-        (sum, item) => sum + ((item['price'] as num?)?.toDouble() ?? 0.0),
-      );
-      _totalAppointments = allTimeData.length;
-
-      // Daily revenue
-      final Map<String, double> dailyMap = {};
-      for (var item in dailyData) {
-        final date = item['appointment_date'] as String;
-        final price = (item['price'] as num?)?.toDouble() ?? 0.0;
-        dailyMap[date] = (dailyMap[date] ?? 0.0) + price;
-      }
-      _dailyRevenue = dailyMap.entries
-          .map((e) => <String, dynamic>{
-                'date': e.key,
-                'revenue': e.value,
-              })
-          .toList()
-        ..sort((a, b) => (a['date'] as String).compareTo(b['date'] as String));
-
-      // Weekly revenue
-      final Map<String, double> weeklyMap = {};
-      for (var item in weekData) {
-        final date = item['appointment_date'] as String;
-        final dateObj = DateTime.parse(date);
-        final weekKey = DateFormat('yyyy-MM-dd').format(
-          dateObj.subtract(Duration(days: dateObj.weekday - 1)),
-        );
-        final price = (item['price'] as num?)?.toDouble() ?? 0.0;
-        weeklyMap[weekKey] = (weeklyMap[weekKey] ?? 0.0) + price;
-      }
-      _weeklyRevenue = weeklyMap.entries
-          .map((e) => <String, dynamic>{
-                'week': e.key,
-                'revenue': e.value,
-              })
-          .toList()
-        ..sort((a, b) => (a['week'] as String).compareTo(b['week'] as String));
-
-      // Monthly revenue
-      final Map<String, double> monthlyMap = {};
-      for (var item in allData) {
-        final date = item['appointment_date'] as String;
-        final month = date.substring(0, 7);
-        final price = (item['price'] as num?)?.toDouble() ?? 0.0;
-        monthlyMap[month] = (monthlyMap[month] ?? 0.0) + price;
-      }
-      _monthlyRevenue = monthlyMap.entries
-          .map((e) => <String, dynamic>{
-                'month': e.key,
-                'revenue': e.value,
-              })
-          .toList()
-        ..sort(
-            (a, b) => (a['month'] as String).compareTo(b['month'] as String));
-
-      if (!mounted) return;
+      if (!mounted) return true;
       setState(() {
+        if (newName != null) _salonName = newName;
+        if (newCurrency != null) _salonCurrencyCode = newCurrency;
+        if (newTimezone != null) _salonTimezone = newTimezone;
+        if (userTz != null) {
+          _userTimezone = userTz;
+          _infoLoaded = true;
+        }
+
+        _todayRevenue = result.todayRevenue;
+        _todayAppointments = result.todayCount;
+        _weekRevenue = result.weekRevenue;
+        _weekAppointments = result.weekCount;
+        _monthRevenue = result.monthRevenue;
+        _monthAppointments = result.monthCount;
+        _totalRevenue = result.totalRevenue;
+        _totalAppointments = result.totalCount;
+
+        _dailyRevenue = result.daily;
+        _weeklyRevenue = result.weekly;
+        _monthlyRevenue = result.monthly;
+        _bestMonthText = result.bestMonth;
+
+        _hasData = true;
+        _errorMessage = null;
         _isLoading = false;
       });
+      return true;
     } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _errorMessage = 'Error loading revenue: ${e.toString()}';
-        _isLoading = false;
-      });
+      debugPrint('Revenue load error: $e');
+      if (!mounted) return true;
+      if (seq != _loadSeq) return true;
+
+      final message = _friendlyError(e);
+      if (!showLoader && _hasData) {
+        // refresh failed: keep the numbers that are on screen
+        _snack(message);
+      } else {
+        setState(() {
+          _errorMessage = message;
+          _hasData = false;
+          _isLoading = false;
+        });
+      }
+      return false;
     }
+  }
+
+  // ============================================================
+  // COMPUTE (revenue = COMPLETED appointments only)
+  // ============================================================
+  _RevenueResult _compute(List<Map<String, dynamic>> rows, DateTime now) {
+    final today = DateTime(now.year, now.month, now.day);
+    final todayStr = _ymd(today);
+    final weekStart = DateTime(
+      today.year,
+      today.month,
+      today.day - (today.weekday - 1),
+    );
+    final weekStartStr = _ymd(weekStart);
+    final monthStartStr = _ymd(DateTime(today.year, today.month, 1));
+
+    final res = _RevenueResult();
+
+    final dayMap = <String, double>{};
+    final weekMap = <String, double>{};
+    final monthMap = <String, double>{};
+
+    for (final item in rows) {
+      final date = item['appointment_date']?.toString();
+      if (date == null || date.length < 10) continue;
+      final price = _asDouble(item['price']);
+
+      res.totalRevenue += price;
+      res.totalCount++;
+
+      if (date == todayStr) {
+        res.todayRevenue += price;
+        res.todayCount++;
+      }
+      if (date.compareTo(weekStartStr) >= 0) {
+        res.weekRevenue += price;
+        res.weekCount++;
+      }
+      if (date.compareTo(monthStartStr) >= 0) {
+        res.monthRevenue += price;
+        res.monthCount++;
+      }
+
+      dayMap[date.substring(0, 10)] =
+          (dayMap[date.substring(0, 10)] ?? 0.0) + price;
+      monthMap[date.substring(0, 7)] =
+          (monthMap[date.substring(0, 7)] ?? 0.0) + price;
+
+      final d = DateTime.tryParse(date.substring(0, 10));
+      if (d != null) {
+        final wk = _ymd(DateTime(d.year, d.month, d.day - (d.weekday - 1)));
+        weekMap[wk] = (weekMap[wk] ?? 0.0) + price;
+      }
+    }
+
+    // Last 7 days (days without revenue are shown as 0)
+    for (var i = 6; i >= 0; i--) {
+      final d = DateTime(today.year, today.month, today.day - i);
+      final key = _ymd(d);
+      res.daily.add({'label': key, 'revenue': dayMap[key] ?? 0.0});
+    }
+
+    // Last 8 weeks (Monday-based)
+    for (var i = 7; i >= 0; i--) {
+      final d = DateTime(
+        weekStart.year,
+        weekStart.month,
+        weekStart.day - 7 * i,
+      );
+      final key = _ymd(d);
+      res.weekly.add({'label': key, 'revenue': weekMap[key] ?? 0.0});
+    }
+
+    // Last 12 months
+    for (var i = 11; i >= 0; i--) {
+      final d = DateTime(today.year, today.month - i, 1);
+      final key = _ym(d);
+      res.monthly.add({'label': key, 'revenue': monthMap[key] ?? 0.0});
+    }
+
+    // Best month (all time)
+    if (monthMap.isNotEmpty) {
+      String? bestKey;
+      double bestVal = -1;
+      monthMap.forEach((k, v) {
+        if (v > bestVal) {
+          bestVal = v;
+          bestKey = k;
+        }
+      });
+      if (bestKey != null) {
+        const months = [
+          'Jan',
+          'Feb',
+          'Mar',
+          'Apr',
+          'May',
+          'Jun',
+          'Jul',
+          'Aug',
+          'Sep',
+          'Oct',
+          'Nov',
+          'Dec',
+        ];
+        final parts = bestKey!.split('-');
+        final m = parts.length == 2 ? int.tryParse(parts[1]) : null;
+        final label = (m != null && m >= 1 && m <= 12)
+            ? '${months[m - 1]} ${parts[0]}'
+            : bestKey!;
+        res.bestMonth = '$label (${_formatPrice(bestVal)})';
+      }
+    }
+
+    return res;
+  }
+
+  Future<void> _pullToRefresh() async {
+    await _loadData(showLoader: false);
   }
 
   // ============================================================
@@ -607,6 +510,8 @@ class _RevenueScreenState extends State<RevenueScreen> {
                   fontWeight: FontWeight.normal,
                   color: Colors.white70,
                 ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
           ],
         ),
@@ -616,79 +521,80 @@ class _RevenueScreenState extends State<RevenueScreen> {
         centerTitle: _isWeb,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: Colors.white),
-          onPressed: () => Navigator.pop(context),
+          onPressed: () => Navigator.of(context).maybePop(),
           tooltip: 'Back',
         ),
       ),
-      body: SafeArea(
-        child: _isLoading
-            ? Center(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    CircularProgressIndicator(color: AppTheme.primary),
-                    const SizedBox(height: 16),
-                    Text(
-                      'Loading revenue data...',
-                      style: TextStyle(
-                        color: _isDark ? Colors.white60 : Colors.grey,
-                      ),
-                    ),
-                  ],
-                ),
-              )
-            : _errorMessage != null
-                ? Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          Icons.error_outline,
-                          size: 64,
-                          color: _isDark ? Colors.white30 : Colors.grey[400],
-                        ),
-                        const SizedBox(height: 16),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 24),
-                          child: Text(
-                            _errorMessage!,
-                            style: TextStyle(
-                              color:
-                                  _isDark ? Colors.white60 : Colors.grey[600],
-                            ),
-                            textAlign: TextAlign.center,
-                          ),
-                        ),
-                        const SizedBox(height: 24),
-                        ElevatedButton(
-                          onPressed: _loadData,
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppTheme.primary,
-                            foregroundColor: Colors.white,
-                          ),
-                          child: const Text('Retry'),
-                        ),
-                      ],
-                    ),
-                  )
-                : _isWeb
-                    ? _buildWebLayout()
-                    : _buildMobileLayout(),
-      ),
+      body: SafeArea(child: _buildBody()),
     );
   }
 
-  // ============================================================
-  // ✅ WEB LAYOUT
-  // ============================================================
+  Widget _buildBody() {
+    if (_isLoading) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const CircularProgressIndicator(color: AppTheme.primary),
+            const SizedBox(height: 16),
+            Text(
+              'Loading revenue data...',
+              style: TextStyle(color: _isDark ? Colors.white60 : Colors.grey),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (_errorMessage != null) {
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                Icons.error_outline,
+                size: 64,
+                color: _isDark ? Colors.white30 : Colors.grey[400],
+              ),
+              const SizedBox(height: 16),
+              Text(
+                _errorMessage!,
+                style: TextStyle(
+                  color: _isDark ? Colors.white60 : Colors.grey[600],
+                ),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 24),
+              ElevatedButton(
+                onPressed: () => _loadData(),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.primary,
+                  foregroundColor: Colors.white,
+                ),
+                child: const Text('Retry'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return _isWeb ? _buildWebLayout() : _buildMobileLayout();
+  }
+
+  // WEB LAYOUT
   Widget _buildWebLayout() {
     // Scrollbar + ScrollView span the FULL screen width (scrollbar sits at the
     // far-right edge). The 1200px max-width centering is applied INSIDE the
-    // scroll view via horizontal padding, so the content looks the same.
+    // scroll view via horizontal padding.
     return LayoutBuilder(
       builder: (context, constraints) {
-        final double side =
-            ((constraints.maxWidth - 1200) / 2).clamp(0.0, double.infinity);
+        final double side = ((constraints.maxWidth - 1200) / 2).clamp(
+          0.0,
+          double.infinity,
+        );
 
         return Scrollbar(
           controller: _scrollController,
@@ -697,31 +603,36 @@ class _RevenueScreenState extends State<RevenueScreen> {
           thickness: 8.0,
           radius: const Radius.circular(10),
           scrollbarOrientation: ScrollbarOrientation.right,
-          child: SingleChildScrollView(
-            controller: _scrollController,
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: EdgeInsets.symmetric(horizontal: side + 24, vertical: 24),
-            child: _buildContent(),
+          child: RefreshIndicator(
+            onRefresh: _pullToRefresh,
+            child: SingleChildScrollView(
+              controller: _scrollController,
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: EdgeInsets.symmetric(
+                horizontal: side + 24,
+                vertical: 24,
+              ),
+              child: _buildContent(),
+            ),
           ),
         );
       },
     );
   }
 
-  // ============================================================
-  // ✅ MOBILE LAYOUT
-  // ============================================================
+  // MOBILE LAYOUT
   Widget _buildMobileLayout() {
-    return SingleChildScrollView(
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.all(16),
-      child: _buildContent(),
+    return RefreshIndicator(
+      onRefresh: _pullToRefresh,
+      child: SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(16),
+        child: _buildContent(),
+      ),
     );
   }
 
-  // ============================================================
-  // ✅ CONTENT
-  // ============================================================
+  // CONTENT
   Widget _buildContent() {
     return Column(
       children: [
@@ -741,7 +652,60 @@ class _RevenueScreenState extends State<RevenueScreen> {
   }
 
   // ============================================================
-  // ✅ TIMEZONE INFO BANNER
+  // SHARED CARD WIDGET
+  // ============================================================
+  Widget _card({required Widget child, double elevation = 2}) {
+    return Card(
+      elevation: elevation,
+      color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: Padding(padding: const EdgeInsets.all(20), child: child),
+    );
+  }
+
+  Widget _cardHeader(
+    IconData icon,
+    Color iconColor,
+    String title, {
+    String? trailing,
+  }) {
+    return Row(
+      children: [
+        Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: iconColor.withValues(alpha: 0.1),
+            shape: BoxShape.circle,
+          ),
+          child: Icon(icon, color: iconColor),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Text(
+            title,
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: _isDark ? Colors.white : Colors.black87,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        if (trailing != null)
+          Text(
+            trailing,
+            style: TextStyle(
+              fontSize: 12,
+              color: _isDark ? Colors.white70 : Colors.grey[500],
+            ),
+          ),
+      ],
+    );
+  }
+
+  // ============================================================
+  // TIMEZONE INFO BANNER
   // ============================================================
   Widget _buildTimezoneInfoBanner() {
     return Container(
@@ -767,7 +731,7 @@ class _RevenueScreenState extends State<RevenueScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Salon timezone: ${_getSalonTimezoneDisplay()}',
+                  'Business timezone: ${_getSalonTimezoneDisplay()}',
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -776,7 +740,7 @@ class _RevenueScreenState extends State<RevenueScreen> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  'All revenue shown in salon\'s timezone. Your timezone: ${_getUserTimezoneDisplay()}',
+                  'All revenue is shown in the business timezone. Your timezone: ${_getUserTimezoneDisplay()}',
                   style: TextStyle(
                     fontSize: 11,
                     color: _isDark ? Colors.white70 : Colors.grey[700],
@@ -794,7 +758,7 @@ class _RevenueScreenState extends State<RevenueScreen> {
   // PERIOD SELECTOR
   // ============================================================
   Widget _buildPeriodSelector() {
-    final periods = ['Today', 'Week', 'Month'];
+    const periods = ['Today', 'Week', 'Month'];
 
     return Container(
       padding: const EdgeInsets.all(4),
@@ -806,16 +770,11 @@ class _RevenueScreenState extends State<RevenueScreen> {
         ),
       ),
       child: Row(
-        mainAxisSize: MainAxisSize.min,
         children: periods.map((period) {
           final isSelected = _selectedPeriod == period;
           return Expanded(
             child: GestureDetector(
-              onTap: () {
-                setState(() {
-                  _selectedPeriod = period;
-                });
-              },
+              onTap: () => setState(() => _selectedPeriod = period),
               child: Container(
                 padding: const EdgeInsets.symmetric(vertical: 10),
                 decoration: BoxDecoration(
@@ -826,8 +785,9 @@ class _RevenueScreenState extends State<RevenueScreen> {
                   boxShadow: isSelected
                       ? [
                           BoxShadow(
-                            color: Colors.black
-                                .withValues(alpha: _isDark ? 0.3 : 0.1),
+                            color: Colors.black.withValues(
+                              alpha: _isDark ? 0.3 : 0.1,
+                            ),
                             blurRadius: 8,
                             offset: const Offset(0, 2),
                           ),
@@ -838,8 +798,9 @@ class _RevenueScreenState extends State<RevenueScreen> {
                   child: Text(
                     period,
                     style: TextStyle(
-                      fontWeight:
-                          isSelected ? FontWeight.bold : FontWeight.normal,
+                      fontWeight: isSelected
+                          ? FontWeight.bold
+                          : FontWeight.normal,
                       color: isSelected
                           ? AppTheme.primary
                           : (_isDark ? Colors.white60 : Colors.grey[600]),
@@ -855,7 +816,7 @@ class _RevenueScreenState extends State<RevenueScreen> {
   }
 
   // ============================================================
-  // ✅ REVENUE STATS
+  // REVENUE STATS
   // ============================================================
   Widget _buildRevenueStats() {
     double revenue = 0.0;
@@ -863,11 +824,6 @@ class _RevenueScreenState extends State<RevenueScreen> {
     String periodLabel = '';
 
     switch (_selectedPeriod) {
-      case 'Today':
-        revenue = _todayRevenue;
-        appointments = _todayAppointments;
-        periodLabel = 'Today';
-        break;
       case 'Week':
         revenue = _weekRevenue;
         appointments = _weekAppointments;
@@ -878,176 +834,53 @@ class _RevenueScreenState extends State<RevenueScreen> {
         appointments = _monthAppointments;
         periodLabel = 'This Month';
         break;
-    }
-
-    return Card(
-      elevation: 3,
-      color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  periodLabel,
-                  style: TextStyle(
-                    fontSize: 14,
-                    color: _isDark ? Colors.white60 : Colors.grey[600],
-                  ),
-                ),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.green.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: Colors.green.withValues(alpha: 0.2),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.trending_up,
-                        size: 14,
-                        color: Colors.green,
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        '+$appointments',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: _isDark ? Colors.green[300] : Colors.green,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      _formatPrice(revenue),
-                      style: TextStyle(
-                        fontSize: 32,
-                        fontWeight: FontWeight.bold,
-                        color: _isDark ? Colors.white : AppTheme.primary,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-              '$appointments appointments completed',
-              style: TextStyle(
-                fontSize: 14,
-                color: _isDark ? Colors.white60 : Colors.grey[600],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  // ============================================================
-  // ✅ REVENUE CHART
-  // ============================================================
-  Widget _buildRevenueChart() {
-    List<Map<String, dynamic>> data = [];
-    String title = '';
-    String valueKey = '';
-    String labelKey = '';
-
-    switch (_selectedPeriod) {
       case 'Today':
-        data = _dailyRevenue;
-        title = 'Daily Revenue (Last 7 Days)';
-        valueKey = 'revenue';
-        labelKey = 'date';
-        break;
-      case 'Week':
-        data = _weeklyRevenue;
-        title = 'Weekly Revenue';
-        valueKey = 'revenue';
-        labelKey = 'week';
-        break;
-      case 'Month':
-        data = _monthlyRevenue;
-        title = 'Monthly Revenue';
-        valueKey = 'revenue';
-        labelKey = 'month';
-        break;
+      default:
+        revenue = _todayRevenue;
+        appointments = _todayAppointments;
+        periodLabel = 'Today';
     }
 
-    if (data.isEmpty) {
-      return Card(
-        elevation: 2,
-        color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
+    return _card(
+      elevation: 3,
+      child: Column(
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: AppTheme.primary.withValues(alpha: 0.1),
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(
-                      Icons.show_chart,
-                      color: _isDark ? Colors.white : AppTheme.primary,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Text(
-                    title,
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      color: _isDark ? Colors.white : Colors.black87,
-                    ),
-                  ),
-                ],
+              Text(
+                periodLabel,
+                style: TextStyle(
+                  fontSize: 14,
+                  color: _isDark ? Colors.white60 : Colors.grey[600],
+                ),
               ),
-              const SizedBox(height: 20),
               Container(
-                height: 150,
-                alignment: Alignment.center,
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.green.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: Colors.green.withValues(alpha: 0.2),
+                  ),
+                ),
+                child: Row(
                   children: [
-                    Icon(
-                      Icons.insert_chart_outlined,
-                      size: 48,
-                      color: _isDark ? Colors.white30 : Colors.grey[300],
+                    const Icon(
+                      Icons.trending_up,
+                      size: 14,
+                      color: Colors.green,
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(width: 4),
                     Text(
-                      'No revenue data available',
+                      '+$appointments',
                       style: TextStyle(
-                        color: _isDark ? Colors.white70 : Colors.grey[500],
+                        fontSize: 12,
+                        color: _isDark ? Colors.green[300] : Colors.green,
+                        fontWeight: FontWeight.w500,
                       ),
                     ),
                   ],
@@ -1055,217 +888,264 @@ class _RevenueScreenState extends State<RevenueScreen> {
               ),
             ],
           ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    _formatPrice(revenue),
+                    style: TextStyle(
+                      fontSize: 32,
+                      fontWeight: FontWeight.bold,
+                      color: _isDark ? Colors.white : AppTheme.primary,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '$appointments ${appointments == 1 ? 'appointment' : 'appointments'} completed',
+            style: TextStyle(
+              fontSize: 14,
+              color: _isDark ? Colors.white60 : Colors.grey[600],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ============================================================
+  // REVENUE CHART
+  // ============================================================
+  Widget _buildRevenueChart() {
+    List<Map<String, dynamic>> data;
+    String title;
+
+    switch (_selectedPeriod) {
+      case 'Week':
+        data = _weeklyRevenue;
+        title = 'Weekly Revenue (Last 8 Weeks)';
+        break;
+      case 'Month':
+        data = _monthlyRevenue;
+        title = 'Monthly Revenue (Last 12 Months)';
+        break;
+      case 'Today':
+      default:
+        data = _dailyRevenue;
+        title = 'Daily Revenue (Last 7 Days)';
+    }
+
+    final hasRevenue = data.any((e) => _asDouble(e['revenue']) > 0);
+
+    if (data.isEmpty || !hasRevenue) {
+      return _card(
+        child: Column(
+          children: [
+            _cardHeader(
+              Icons.show_chart,
+              _isDark ? Colors.white : AppTheme.primary,
+              title,
+            ),
+            const SizedBox(height: 20),
+            Container(
+              height: 150,
+              alignment: Alignment.center,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    Icons.insert_chart_outlined,
+                    size: 48,
+                    color: _isDark ? Colors.white30 : Colors.grey[300],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'No revenue data available',
+                    style: TextStyle(
+                      color: _isDark ? Colors.white70 : Colors.grey[500],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       );
     }
 
-    // ✅ maxValue as double
     double maxValue = data.fold<double>(0.0, (max, item) {
-      final val = (item[valueKey] as num?)?.toDouble() ?? 0.0;
+      final val = _asDouble(item['revenue']);
       return val > max ? val : max;
     });
     if (maxValue == 0) maxValue = 1.0;
     final chartMax = maxValue * 1.1; // 10% headroom
 
-    return Card(
-      elevation: 2,
-      color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: AppTheme.primary.withValues(alpha: 0.1),
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
-                    Icons.show_chart,
-                    color: _isDark ? Colors.white : AppTheme.primary,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    title,
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      color: _isDark ? Colors.white : Colors.black87,
-                    ),
-                  ),
-                ),
-                Text(
-                  '${data.length} entries',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: _isDark ? Colors.white70 : Colors.grey[500],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            SizedBox(
-              height: 200,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: data.map((item) {
-                  // ✅ Value as double
-                  final value = (item[valueKey] as num?)?.toDouble() ?? 0.0;
-                  final label = item[labelKey] as String? ?? '';
-                  final height = (value / chartMax) * 160;
+    final labelColor = _isDark ? Colors.white60 : Colors.grey[600];
 
-                  return Expanded(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        Text(
-                          _formatCompactPrice(value),
-                          style: TextStyle(
-                            fontSize: 10,
-                            color: _isDark ? Colors.white60 : Colors.grey[600],
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        const SizedBox(height: 4),
-                        Container(
-                          height: height,
-                          width: 20,
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              colors: [
-                                _isDark ? Colors.white : AppTheme.primary,
-                                _isDark
-                                    ? Colors.white60
-                                    : const Color(0xFFFF8A9F),
-                              ],
+    return _card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _cardHeader(
+            Icons.show_chart,
+            _isDark ? Colors.white : AppTheme.primary,
+            title,
+          ),
+          const SizedBox(height: 16),
+          SizedBox(
+            height: 200,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                const slotWidth = 44.0;
+                final needed = data.length * slotWidth;
+                final overflowing = needed > constraints.maxWidth;
+                final width = overflowing ? needed : constraints.maxWidth;
+
+                final chart = SizedBox(
+                  width: width,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: data.map((item) {
+                      final value = _asDouble(item['revenue']);
+                      final label = item['label']?.toString() ?? '';
+                      final height = (value / chartMax) * 150;
+
+                      return Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            Text(
+                              _formatCompactPrice(value),
+                              style: TextStyle(fontSize: 10, color: labelColor),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
+                            const SizedBox(height: 4),
+                            Container(
+                              height: height > 0 ? height : 2,
+                              width: 20,
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  colors: [
+                                    _isDark ? Colors.white : AppTheme.primary,
+                                    _isDark
+                                        ? Colors.white60
+                                        : const Color(0xFFFF8A9F),
+                                  ],
+                                ),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              _formatLabel(label),
+                              style: TextStyle(fontSize: 10, color: labelColor),
+                              maxLines: 1,
+                              overflow: TextOverflow.clip,
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: 4),
-                        Text(
-                          _formatLabel(label),
-                          style: TextStyle(
-                            fontSize: 10,
-                            color: _isDark ? Colors.white60 : Colors.grey[600],
-                          ),
-                        ),
-                      ],
-                    ),
+                      );
+                    }).toList(),
+                  ),
+                );
+
+                if (overflowing) {
+                  return SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: chart,
                   );
-                }).toList(),
-              ),
+                }
+                return chart;
+              },
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
 
+  /// 'yyyy-MM-dd' -> 'dd/MM', 'yyyy-MM' -> 'Jan'
   String _formatLabel(String label) {
-    try {
-      if (label.contains('-')) {
-        final parts = label.split('-');
-        if (parts.length == 3) {
-          return '${parts[2]}/${parts[1]}';
-        } else if (parts.length == 2) {
-          const months = [
-            'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-            'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-          ];
-          final month = int.parse(parts[1]) - 1;
-          return months[month];
-        }
-      }
-      return label;
-    } catch (e) {
-      return label;
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    final parts = label.split('-');
+    if (parts.length == 3) {
+      return '${parts[2]}/${parts[1]}';
     }
+    if (parts.length == 2) {
+      final m = int.tryParse(parts[1]);
+      if (m != null && m >= 1 && m <= 12) return months[m - 1];
+    }
+    return label;
   }
 
   // ============================================================
   // APPOINTMENTS STATS
   // ============================================================
   Widget _buildAppointmentsStats() {
-    return Card(
-      elevation: 2,
-      color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: Colors.blue.withValues(alpha: 0.1),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(
-                    Icons.calendar_month,
-                    color: Colors.blue,
-                  ),
+    return _card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _cardHeader(
+            Icons.calendar_month,
+            Colors.blue,
+            'Appointments Summary',
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: _buildStatItem(
+                  label: 'Today',
+                  value: '$_todayAppointments',
+                  color: Colors.blue,
                 ),
-                const SizedBox(width: 12),
-                Text(
-                  'Appointments Summary',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: _isDark ? Colors.white : Colors.black87,
-                  ),
+              ),
+              Expanded(
+                child: _buildStatItem(
+                  label: 'This Week',
+                  value: '$_weekAppointments',
+                  color: Colors.orange,
                 ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: _buildStatItem(
-                    label: 'Today',
-                    value: '$_todayAppointments',
-                    color: Colors.blue,
-                  ),
+              ),
+              Expanded(
+                child: _buildStatItem(
+                  label: 'This Month',
+                  value: '$_monthAppointments',
+                  color: Colors.green,
                 ),
-                Expanded(
-                  child: _buildStatItem(
-                    label: 'This Week',
-                    value: '$_weekAppointments',
-                    color: Colors.orange,
-                  ),
+              ),
+              Expanded(
+                child: _buildStatItem(
+                  label: 'Total',
+                  value: '$_totalAppointments',
+                  color: Colors.purple,
                 ),
-                Expanded(
-                  child: _buildStatItem(
-                    label: 'This Month',
-                    value: '$_monthAppointments',
-                    color: Colors.green,
-                  ),
-                ),
-                Expanded(
-                  child: _buildStatItem(
-                    label: 'Total',
-                    value: '$_totalAppointments',
-                    color: Colors.purple,
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -1292,65 +1172,35 @@ class _RevenueScreenState extends State<RevenueScreen> {
             fontSize: 12,
             color: _isDark ? Colors.white60 : Colors.grey[600],
           ),
+          textAlign: TextAlign.center,
         ),
       ],
     );
   }
 
   // ============================================================
-  // ✅ ADDITIONAL INFO
+  // ADDITIONAL INFO
   // ============================================================
   Widget _buildAdditionalInfo() {
-    return Card(
-      elevation: 2,
-      color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: Colors.purple.withValues(alpha: 0.1),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(
-                    Icons.info_outline,
-                    color: Colors.purple,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Text(
-                  'Revenue Summary',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: _isDark ? Colors.white : Colors.black87,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            _buildInfoRow('Total Revenue', _formatPrice(_totalRevenue)),
-            const Divider(),
-            _buildInfoRow('Total Appointments', '$_totalAppointments'),
-            const Divider(),
-            _buildInfoRow(
-              'Average per Appointment',
-              _totalAppointments > 0
-                  ? _formatPrice(_totalRevenue / _totalAppointments)
-                  : _formatPrice(0),
-            ),
-            const Divider(),
-            _buildInfoRow('Best Month', _getBestMonth()),
-          ],
-        ),
+    return _card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _cardHeader(Icons.info_outline, Colors.purple, 'Revenue Summary'),
+          const SizedBox(height: 16),
+          _buildInfoRow('Total Revenue', _formatPrice(_totalRevenue)),
+          const Divider(),
+          _buildInfoRow('Total Appointments', '$_totalAppointments'),
+          const Divider(),
+          _buildInfoRow(
+            'Average per Appointment',
+            _totalAppointments > 0
+                ? _formatPrice(_totalRevenue / _totalAppointments)
+                : _formatPrice(0),
+          ),
+          const Divider(),
+          _buildInfoRow('Best Month', _bestMonthText),
+        ],
       ),
     );
   }
@@ -1388,35 +1238,20 @@ class _RevenueScreenState extends State<RevenueScreen> {
       ),
     );
   }
+}
 
-  String _getBestMonth() {
-    if (_monthlyRevenue.isEmpty) return 'No data';
-
-    final best = _monthlyRevenue.reduce((a, b) {
-      // ✅ Compare as double
-      final aVal = (a['revenue'] as num?)?.toDouble() ?? 0.0;
-      final bVal = (b['revenue'] as num?)?.toDouble() ?? 0.0;
-      return aVal > bVal ? a : b;
-    });
-
-    final month = best['month'] as String? ?? '';
-    final revenue = (best['revenue'] as num?)?.toDouble() ?? 0.0;
-
-    if (month.isEmpty) return 'No data';
-
-    try {
-      const months = [
-        'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-        'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-      ];
-      final parts = month.split('-');
-      if (parts.length == 2) {
-        final monthNum = int.parse(parts[1]) - 1;
-        return '${months[monthNum]} ${parts[0]} (${_formatPrice(revenue)})';
-      }
-    } catch (e) {
-      return '$month (${_formatPrice(revenue)})';
-    }
-    return '$month (${_formatPrice(revenue)})';
-  }
+/// Computed numbers for the screen.
+class _RevenueResult {
+  double todayRevenue = 0.0;
+  double weekRevenue = 0.0;
+  double monthRevenue = 0.0;
+  double totalRevenue = 0.0;
+  int todayCount = 0;
+  int weekCount = 0;
+  int monthCount = 0;
+  int totalCount = 0;
+  final List<Map<String, dynamic>> daily = [];
+  final List<Map<String, dynamic>> weekly = [];
+  final List<Map<String, dynamic>> monthly = [];
+  String bestMonth = 'No data';
 }
