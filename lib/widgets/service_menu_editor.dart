@@ -50,7 +50,8 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
   List<Map<String, dynamic>> _genders = [];
   List<Map<String, dynamic>> _ageCategories = [];
 
-  // Suggestion sources. Category rows keep description/icon/color so picking
+  // Suggestion sources (_globalCategories = those of the salon's business
+  // types). Category rows keep description/icon/color so picking
   // a suggestion can auto-fill them.
   List<Map<String, dynamic>> _globalCategories = [];
   // Global age categories (name + default min/max) used for suggestions
@@ -130,6 +131,19 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
       'label': 'Wellness',
       'color': 0xFF9C27B0,
     },
+    {
+      'icon': Icons.checkroom,
+      'name': 'checkroom',
+      'label': 'Fashion',
+      'color': 0xFF795548,
+    },
+    {
+      'icon': Icons.camera_alt,
+      'name': 'camera_alt',
+      'label': 'Photo',
+      'color': 0xFF2196F3,
+    },
+    {'icon': Icons.mic, 'name': 'mic', 'label': 'Audio', 'color': 0xFF9C27B0},
   ];
 
   // ==================== CATEGORY COLOR OPTIONS ====================
@@ -168,10 +182,15 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
         ];
 
   // ==================== SUGGESTION GETTERS ====================
-  List<String> get _categorySuggestions => {
-    ..._globalCategories.map((c) => (c['display_name'] ?? '').toString()),
-    ..._categories.map((c) => (c['display_name'] ?? '').toString()),
-  }.where((n) => n.isNotEmpty).toList();
+  /// Categories of the salon's business types that are not added yet.
+  List<String> get _categorySuggestions {
+    String key(Object? n) => (n ?? '').toString().trim().toLowerCase();
+    final added = _categories.map((c) => key(c['display_name'])).toSet();
+    return _globalCategories
+        .map((c) => (c['display_name'] ?? '').toString())
+        .where((n) => n.isNotEmpty && !added.contains(key(n)))
+        .toList();
+  }
 
   List<String> get _serviceSuggestions => {
     for (final c in _categories)
@@ -179,7 +198,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
   }.where((n) => n.isNotEmpty).toList();
 
   /// Description / icon / colour stored for a suggested category name.
-  /// Global master list first, then the salon's own categories.
+  /// Business type suggestions first, then the salon's own categories.
   Map<String, dynamic>? _categoryDefaults(String name) {
     final key = name.trim().toLowerCase();
     for (final c in [..._globalCategories, ..._categories]) {
@@ -231,15 +250,28 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
       final response = await supabase
           .from('salons')
           .select(
-            'currency_code, review_status, review_note, business_types(code)',
+            'currency_code, review_status, review_note, business_type_ids',
           )
           .eq('id', widget.salonId)
           .single();
 
+      final typeIds = List<int>.from(
+        response['business_type_ids'] as List? ?? const [],
+      );
+      var needsReview = false;
+      if (typeIds.isNotEmpty) {
+        final rows = await supabase
+            .from('business_types')
+            .select('id')
+            .inFilter('id', typeIds)
+            .eq('requires_review', true);
+        needsReview = rows.isNotEmpty;
+      }
+
       if (!mounted) return;
       setState(() {
         _salonCurrencyCode = response['currency_code'] as String? ?? 'LKR';
-        _isSpa = (response['business_types'] as Map?)?['code'] == kSpaTypeCode;
+        _isSpa = needsReview;
         _reviewStatus = response['review_status'] as String? ?? 'approved';
         _reviewNote = response['review_note'] as String?;
       });
@@ -251,6 +283,46 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
   // ============================================
   // DATA LOADING
   // ============================================
+  /// Suggested categories of all business types this salon selected, in the
+  /// order the types were selected, without duplicates.
+  Future<List<Map<String, dynamic>>> _loadTypeCategories() async {
+    final salon = await supabase
+        .from('salons')
+        .select('business_type_ids')
+        .eq('id', widget.salonId)
+        .single();
+    final typeIds = List<int>.from(
+      salon['business_type_ids'] as List? ?? const [],
+    );
+    if (typeIds.isEmpty) return [];
+
+    final rows = List<Map<String, dynamic>>.from(
+      await supabase
+          .from('business_type_categories')
+          .select(
+            'business_type_id, display_order, '
+            'categories(display_name, description, icon_name, color, is_active)',
+          )
+          .inFilter('business_type_id', typeIds),
+    );
+    rows.sort((a, b) {
+      final byType = typeIds
+          .indexOf(a['business_type_id'] as int)
+          .compareTo(typeIds.indexOf(b['business_type_id'] as int));
+      return byType != 0
+          ? byType
+          : (a['display_order'] as int).compareTo(b['display_order'] as int);
+    });
+
+    final byName = <String, Map<String, dynamic>>{};
+    for (final row in rows) {
+      final c = row['categories'] as Map<String, dynamic>?;
+      if (c == null || c['is_active'] != true) continue;
+      byName.putIfAbsent(c['display_name'] as String, () => c);
+    }
+    return byName.values.toList();
+  }
+
   Future<void> _loadData({bool silent = false}) async {
     if (!mounted) return; // ✅ guard
     if (!silent) setState(() => _isLoadingData = true);
@@ -273,16 +345,12 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
           .eq('is_active', true)
           .order('display_order');
 
-      // Global suggestion lists (optional — ignore if the tables are missing)
+      // Suggestion lists (optional: the editor still works without them)
       List<Map<String, dynamic>> globalCategories = [];
       try {
-        final g = await supabase
-            .from('categories')
-            .select('display_name, description, icon_name, color')
-            .eq('is_active', true);
-        globalCategories = List<Map<String, dynamic>>.from(g);
+        globalCategories = await _loadTypeCategories();
       } catch (e) {
-        debugPrint('Could not load global categories: $e');
+        debugPrint('Could not load category suggestions: $e');
       }
 
       List<Map<String, dynamic>> globalAgeCategories = [];
@@ -306,7 +374,10 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
       // Load services for this salon
       final servicesResponse = await supabase
           .from('services')
-          .select('id, name, description, icon_name, category_id')
+          .select(
+            'id, name, description, icon_name, category_id, '
+            'review_status, review_note',
+          )
           .eq('salon_id', widget.salonId)
           .eq('is_active', true)
           .order('name');
@@ -387,6 +458,8 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
           'name': s['name'] ?? '',
           'description': s['description'] ?? '',
           'icon_name': s['icon_name'] ?? 'content_cut',
+          'review_status': s['review_status'] ?? 'approved',
+          'review_note': s['review_note'],
           'variants': variantsByService[s['id'] as int] ?? [],
           'from_db': true,
         });
@@ -595,13 +668,18 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
     ValueChanged<String>? onChanged,
     ValueChanged<String>? onPicked,
     int maxLength = 60,
+    bool showAllWhenEmpty = false,
   }) {
     return Autocomplete<String>(
       key: fieldKey,
       initialValue: TextEditingValue(text: controller.text),
       optionsBuilder: (TextEditingValue v) {
         final q = v.text.trim().toLowerCase();
-        if (q.isEmpty) return const Iterable<String>.empty();
+        if (q.isEmpty) {
+          return showAllWhenEmpty
+              ? suggestions
+              : const Iterable<String>.empty();
+        }
         return suggestions.where((o) {
           final l = o.toLowerCase();
           return l.contains(q);
@@ -796,6 +874,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                       _suggestField(
                         controller: nameController,
                         suggestions: _categorySuggestions,
+                        showAllWhenEmpty: editIndex == null,
                         label: 'Category Name *',
                         maxLength: _maxCategoryName,
                         hint: 'e.g., Hair, Nails, Spa',
@@ -2622,7 +2701,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
           'This will save ${_categories.length} categor${_categories.length == 1 ? 'y' : 'ies'}, '
           '$totalServices service${totalServices == 1 ? '' : 's'}, '
           'and $totalVariants variant${totalVariants == 1 ? '' : 's'} to the database.'
-          '${_isSpa && _reviewStatus == 'approved' ? '\n\nNote: if you add or rename a category or service, your listing is hidden until we approve it again.' : ''}',
+          '${_isSpa && _reviewStatus == 'approved' ? '\n\nNote: new or changed spa services (and services in your own custom categories) are shown to customers only after we approve them.' : ''}',
       confirmLabel: 'OK',
       confirmColor: AppTheme.primary,
     );
@@ -2885,6 +2964,11 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
 
       if (!mounted) return;
 
+      final waitingCount = _categories
+          .expand((c) => c['services'] as List)
+          .where((s) => s['review_status'] == 'pending')
+          .length;
+
       if (failedUpdates.isNotEmpty) {
         // The list you see now reflects the server's actual data — the
         // edits above never reached it, so nothing was lost, but nothing
@@ -2907,6 +2991,17 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
           title: 'Saved and sent for review',
           message:
               'Your services are saved. Customers can see and book your business after we approve it.',
+          isError: false,
+        );
+      } else if (waitingCount > 0) {
+        await showCustomAlert(
+          context: context,
+          title: 'Saved',
+          message:
+              '$waitingCount service${waitingCount == 1 ? ' is' : 's are'} '
+              'waiting for review. Customers can see '
+              '${waitingCount == 1 ? 'it' : 'them'} after we approve. '
+              'Your other services stay visible.',
           isError: false,
         );
       } else {
@@ -3222,6 +3317,35 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
   }
 
   // ── SERVICE BLOCK: UPPERCASE bold name + its variants ──
+  /// Shown under a service that customers cannot see yet.
+  Widget _buildServiceReviewNote(Map<String, dynamic> svc) {
+    final rejected = svc['review_status'] == 'rejected';
+    final note = (svc['review_note'] ?? '').toString().trim();
+    final color = rejected ? Colors.red : Colors.orange;
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 2),
+      child: Row(
+        children: [
+          Icon(
+            rejected ? Icons.block : Icons.hourglass_top,
+            size: 13,
+            color: color,
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: Text(
+              rejected
+                  ? 'Not approved${note.isEmpty ? '' : ': $note'}'
+                  : 'Waiting for review. Customers cannot see it yet.',
+              style: TextStyle(fontSize: 11, color: color),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildServiceBlock(int catIndex, int si) {
     final isDark = _isDark;
     final svc = (_categories[catIndex]['services'] as List)[si];
@@ -3277,6 +3401,8 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
               ),
             ],
           ),
+          if ((svc['review_status'] ?? 'approved') != 'approved')
+            _buildServiceReviewNote(svc),
           // Variants: start further to the right than the service
           Padding(
             padding: const EdgeInsets.only(left: 22, top: 2),

@@ -134,7 +134,8 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
   bool get _staffMode => widget.initialSalon?['staff_mode'] == true;
   int get _firstStep => _staffMode ? 1 : 0;
   Timer? _dupDebounce;
-  Timer? _clockTick; // greys out slots whose time passes while the screen is open
+  Timer?
+  _clockTick; // greys out slots whose time passes while the screen is open
   int _dupRequestId = 0; // ignores answers of an older duplicate check
 
   // Step 5: Time Slot (VIP)
@@ -1160,7 +1161,9 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
           .from('services')
           .select('id, name, description, is_active, category_id')
           .eq('salon_id', salonId)
-          .eq('is_active', true);
+          .eq('is_active', true)
+          // spa services that wait for review can not be booked
+          .eq('review_status', 'approved');
 
       if (!mounted || _selectedSalon?['id'] != startSalonId) return;
 
@@ -1174,7 +1177,11 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
 
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: const Text('This business has no services available yet.'),
+            content: Text(
+              _staffMode
+                  ? 'No bookable services yet. Spa services appear after review.'
+                  : 'This business has no services available yet.',
+            ),
             backgroundColor: Colors.orange.shade700,
             behavior: SnackBarBehavior.floating,
           ),
@@ -1229,7 +1236,9 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
         try {
           final categoriesResponse = await supabase
               .from('salon_categories')
-              .select('id, display_name, description, icon_name, color, display_order')
+              .select(
+                'id, display_name, description, icon_name, color, display_order',
+              )
               .inFilter('id', categoryIds);
 
           for (var cat in categoriesResponse) {
@@ -1313,8 +1322,9 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
           'category_name': categoryId != null
               ? (categoryMap[categoryId] ?? 'Other')
               : 'Other',
-          'category_description':
-              catMeta == null ? null : catMeta['description'],
+          'category_description': catMeta == null
+              ? null
+              : catMeta['description'],
           'category_icon': catMeta == null ? null : catMeta['icon_name'],
           'category_color': catMeta == null ? null : catMeta['color'],
           'category_order': categoryId == null
@@ -1479,11 +1489,17 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
 
   Future<void> _applyPreselectedServices() async {
     if (_preselectedServicesApplied) return;
-    _preselectedServicesApplied = true;
 
     final toApply = _preselectedServices;
     if (toApply == null || toApply.isEmpty) return;
-    if (_salonServices.isEmpty) return;
+    if (_salonServices.isEmpty) {
+      // not loaded (Retry applies them) or nothing can be booked
+      if (_servicesLoaded && _currentStep == 2) {
+        setState(() => _currentStep = 1);
+      }
+      return;
+    }
+    _preselectedServicesApplied = true;
 
     for (final item in toApply) {
       final sid = item['service_id'] is int
@@ -1519,6 +1535,14 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
     }
 
     await _autoApplyClaimedOffers();
+
+    // none of them can be booked: let the customer choose again
+    if (mounted && _selectedServices.isEmpty && _currentStep == 2) {
+      setState(() => _currentStep = 1);
+      _showInfoSnack(
+        'Those services are not available now. Please choose again.',
+      );
+    }
   }
 
   Future<void> _autoApplyClaimedOffers() async {
@@ -1812,9 +1836,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
     });
 
     bool stale() =>
-        !mounted ||
-        seq != _barberSeq ||
-        _selectedSalon?['id'] != salonId;
+        !mounted || seq != _barberSeq || _selectedSalon?['id'] != salonId;
 
     try {
       final user = supabase.auth.currentUser;
@@ -2133,13 +2155,14 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
 
       // unavailable parts of the day: same kind, touching / overlapping -> one block
       final List<Map<String, dynamic>> blocked = [];
-      final rawBlocked = ((data['blocked'] as List?) ?? const [])
-          .map((b) => Map<String, dynamic>.from(b as Map))
-          .toList()
-        ..sort(
-          (a, b) =>
-              (a['start_min'] as num).compareTo(b['start_min'] as num),
-        );
+      final rawBlocked =
+          ((data['blocked'] as List?) ?? const [])
+              .map((b) => Map<String, dynamic>.from(b as Map))
+              .toList()
+            ..sort(
+              (a, b) =>
+                  (a['start_min'] as num).compareTo(b['start_min'] as num),
+            );
       for (final b in rawBlocked) {
         final int bs = (b['start_min'] as num).toInt();
         final int be = (b['end_min'] as num).toInt();
@@ -2928,6 +2951,36 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
     );
   }
 
+  /// A selected service is waiting for review (changed while the customer
+  /// was booking): clear the selection and load the bookable services again.
+  Future<void> _recoverFromUnapprovedService() async {
+    if (!mounted) return;
+    setState(() {
+      _isBooking = false;
+      _currentStep = 1;
+      _selectedServices = [];
+      _serviceOffers.clear();
+      _availableOffersPerService.clear();
+      _userOfferChoice.clear();
+      _offerOptOut.clear();
+      _discountAmount = 0;
+      _originalTotalPrice = 0;
+      _finalTotalPrice = 0;
+      _selectedSlot = null;
+      _allTimeSlots = [];
+      _blockedParts = [];
+      _slotRequestId++;
+      _slotErrorMessage = null;
+      _slotErrorType = null;
+      _salonServices = [];
+      _servicesLoaded = false;
+    });
+    _showInfoSnack(
+      'One of the services is not available now. Please choose your services again.',
+    );
+    await _loadSalonServices();
+  }
+
   Future<void> _confirmBooking() async {
     if (!mounted) return;
     if (_isBooking) return; // a double tap must not book twice
@@ -3076,6 +3129,11 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
             salonId: _selectedSalon!['id'] as int,
             vip: true,
           );
+          return;
+        }
+
+        if (errorMessage.startsWith('SERVICE_NOT_APPROVED')) {
+          await _recoverFromUnapprovedService();
           return;
         }
 
@@ -3420,6 +3478,13 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
     return t.isEmpty ? fallback : t.substring(0, 1).toUpperCase();
   }
 
+  Future<void> _retryServices() async {
+    await _loadSalonServices();
+    if (!mounted || !_servicesLoaded) return;
+    await _applyPreselectedServices();
+    await _loadHolidays();
+  }
+
   Widget _buildServiceLoadError(bool isDark) {
     return Center(
       child: SingleChildScrollView(
@@ -3446,7 +3511,7 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
               onPressed: () {
                 setState(() => _serviceLoadFailed = false);
                 _loadSalonSettings().then((_) {
-                  if (mounted) _loadSalonServices();
+                  if (mounted) _retryServices();
                 });
               },
               icon: const Icon(Icons.refresh),
@@ -3714,75 +3779,76 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
         _handleBack();
       },
       child: Scaffold(
-      backgroundColor: isDark ? const Color(0xFF121212) : _bgLight,
-      appBar: AppBar(
-        title: Text(
-          'VIP Booking',
-          style: TextStyle(
-            fontSize: isMobile ? 18 : 20,
-            fontWeight: FontWeight.w600,
-            color: Colors.white,
+        backgroundColor: isDark ? const Color(0xFF121212) : _bgLight,
+        appBar: AppBar(
+          title: Text(
+            'VIP Booking',
+            style: TextStyle(
+              fontSize: isMobile ? 18 : 20,
+              fontWeight: FontWeight.w600,
+              color: Colors.white,
+            ),
           ),
-        ),
-        backgroundColor: AppTheme.primary,
-        foregroundColor: Colors.white,
-        elevation: 0,
-        centerTitle: _isWeb,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios, color: Colors.white),
-          onPressed: _handleBack,
-        ),
-        actions: [
-          if (_currentStep > _firstStep)
-            TextButton(
-              onPressed: _isBooking ? null : _confirmReset,
-              child: Text(
-                'Reset',
-                style: TextStyle(
-                  color: Colors.white.withValues(alpha: 0.9),
-                  fontSize: 14,
+          backgroundColor: AppTheme.primary,
+          foregroundColor: Colors.white,
+          elevation: 0,
+          centerTitle: _isWeb,
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back_ios, color: Colors.white),
+            onPressed: _handleBack,
+          ),
+          actions: [
+            if (_currentStep > _firstStep)
+              TextButton(
+                onPressed: _isBooking ? null : _confirmReset,
+                child: Text(
+                  'Reset',
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.9),
+                    fontSize: 14,
+                  ),
                 ),
               ),
-            ),
-        ],
-      ),
-      body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            if (constraints.maxWidth < 300) return const SizedBox.shrink();
+          ],
+        ),
+        body: SafeArea(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              if (constraints.maxWidth < 300) return const SizedBox.shrink();
 
-            final double safeHeight =
-                (constraints.maxHeight.isFinite && constraints.maxHeight >= 200)
-                ? constraints.maxHeight
-                : 600.0;
+              final double safeHeight =
+                  (constraints.maxHeight.isFinite &&
+                      constraints.maxHeight >= 200)
+                  ? constraints.maxHeight
+                  : 600.0;
 
-            return OverflowBox(
-              alignment: Alignment.topCenter,
-              minHeight: 0,
-              maxHeight: safeHeight,
-              child: SizedBox(
-                height: safeHeight,
-                child: _isWeb
-                    ? _buildWebLayout()
-                    : Column(
-                        children: [
-                          _buildStepIndicatorRow(
-                            isMobile,
-                            stepSize,
-                            iconSize,
-                            stepFontSize,
-                            connectorWidth,
-                            showLabels,
-                          ),
-                          Expanded(child: _buildContent()),
-                        ],
-                      ),
-              ),
-            );
-          },
+              return OverflowBox(
+                alignment: Alignment.topCenter,
+                minHeight: 0,
+                maxHeight: safeHeight,
+                child: SizedBox(
+                  height: safeHeight,
+                  child: _isWeb
+                      ? _buildWebLayout()
+                      : Column(
+                          children: [
+                            _buildStepIndicatorRow(
+                              isMobile,
+                              stepSize,
+                              iconSize,
+                              stepFontSize,
+                              connectorWidth,
+                              showLabels,
+                            ),
+                            Expanded(child: _buildContent()),
+                          ],
+                        ),
+                ),
+              );
+            },
+          ),
         ),
       ),
-    ),
     );
   }
 
@@ -5763,7 +5829,8 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                                 ),
                               ),
                               Text(
-                                _holidayNames[today] ?? 'The business is closed today',
+                                _holidayNames[today] ??
+                                    'The business is closed today',
                                 style: TextStyle(
                                   fontSize: 13,
                                   color: isDark
@@ -7117,146 +7184,159 @@ class _VIPBookingScreenState extends State<VIPBookingScreen> {
                           alignment: WrapAlignment.center,
                           spacing: 12,
                           runSpacing: 12,
-                          children: (<Map<String, dynamic>>[
-                            ...availableSlots,
-                            ..._blockedParts.map((b) => {...b, 'blocked': true}),
-                          ]..sort(
-                              (a, b) => (a['start_min'] as int).compareTo(
-                                b['start_min'] as int,
-                              ),
-                            )).map((slot) {
-                            if (slot['blocked'] == true) {
-                              final String kind = slot['kind'] as String;
-                              final String label = kind == 'passed'
-                                  ? 'Time passed'
-                                  : kind == 'break'
-                                  ? 'Break'
-                                  : kind == 'leave'
-                                  ? 'Not available'
-                                  : 'Booked';
-                              return Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 16,
-                                  vertical: 12,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: isDark
-                                      ? const Color(0xFF1E1E1E)
-                                      : Colors.grey.shade200,
-                                  borderRadius: BorderRadius.circular(25),
-                                  border: Border.all(
-                                    color: isDark
-                                        ? Colors.white12
-                                        : Colors.grey.shade300,
-                                  ),
-                                ),
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      '${_formatMin12(slot['start_min'] as int)} - ${_formatMin12(slot['end_min'] as int)}',
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        color: isDark
-                                            ? Colors.white38
-                                            : Colors.grey.shade500,
-                                        decoration: TextDecoration.lineThrough,
-                                      ),
+                          children:
+                              (<Map<String, dynamic>>[
+                                    ...availableSlots,
+                                    ..._blockedParts.map(
+                                      (b) => {...b, 'blocked': true},
                                     ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      label,
-                                      style: TextStyle(
-                                        fontSize: 10,
-                                        color: isDark
-                                            ? Colors.white38
-                                            : Colors.grey.shade500,
-                                      ),
+                                  ]..sort(
+                                    (a, b) => (a['start_min'] as int).compareTo(
+                                      b['start_min'] as int,
                                     ),
-                                  ],
-                                ),
-                              );
-                            }
-                            final isSelected =
-                                _selectedSlot != null &&
-                                _selectedSlot!['start_min'] ==
-                                    slot['start_min'];
-                            final displayTime = slot['start_time_display'];
-                            final displayEnd = slot['end_time_display'];
-                            // today: a start that has passed is shown disabled
-                            final nowSalon = _salonNow;
-                            final isPassed =
-                                _selectedDate != null &&
-                                DateUtils.isSameDay(
-                                  _selectedDate,
-                                  _todayDate,
-                                ) &&
-                                (slot['start_min'] as int) <
-                                    nowSalon.hour * 60 + nowSalon.minute;
-
-                            return ElevatedButton(
-                              onPressed: isPassed
-                                  ? null
-                                  : () => _selectSlot(slot),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: isSelected
-                                    ? AppTheme.primary
-                                    : (isDark
-                                          ? const Color(0xFF2A2A2A)
-                                          : Colors.white),
-                                foregroundColor: isSelected
-                                    ? Colors.white
-                                    : AppTheme.primary,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(25),
-                                  side: BorderSide(
-                                    color: isSelected
-                                        ? AppTheme.primary
-                                        : AppTheme.primary.withValues(
-                                            alpha: 0.5,
+                                  ))
+                                  .map((slot) {
+                                    if (slot['blocked'] == true) {
+                                      final String kind =
+                                          slot['kind'] as String;
+                                      final String label = kind == 'passed'
+                                          ? 'Time passed'
+                                          : kind == 'break'
+                                          ? 'Break'
+                                          : kind == 'leave'
+                                          ? 'Not available'
+                                          : 'Booked';
+                                      return Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 16,
+                                          vertical: 12,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: isDark
+                                              ? const Color(0xFF1E1E1E)
+                                              : Colors.grey.shade200,
+                                          borderRadius: BorderRadius.circular(
+                                            25,
                                           ),
-                                    width: 1.5,
-                                  ),
-                                ),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 16,
-                                  vertical: 12,
-                                ),
-                                elevation: isSelected ? 2 : 0,
-                              ),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    displayTime,
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: isSelected
-                                          ? FontWeight.bold
-                                          : FontWeight.w500,
-                                      color: isSelected
-                                          ? Colors.white
-                                          : (isDark
-                                                ? Colors.white
-                                                : Colors.black87),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    'until $displayEnd',
-                                    style: TextStyle(
-                                      fontSize: 10,
-                                      color: isSelected
-                                          ? Colors.white70
-                                          : AppTheme.primary.withValues(
-                                              alpha: 0.7,
+                                          border: Border.all(
+                                            color: isDark
+                                                ? Colors.white12
+                                                : Colors.grey.shade300,
+                                          ),
+                                        ),
+                                        child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Text(
+                                              '${_formatMin12(slot['start_min'] as int)} - ${_formatMin12(slot['end_min'] as int)}',
+                                              style: TextStyle(
+                                                fontSize: 13,
+                                                color: isDark
+                                                    ? Colors.white38
+                                                    : Colors.grey.shade500,
+                                                decoration:
+                                                    TextDecoration.lineThrough,
+                                              ),
                                             ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            );
-                          }).toList(),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              label,
+                                              style: TextStyle(
+                                                fontSize: 10,
+                                                color: isDark
+                                                    ? Colors.white38
+                                                    : Colors.grey.shade500,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                    }
+                                    final isSelected =
+                                        _selectedSlot != null &&
+                                        _selectedSlot!['start_min'] ==
+                                            slot['start_min'];
+                                    final displayTime =
+                                        slot['start_time_display'];
+                                    final displayEnd = slot['end_time_display'];
+                                    // today: a start that has passed is shown disabled
+                                    final nowSalon = _salonNow;
+                                    final isPassed =
+                                        _selectedDate != null &&
+                                        DateUtils.isSameDay(
+                                          _selectedDate,
+                                          _todayDate,
+                                        ) &&
+                                        (slot['start_min'] as int) <
+                                            nowSalon.hour * 60 +
+                                                nowSalon.minute;
+
+                                    return ElevatedButton(
+                                      onPressed: isPassed
+                                          ? null
+                                          : () => _selectSlot(slot),
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: isSelected
+                                            ? AppTheme.primary
+                                            : (isDark
+                                                  ? const Color(0xFF2A2A2A)
+                                                  : Colors.white),
+                                        foregroundColor: isSelected
+                                            ? Colors.white
+                                            : AppTheme.primary,
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(
+                                            25,
+                                          ),
+                                          side: BorderSide(
+                                            color: isSelected
+                                                ? AppTheme.primary
+                                                : AppTheme.primary.withValues(
+                                                    alpha: 0.5,
+                                                  ),
+                                            width: 1.5,
+                                          ),
+                                        ),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 16,
+                                          vertical: 12,
+                                        ),
+                                        elevation: isSelected ? 2 : 0,
+                                      ),
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            displayTime,
+                                            style: TextStyle(
+                                              fontSize: 14,
+                                              fontWeight: isSelected
+                                                  ? FontWeight.bold
+                                                  : FontWeight.w500,
+                                              color: isSelected
+                                                  ? Colors.white
+                                                  : (isDark
+                                                        ? Colors.white
+                                                        : Colors.black87),
+                                            ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            'until $displayEnd',
+                                            style: TextStyle(
+                                              fontSize: 10,
+                                              color: isSelected
+                                                  ? Colors.white70
+                                                  : AppTheme.primary.withValues(
+                                                      alpha: 0.7,
+                                                    ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  })
+                                  .toList(),
                         ),
                       ],
                     ],

@@ -167,33 +167,36 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
   // ==================== BACK BUTTON ====================
   bool _isDiscardDialogOpen = false;
 
-  // ==================== BUSINESS TYPE (loaded from DB) ====================
-  List<Map<String, dynamic>> _businessTypes = [];
-  int? _selectedBusinessTypeId;
+  // ==================== BUSINESS TYPES (loaded from DB) ====================
+  // business_categories → business_types. An owner can pick several types.
+  List<Map<String, dynamic>> _businessCategories = [];
+  List<Map<String, dynamic>> _businessTypes = []; // all types, flat
+  final List<int> _selectedTypeIds = []; // first one = main type
+  final Set<int> _expandedCategoryIds = {};
   bool _isLoadingBusinessTypes = true;
   bool _businessTypesLoadFailed = false;
 
   /// Business type is required, unless the list could not be loaded at all
   /// (then the owner is not blocked from creating the salon).
   bool get _isBusinessTypeValid =>
-      _businessTypes.isEmpty || _selectedBusinessTypeId != null;
+      _businessTypes.isEmpty || _selectedTypeIds.isNotEmpty;
 
   // ==================== SPA REVIEW ====================
   bool _nonSexualConfirmed = false;
   XFile? _licenceFile;
 
+  /// True when any selected type needs admin approval (spa / ayurveda).
   bool get _isSpaSelected => _businessTypes.any(
-    (t) => t['id'] == _selectedBusinessTypeId && t['code'] == kSpaTypeCode,
+    (t) => t['requires_review'] == true && _selectedTypeIds.contains(t['id']),
   );
 
-  String? get _selectedBusinessTypeName {
-    if (_selectedBusinessTypeId == null) return null;
-    for (final t in _businessTypes) {
-      if (t['id'] == _selectedBusinessTypeId) {
-        return t['display_name'] as String?;
-      }
-    }
-    return null;
+  String? get _selectedBusinessTypeNames {
+    final names = <String>[
+      for (final id in _selectedTypeIds)
+        for (final t in _businessTypes)
+          if (t['id'] == id) t['display_name'] as String,
+    ];
+    return names.isEmpty ? null : names.join(', ');
   }
 
   late bool _isWeb;
@@ -223,7 +226,7 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
         _mapUrlController.text.trim().isNotEmpty ||
         _latitude != null ||
         _longitude != null ||
-        _selectedBusinessTypeId != null ||
+        _selectedTypeIds.isNotEmpty ||
         _logoFile != null ||
         _logoWebBytes != null ||
         _coverFile != null ||
@@ -1632,20 +1635,42 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
 
     try {
       final data = await supabase
-          .from('business_types')
-          .select('id, code, display_name, icon_name')
+          .from('business_categories')
+          .select(
+            'id, display_name, icon_name, business_types('
+            'id, display_name, icon_name, requires_review, '
+            'display_order, is_active)',
+          )
           .eq('is_active', true)
           .order('display_order', ascending: true);
 
+      final categories = <Map<String, dynamic>>[];
+      final allTypes = <Map<String, dynamic>>[];
+      for (final row in List<Map<String, dynamic>>.from(data as List)) {
+        final types =
+            List<Map<String, dynamic>>.from(
+              row['business_types'] as List,
+            ).where((t) => t['is_active'] == true).toList()..sort(
+              (a, b) => (a['display_order'] as int).compareTo(
+                b['display_order'] as int,
+              ),
+            );
+        if (types.isEmpty) continue;
+        categories.add({...row, 'business_types': types});
+        allTypes.addAll(types);
+      }
+
       if (!mounted) return;
       setState(() {
-        _businessTypes = List<Map<String, dynamic>>.from(data as List);
+        _businessCategories = categories;
+        _businessTypes = allTypes;
         _isLoadingBusinessTypes = false;
       });
     } catch (e) {
       debugPrint('❌ Error loading business types: $e');
       if (!mounted) return;
       setState(() {
+        _businessCategories = [];
         _businessTypes = [];
         _isLoadingBusinessTypes = false;
         _businessTypesLoadFailed = true;
@@ -1690,9 +1715,131 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
         return Icons.school;
       case 'celebration':
         return Icons.celebration;
+      case 'visibility':
+        return Icons.visibility;
+      case 'eco':
+        return Icons.eco;
+      case 'mic':
+        return Icons.mic;
+      case 'car_repair':
+        return Icons.car_repair;
+      case 'directions_car':
+        return Icons.directions_car;
       default:
         return Icons.storefront;
     }
+  }
+
+  /// One business category: tap the name to open its business types.
+  Widget _buildCategoryTile(Map<String, dynamic> category) {
+    final isDark = _isDark;
+    final categoryId = category['id'] as int;
+    final types = category['business_types'] as List<Map<String, dynamic>>;
+    final expanded = _expandedCategoryIds.contains(categoryId);
+    final count = types.where((t) => _selectedTypeIds.contains(t['id'])).length;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF2A2A2A) : Colors.grey[50],
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: count > 0
+              ? AppTheme.primary
+              : (isDark ? Colors.grey[700]! : Colors.grey[300]!),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: () => setState(() {
+              if (!_expandedCategoryIds.remove(categoryId)) {
+                _expandedCategoryIds.add(categoryId);
+              }
+            }),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                children: [
+                  Icon(
+                    _businessTypeIcon(category['icon_name'] as String?),
+                    size: 20,
+                    color: AppTheme.primary,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      category['display_name'] as String,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: isDark ? Colors.white : Colors.black87,
+                      ),
+                    ),
+                  ),
+                  if (count > 0)
+                    Text(
+                      '$count selected',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppTheme.primary,
+                      ),
+                    ),
+                  Icon(
+                    expanded ? Icons.expand_less : Icons.expand_more,
+                    color: isDark ? Colors.white70 : Colors.grey[700],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (expanded)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: types.map(_buildTypeChip).toList(),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTypeChip(Map<String, dynamic> t) {
+    final isDark = _isDark;
+    final id = t['id'] as int;
+    final selected = _selectedTypeIds.contains(id);
+
+    return FilterChip(
+      avatar: Icon(
+        _businessTypeIcon(t['icon_name'] as String?),
+        size: 18,
+        color: selected ? Colors.white : AppTheme.primary,
+      ),
+      label: Text(t['display_name'] as String),
+      selected: selected,
+      showCheckmark: false,
+      selectedColor: AppTheme.primary,
+      backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
+      labelStyle: TextStyle(
+        fontSize: 13,
+        fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+        color: selected
+            ? Colors.white
+            : (isDark ? Colors.white : Colors.black87),
+      ),
+      onSelected: (value) => setState(() {
+        if (value) {
+          _selectedTypeIds.add(id);
+        } else {
+          _selectedTypeIds.remove(id);
+        }
+      }),
+    );
   }
 
   Widget _buildBusinessTypeSelector() {
@@ -1736,35 +1883,8 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
         ),
       );
     } else {
-      content = Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: _businessTypes.map((t) {
-          final id = t['id'] as int;
-          final selected = id == _selectedBusinessTypeId;
-          return ChoiceChip(
-            avatar: Icon(
-              _businessTypeIcon(t['icon_name'] as String?),
-              size: 18,
-              color: selected ? Colors.white : AppTheme.primary,
-            ),
-            label: Text(t['display_name'] as String),
-            selected: selected,
-            showCheckmark: false,
-            selectedColor: AppTheme.primary,
-            backgroundColor: isDark
-                ? const Color(0xFF2A2A2A)
-                : Colors.grey[100],
-            labelStyle: TextStyle(
-              fontSize: 13,
-              fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
-              color: selected
-                  ? Colors.white
-                  : (isDark ? Colors.white : Colors.black87),
-            ),
-            onSelected: (_) => setState(() => _selectedBusinessTypeId = id),
-          );
-        }).toList(),
+      content = Column(
+        children: [for (final c in _businessCategories) _buildCategoryTile(c)],
       );
     }
 
@@ -1774,7 +1894,7 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Business Type *',
+            'Business Type * (you can select more than one)',
             style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w600,
@@ -3924,7 +4044,7 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
         _buildReviewTile(
           icon: Icons.category,
           title: 'Business Type',
-          value: _selectedBusinessTypeName ?? 'Not set',
+          value: _selectedBusinessTypeNames ?? 'Not set',
           onEdit: () => _goToStep(0),
         ),
         _buildReviewTile(
@@ -4014,12 +4134,12 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
     }
 
     if (_isConfirmDialogOpen) return;
-    _isConfirmDialogOpen = true;    
+    _isConfirmDialogOpen = true;
 
     final confirmed = await showCustomAlert(
       context: context,
       title: "Create Business?",
-      message:'Do you want to create "${_nameController.text.trim()}"?',
+      message: 'Do you want to create "${_nameController.text.trim()}"?',
       isError: false,
       buttonText: "Create",
       buttonIcon: Icons.add_business,
@@ -4078,7 +4198,8 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
 
       final salonData = {
         'name': _nameController.text.trim(),
-        'business_type_id': _selectedBusinessTypeId,
+        // the database sets business_type_id from the first one
+        'business_type_ids': _selectedTypeIds,
         // address stays exactly as typed (same as before)
         'address': _nullIfEmpty(_addressController.text),
         // structured location (used for filters)

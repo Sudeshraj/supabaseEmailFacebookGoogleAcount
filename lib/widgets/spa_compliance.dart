@@ -2,10 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-/// Must match business_types.code in the database
+/// Must match business_types.code in the database. To know if a business
+/// needs review, use business_types.requires_review (spa and ayurveda).
 const String kSpaTypeCode = 'spa_wellness';
 
-/// Agreement checkbox + optional registration copy, shown only for spas
+/// Agreement checkbox + optional registration copy, shown when a selected
+/// business type needs review
 class SpaComplianceSection extends StatelessWidget {
   final bool confirmed;
   final ValueChanged<bool> onConfirmedChanged;
@@ -68,7 +70,7 @@ class SpaComplianceSection extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            'Spa registration / licence copy (optional, helps faster approval)',
+            'Spa / Ayurveda registration copy (optional, helps faster approval)',
             style: theme.textTheme.bodySmall,
           ),
           const SizedBox(height: 8),
@@ -85,9 +87,10 @@ class SpaComplianceSection extends StatelessWidget {
           Text(licenceText, style: theme.textTheme.bodySmall),
           const SizedBox(height: 8),
           Text(
-            'Spa listings are reviewed before customers can see them. '
-            'Changing the name, description, photos or services sends the '
-            'listing for review again.',
+            'Spa and Ayurveda services are reviewed before customers can see '
+            'them. If you offer only these, your whole listing is reviewed, '
+            'also after you change its name, description or photos. If you '
+            'offer other services too, those stay visible.',
             style: theme.textTheme.bodySmall,
           ),
         ],
@@ -169,6 +172,9 @@ String listingErrorMessage(Object e) {
     }
     if (e.message.contains('NON_SEXUAL_CONFIRMATION_REQUIRED')) {
       return 'Please tick the confirmation for spa businesses.';
+    }
+    if (e.message.startsWith('SERVICE_NOT_APPROVED')) {
+      return 'This service is waiting for review and can not be booked yet.';
     }
   }
   return 'Error: $e';

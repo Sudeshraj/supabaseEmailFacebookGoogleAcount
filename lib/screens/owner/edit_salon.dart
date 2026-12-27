@@ -52,7 +52,7 @@ import 'package:geolocator/geolocator.dart';
 //  - Phone: country code picker + number, saved in E.164 (+94771234567).
 //    An old local number (0771234567) is read using the business country.
 //  - Location: country, province, district, city (+ free text address).
-//  - Business type: loaded from the business_types table.
+//  - Business types: grouped by business_categories; several can be selected.
 //  - AppBar: [Cancel] [Save]
 //
 // WEB LAYOUT
@@ -210,15 +210,18 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
   bool _isConfirmDialogOpen = false;
 
   // ==================== BUSINESS TYPE (loaded from DB) ====================
-  List<Map<String, dynamic>> _businessTypes = [];
-  int? _selectedBusinessTypeId;
+  List<Map<String, dynamic>> _businessCategories = [];
+  List<Map<String, dynamic>> _businessTypes = []; // all types, flat
+  final List<int> _selectedTypeIds = []; // first one = main type
+  final Set<int> _expandedCategoryIds = {};
+  List<int> _savedTypeIds = []; // as stored in the database
   bool _isLoadingBusinessTypes = true;
   bool _businessTypesLoadFailed = false;
 
   /// Business type is required, unless the list could not be loaded at all
   /// (then the owner is not blocked from creating the salon).
   bool get _isBusinessTypeValid =>
-      _businessTypes.isEmpty || _selectedBusinessTypeId != null;
+      _businessTypes.isEmpty || _selectedTypeIds.isNotEmpty;
 
   // ==================== SPA REVIEW ====================
   bool _nonSexualConfirmed = false;
@@ -228,19 +231,27 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
   String? _licencePath;
   String? _confirmedAt;
 
+  /// True when any selected type needs admin approval (spa / ayurveda).
   bool get _isSpaSelected => _businessTypes.any(
-    (t) => t['id'] == _selectedBusinessTypeId && t['code'] == kSpaTypeCode,
+    (t) => t['requires_review'] == true && _selectedTypeIds.contains(t['id']),
   );
 
-  String? get _selectedBusinessTypeName {
-    if (_selectedBusinessTypeId == null) return null;
-    for (final t in _businessTypes) {
-      if (t['id'] == _selectedBusinessTypeId) {
-        return t['display_name'] as String?;
-      }
-    }
-    return null;
+  String? get _selectedBusinessTypeNames {
+    final names = <String>[
+      for (final id in _selectedTypeIds)
+        for (final t in _businessTypes)
+          if (t['id'] == id) t['display_name'] as String,
+    ];
+    return names.isEmpty ? null : names.join(', ');
   }
+
+  /// A spa type that is selected now but was not stored before this save.
+  bool get _spaTypeNewlyAdded => _businessTypes.any(
+    (t) =>
+        t['requires_review'] == true &&
+        _selectedTypeIds.contains(t['id']) &&
+        !_savedTypeIds.contains(t['id']),
+  );
 
   final supabase = Supabase.instance.client;
   final picker = ImagePicker();
@@ -269,7 +280,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
       _phoneIso,
       _emailController.text.trim(),
       _countryIso,
-      '${_selectedBusinessTypeId ?? ''}',
+      _selectedTypeIds.join(','),
       '$_nonSexualConfirmed',
       '${_licenceFile != null}',
       '${_latitude ?? ''}',
@@ -673,7 +684,12 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
     }
 
     // ✅ BUSINESS TYPE (selected id from DB)
-    _selectedBusinessTypeId = response['business_type_id'] as int?;
+    _savedTypeIds = List<int>.from(
+      response['business_type_ids'] as List? ?? const [],
+    );
+    _selectedTypeIds
+      ..clear()
+      ..addAll(_savedTypeIds);
 
     // ✅ SPA REVIEW
     _reviewStatus = response['review_status'] as String? ?? 'approved';
@@ -1634,7 +1650,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
 
       final updateData = {
         'name': _nameController.text.trim(),
-        'business_type_id': _selectedBusinessTypeId,
+        'business_type_ids': _selectedTypeIds,
         // address stays exactly as typed
         'address': _nullIfEmpty(_addressController.text),
         // structured location (used for filters)
@@ -1696,6 +1712,9 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
 
       final reviewLine = saved['review_status'] == 'pending'
           ? '\n\n⏳ Sent for review. Customers can see it after approval.'
+          : _spaTypeNewlyAdded
+          ? '\n\n⏳ Customers will see your spa services after we approve them. '
+                'Your other services stay visible.'
           : '';
 
       // ✅ Show success dialog (with image warning if uploads failed)
@@ -2494,7 +2513,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
               style: context.headlineMedium.copyWith(color: context.textColor),
             ),
             ListingStatusBanner(status: _reviewStatus, note: _reviewNote),
-            if (_selectedBusinessTypeName != null) ...[
+            if (_selectedBusinessTypeNames != null) ...[
               const SizedBox(height: 6),
               Container(
                 padding: const EdgeInsets.symmetric(
@@ -2506,7 +2525,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
                   borderRadius: BorderRadius.circular(20),
                 ),
                 child: Text(
-                  _selectedBusinessTypeName!,
+                  _selectedBusinessTypeNames!,
                   style: const TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -2849,7 +2868,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
         rows: [
           _ViewRow(
             label: 'Business Type',
-            value: _selectedBusinessTypeName ?? '—',
+            value: _selectedBusinessTypeNames ?? '—',
           ),
           _ViewRow(label: 'Country', value: '$_countryFlag $_countryName'),
           _ViewRow(
@@ -3682,20 +3701,42 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
 
     try {
       final data = await supabase
-          .from('business_types')
-          .select('id, code, display_name, icon_name')
+          .from('business_categories')
+          .select(
+            'id, display_name, icon_name, business_types('
+            'id, display_name, icon_name, requires_review, '
+            'display_order, is_active)',
+          )
           .eq('is_active', true)
           .order('display_order', ascending: true);
 
+      final categories = <Map<String, dynamic>>[];
+      final allTypes = <Map<String, dynamic>>[];
+      for (final row in List<Map<String, dynamic>>.from(data as List)) {
+        final types =
+            List<Map<String, dynamic>>.from(
+              row['business_types'] as List,
+            ).where((t) => t['is_active'] == true).toList()..sort(
+              (a, b) => (a['display_order'] as int).compareTo(
+                b['display_order'] as int,
+              ),
+            );
+        if (types.isEmpty) continue;
+        categories.add({...row, 'business_types': types});
+        allTypes.addAll(types);
+      }
+
       if (!mounted) return;
       setState(() {
-        _businessTypes = List<Map<String, dynamic>>.from(data as List);
+        _businessCategories = categories;
+        _businessTypes = allTypes;
         _isLoadingBusinessTypes = false;
       });
     } catch (e) {
       debugPrint('❌ Error loading business types: $e');
       if (!mounted) return;
       setState(() {
+        _businessCategories = [];
         _businessTypes = [];
         _isLoadingBusinessTypes = false;
         _businessTypesLoadFailed = true;
@@ -3740,9 +3781,131 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
         return Icons.school;
       case 'celebration':
         return Icons.celebration;
+      case 'visibility':
+        return Icons.visibility;
+      case 'eco':
+        return Icons.eco;
+      case 'mic':
+        return Icons.mic;
+      case 'car_repair':
+        return Icons.car_repair;
+      case 'directions_car':
+        return Icons.directions_car;
       default:
         return Icons.storefront;
     }
+  }
+
+  /// One business category: tap the name to open its business types.
+  Widget _buildCategoryTile(Map<String, dynamic> category) {
+    final isDark = _isDark;
+    final categoryId = category['id'] as int;
+    final types = category['business_types'] as List<Map<String, dynamic>>;
+    final expanded = _expandedCategoryIds.contains(categoryId);
+    final count = types.where((t) => _selectedTypeIds.contains(t['id'])).length;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF2A2A2A) : Colors.grey[50],
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: count > 0
+              ? AppTheme.primary
+              : (isDark ? Colors.grey[700]! : Colors.grey[300]!),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: () => setState(() {
+              if (!_expandedCategoryIds.remove(categoryId)) {
+                _expandedCategoryIds.add(categoryId);
+              }
+            }),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                children: [
+                  Icon(
+                    _businessTypeIcon(category['icon_name'] as String?),
+                    size: 20,
+                    color: AppTheme.primary,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      category['display_name'] as String,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: isDark ? Colors.white : Colors.black87,
+                      ),
+                    ),
+                  ),
+                  if (count > 0)
+                    Text(
+                      '$count selected',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppTheme.primary,
+                      ),
+                    ),
+                  Icon(
+                    expanded ? Icons.expand_less : Icons.expand_more,
+                    color: isDark ? Colors.white70 : Colors.grey[700],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (expanded)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: types.map(_buildTypeChip).toList(),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTypeChip(Map<String, dynamic> t) {
+    final isDark = _isDark;
+    final id = t['id'] as int;
+    final selected = _selectedTypeIds.contains(id);
+
+    return FilterChip(
+      avatar: Icon(
+        _businessTypeIcon(t['icon_name'] as String?),
+        size: 18,
+        color: selected ? Colors.white : AppTheme.primary,
+      ),
+      label: Text(t['display_name'] as String),
+      selected: selected,
+      showCheckmark: false,
+      selectedColor: AppTheme.primary,
+      backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
+      labelStyle: TextStyle(
+        fontSize: 13,
+        fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+        color: selected
+            ? Colors.white
+            : (isDark ? Colors.white : Colors.black87),
+      ),
+      onSelected: (value) => setState(() {
+        if (value) {
+          _selectedTypeIds.add(id);
+        } else {
+          _selectedTypeIds.remove(id);
+        }
+      }),
+    );
   }
 
   Widget _buildBusinessTypeSelector() {
@@ -3786,35 +3949,8 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
         ),
       );
     } else {
-      content = Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: _businessTypes.map((t) {
-          final id = t['id'] as int;
-          final selected = id == _selectedBusinessTypeId;
-          return ChoiceChip(
-            avatar: Icon(
-              _businessTypeIcon(t['icon_name'] as String?),
-              size: 18,
-              color: selected ? Colors.white : AppTheme.primary,
-            ),
-            label: Text(t['display_name'] as String),
-            selected: selected,
-            showCheckmark: false,
-            selectedColor: AppTheme.primary,
-            backgroundColor: isDark
-                ? const Color(0xFF2A2A2A)
-                : Colors.grey[100],
-            labelStyle: TextStyle(
-              fontSize: 13,
-              fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
-              color: selected
-                  ? Colors.white
-                  : (isDark ? Colors.white : Colors.black87),
-            ),
-            onSelected: (_) => setState(() => _selectedBusinessTypeId = id),
-          );
-        }).toList(),
+      content = Column(
+        children: [for (final c in _businessCategories) _buildCategoryTile(c)],
       );
     }
 
@@ -3824,7 +3960,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Business Type *',
+            'Business Type * (you can select more than one)',
             style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w600,
@@ -5328,7 +5464,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
         _buildReviewTile(
           icon: Icons.category,
           title: 'Business Type',
-          value: _selectedBusinessTypeName ?? 'Not set',
+          value: _selectedBusinessTypeNames ?? 'Not set',
           onEdit: () => _goToStep(0),
         ),
         _buildReviewTile(
