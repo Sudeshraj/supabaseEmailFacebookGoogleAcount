@@ -1246,9 +1246,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
         try {
           final categoriesResponse = await supabase
               .from('salon_categories')
-              .select(
-                'id, display_name, description, icon_name, color, display_order',
-              )
+              .select('id, display_name, description, icon_name, color, display_order')
               .inFilter('id', categoryIds);
 
           for (var cat in categoriesResponse) {
@@ -1332,9 +1330,8 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
           'category_name': categoryId != null
               ? (categoryMap[categoryId] ?? 'Other')
               : 'Other',
-          'category_description': catMeta == null
-              ? null
-              : catMeta['description'],
+          'category_description':
+              catMeta == null ? null : catMeta['description'],
           'category_icon': catMeta == null ? null : catMeta['icon_name'],
           'category_color': catMeta == null ? null : catMeta['color'],
           'category_order': categoryId == null
@@ -1542,9 +1539,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
     // none of them can be booked: let the customer choose again
     if (mounted && _selectedServices.isEmpty && _currentStep == 2) {
       setState(() => _currentStep = 1);
-      _showInfoSnack(
-        'Those services are not available now. Please choose again.',
-      );
+      _showInfoSnack('Those services are not available now. Please choose again.');
     }
   }
 
@@ -2091,7 +2086,9 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
         return;
       }
 
-      if (data['needs_travel_selector'] == true && !_travelChosen && isToday) {
+      if (data['needs_travel_selector'] == true &&
+          !_travelChosen &&
+          isToday) {
         setState(() {
           _showTravelTimeSelector = true;
           _isLoadingSlots = false;
@@ -4620,6 +4617,44 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
 
   IconData _treeIconFromName(String? name) {
     switch (name) {
+      case 'back_hand':
+        return Icons.back_hand;
+      case 'camera_alt':
+        return Icons.camera_alt;
+      case 'car_repair':
+        return Icons.car_repair;
+      case 'celebration':
+        return Icons.celebration;
+      case 'checkroom':
+        return Icons.checkroom;
+      case 'directions_car':
+        return Icons.directions_car;
+      case 'eco':
+        return Icons.eco;
+      case 'fitness_center':
+        return Icons.fitness_center;
+      case 'healing':
+        return Icons.healing;
+      case 'local_car_wash':
+        return Icons.local_car_wash;
+      case 'location_city':
+        return Icons.location_city;
+      case 'medical_services':
+        return Icons.medical_services;
+      case 'mic':
+        return Icons.mic;
+      case 'music_note':
+        return Icons.music_note;
+      case 'pets':
+        return Icons.pets;
+      case 'restaurant':
+        return Icons.restaurant;
+      case 'support_agent':
+        return Icons.support_agent;
+      case 'visibility':
+        return Icons.visibility;
+      case 'storefront':
+        return Icons.storefront;
       case 'content_cut':
         return Icons.content_cut;
       case 'face':
@@ -5128,297 +5163,295 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
       builder: (sheetContext) => StatefulBuilder(
         builder: (context, setSheetState) => DraggableScrollableSheet(
-          initialChildSize: 0.6,
-          minChildSize: 0.4,
-          maxChildSize: 0.9,
-          expand: false,
-          builder: (context, scrollController) {
-            return Container(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 40,
-                      height: 4,
-                      margin: const EdgeInsets.only(bottom: 16),
-                      decoration: BoxDecoration(
-                        color: isDark ? Colors.grey[700] : Colors.grey[300],
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                  ),
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: AppTheme.primary.withValues(alpha: 0.1),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Icon(
-                          Icons.checklist,
-                          color: AppTheme.primary,
-                          size: 24,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Selected Services',
-                              style: TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.bold,
-                                color: isDark ? Colors.white : Colors.black87,
-                              ),
-                            ),
-                            Text(
-                              '${_selectedServices.length} service${_selectedServices.length > 1 ? 's' : ''} selected',
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: isDark
-                                    ? Colors.white60
-                                    : Colors.grey[600],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (_selectedServices.isNotEmpty)
-                        TextButton(
-                          onPressed: () {
-                            setState(() {
-                              _selectedServices.clear();
-                              _serviceOffers.clear();
-                              _userOfferChoice.clear();
-                              _offerOptOut.clear();
-                              _recalculateTotals();
-                            });
-                            Navigator.pop(context);
-                          },
-                          child: Text(
-                            'Clear All',
-                            style: TextStyle(
-                              color: isDark ? Colors.red.shade300 : Colors.red,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  Expanded(
-                    child: _selectedServices.isEmpty
-                        ? Center(
-                            child: SingleChildScrollView(
-                              padding: const EdgeInsets.all(24),
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.shopping_cart_outlined,
-                                    size: 64,
-                                    color: isDark
-                                        ? Colors.white30
-                                        : Colors.grey[300],
-                                  ),
-                                  const SizedBox(height: 12),
-                                  Text(
-                                    'No services selected',
-                                    style: TextStyle(
-                                      fontSize: 16,
-                                      color: isDark
-                                          ? Colors.white60
-                                          : Colors.grey[500],
-                                    ),
-                                  ),
-                                  const SizedBox(height: 8),
-                                  Text(
-                                    'Tap on service variants to add',
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      color: isDark
-                                          ? Colors.white70
-                                          : Colors.grey[400],
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          )
-                        : ListView.separated(
-                            controller: scrollController,
-                            itemCount: _selectedServices.length,
-                            separatorBuilder: (context, index) =>
-                                const Divider(height: 1),
-                            itemBuilder: (context, index) {
-                              final service = _selectedServices[index];
-                              return _buildSelectedServiceItem(
-                                service,
-                                index,
-                                () => setSheetState(() {}),
-                              );
-                            },
-                          ),
-                  ),
-                  const SizedBox(height: 16),
-                  Container(
-                    padding: const EdgeInsets.all(16),
+        initialChildSize: 0.6,
+        minChildSize: 0.4,
+        maxChildSize: 0.9,
+        expand: false,
+        builder: (context, scrollController) {
+          return Container(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 16),
                     decoration: BoxDecoration(
-                      color: AppTheme.primary.withValues(alpha: 0.08),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: AppTheme.primary.withValues(alpha: 0.2),
+                      color: isDark ? Colors.grey[700] : Colors.grey[300],
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: AppTheme.primary.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Icon(
+                        Icons.checklist,
+                        color: AppTheme.primary,
+                        size: 24,
                       ),
                     ),
-                    child: Column(
-                      children: [
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Selected Services',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                              color: isDark ? Colors.white : Colors.black87,
+                            ),
+                          ),
+                          Text(
+                            '${_selectedServices.length} service${_selectedServices.length > 1 ? 's' : ''} selected',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: isDark ? Colors.white60 : Colors.grey[600],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (_selectedServices.isNotEmpty)
+                      TextButton(
+                        onPressed: () {
+                          setState(() {
+                            _selectedServices.clear();
+                            _serviceOffers.clear();
+                            _userOfferChoice.clear();
+                            _offerOptOut.clear();
+                            _recalculateTotals();
+                          });
+                          Navigator.pop(context);
+                        },
+                        child: Text(
+                          'Clear All',
+                          style: TextStyle(
+                            color: isDark ? Colors.red.shade300 : Colors.red,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Expanded(
+                  child: _selectedServices.isEmpty
+                      ? Center(
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.all(24),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.shopping_cart_outlined,
+                                  size: 64,
+                                  color: isDark
+                                      ? Colors.white30
+                                      : Colors.grey[300],
+                                ),
+                                const SizedBox(height: 12),
+                                Text(
+                                  'No services selected',
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    color: isDark
+                                        ? Colors.white60
+                                        : Colors.grey[500],
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  'Tap on service variants to add',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    color: isDark
+                                        ? Colors.white70
+                                        : Colors.grey[400],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                      : ListView.separated(
+                          controller: scrollController,
+                          itemCount: _selectedServices.length,
+                          separatorBuilder: (context, index) =>
+                              const Divider(height: 1),
+                          itemBuilder: (context, index) {
+                            final service = _selectedServices[index];
+                            return _buildSelectedServiceItem(
+                              service,
+                              index,
+                              () => setSheetState(() {}),
+                            );
+                          },
+                        ),
+                ),
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: AppTheme.primary.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: AppTheme.primary.withValues(alpha: 0.2),
+                    ),
+                  ),
+                  child: Column(
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            'Total Duration',
+                            style: TextStyle(
+                              fontSize: 14,
+                              color: isDark ? Colors.white60 : Colors.grey,
+                            ),
+                          ),
+                          Text(
+                            '${_calculateTotalDuration()} min',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                              color: AppTheme.primary,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      if (_discountAmount > 0) ...[
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
                             Text(
-                              'Total Duration',
+                              'Subtotal',
                               style: TextStyle(
                                 fontSize: 14,
                                 color: isDark ? Colors.white60 : Colors.grey,
                               ),
                             ),
                             Text(
-                              '${_calculateTotalDuration()} min',
+                              _formatPrice(_calculateTotalPrice()),
                               style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w600,
-                                color: AppTheme.primary,
+                                fontSize: 14,
+                                color: isDark ? Colors.white70 : Colors.grey,
                               ),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 8),
-                        if (_discountAmount > 0) ...[
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text(
-                                'Subtotal',
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  color: isDark ? Colors.white60 : Colors.grey,
-                                ),
-                              ),
-                              Text(
-                                _formatPrice(_calculateTotalPrice()),
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  color: isDark ? Colors.white70 : Colors.grey,
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 4),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Row(
-                                children: [
-                                  Icon(
-                                    Icons.local_offer,
-                                    size: 14,
-                                    color: isDark
-                                        ? Colors.green.shade300
-                                        : Colors.green.shade700,
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Text(
-                                    'Total Discount',
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      color: isDark
-                                          ? Colors.green.shade300
-                                          : Colors.green.shade700,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              Text(
-                                '− ${_formatPrice(_discountAmount)}',
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w500,
+                        const SizedBox(height: 4),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.local_offer,
+                                  size: 14,
                                   color: isDark
                                       ? Colors.green.shade300
                                       : Colors.green.shade700,
                                 ),
-                              ),
-                            ],
-                          ),
-                          const Divider(height: 16),
-                        ],
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(
-                              'Total Price',
-                              style: TextStyle(
-                                fontSize: 14,
-                                color: isDark ? Colors.white60 : Colors.grey,
-                              ),
-                            ),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.end,
-                              children: [
+                                const SizedBox(width: 6),
                                 Text(
-                                  _formatPrice(_getDisplayTotalPrice()),
+                                  'Total Discount',
                                   style: TextStyle(
-                                    fontSize: 18,
-                                    fontWeight: FontWeight.bold,
-                                    color: AppTheme.primary,
+                                    fontSize: 14,
+                                    color: isDark
+                                        ? Colors.green.shade300
+                                        : Colors.green.shade700,
                                   ),
                                 ),
-                                // ✅ NEW: approx user currency
-                                if (_showApprox)
-                                  Text(
-                                    '≈ ${_formatUserPrice(_getDisplayTotalPrice() * _exchangeRate!)}',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontStyle: FontStyle.italic,
-                                      color: isDark
-                                          ? Colors.white60
-                                          : Colors.grey[600],
-                                    ),
-                                  ),
                               ],
+                            ),
+                            Text(
+                              '− ${_formatPrice(_discountAmount)}',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w500,
+                                color: isDark
+                                    ? Colors.green.shade300
+                                    : Colors.green.shade700,
+                              ),
                             ),
                           ],
                         ),
+                        const Divider(height: 16),
                       ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton(
-                      onPressed: () => Navigator.pop(context),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppTheme.primary,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            'Total Price',
+                            style: TextStyle(
+                              fontSize: 14,
+                              color: isDark ? Colors.white60 : Colors.grey,
+                            ),
+                          ),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Text(
+                                _formatPrice(_getDisplayTotalPrice()),
+                                style: TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.bold,
+                                  color: AppTheme.primary,
+                                ),
+                              ),
+                              // ✅ NEW: approx user currency
+                              if (_showApprox)
+                                Text(
+                                  '≈ ${_formatUserPrice(_getDisplayTotalPrice() * _exchangeRate!)}',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontStyle: FontStyle.italic,
+                                    color: isDark
+                                        ? Colors.white60
+                                        : Colors.grey[600],
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
                       ),
-                      child: const Text('Close'),
-                    ),
+                    ],
                   ),
-                ],
-              ),
-            );
-          },
-        ),
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    onPressed: () => Navigator.pop(context),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppTheme.primary,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    child: const Text('Close'),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
       ),
     );
   }
@@ -5721,8 +5754,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
                                 ),
                               ),
                               Text(
-                                _holidayNames[today] ??
-                                    'The business is closed today',
+                                _holidayNames[today] ?? 'The business is closed today',
                                 style: TextStyle(
                                   fontSize: 13,
                                   color: isDark

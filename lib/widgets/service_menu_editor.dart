@@ -73,6 +73,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
 
   // ==================== SPA REVIEW ====================
   bool _isSpa = false;
+  Map<String, List<Map<String, dynamic>>> _suggestedServices = {};
   String _reviewStatus = 'approved';
   String? _reviewNote;
 
@@ -144,6 +145,96 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
       'color': 0xFF2196F3,
     },
     {'icon': Icons.mic, 'name': 'mic', 'label': 'Audio', 'color': 0xFF9C27B0},
+    {
+      'icon': Icons.back_hand,
+      'name': 'back_hand',
+      'label': 'Hand',
+      'color': 0xFF607D8B,
+    },
+    {
+      'icon': Icons.car_repair,
+      'name': 'car_repair',
+      'label': 'Vehicle',
+      'color': 0xFF607D8B,
+    },
+    {
+      'icon': Icons.celebration,
+      'name': 'celebration',
+      'label': 'Event',
+      'color': 0xFF607D8B,
+    },
+    {
+      'icon': Icons.directions_car,
+      'name': 'directions_car',
+      'label': 'Auto',
+      'color': 0xFF607D8B,
+    },
+    {
+      'icon': Icons.eco,
+      'name': 'eco',
+      'label': 'Ayurveda',
+      'color': 0xFF607D8B,
+    },
+    {
+      'icon': Icons.fitness_center,
+      'name': 'fitness_center',
+      'label': 'Fitness',
+      'color': 0xFF607D8B,
+    },
+    {
+      'icon': Icons.healing,
+      'name': 'healing',
+      'label': 'Therapy',
+      'color': 0xFF607D8B,
+    },
+    {
+      'icon': Icons.local_car_wash,
+      'name': 'local_car_wash',
+      'label': 'Car Wash',
+      'color': 0xFF607D8B,
+    },
+    {
+      'icon': Icons.location_city,
+      'name': 'location_city',
+      'label': 'Venue',
+      'color': 0xFF607D8B,
+    },
+    {
+      'icon': Icons.medical_services,
+      'name': 'medical_services',
+      'label': 'Medical',
+      'color': 0xFF607D8B,
+    },
+    {
+      'icon': Icons.music_note,
+      'name': 'music_note',
+      'label': 'Music',
+      'color': 0xFF607D8B,
+    },
+    {
+      'icon': Icons.pets,
+      'name': 'pets',
+      'label': 'Pets',
+      'color': 0xFF607D8B,
+    },
+    {
+      'icon': Icons.restaurant,
+      'name': 'restaurant',
+      'label': 'Food',
+      'color': 0xFF607D8B,
+    },
+    {
+      'icon': Icons.support_agent,
+      'name': 'support_agent',
+      'label': 'Advice',
+      'color': 0xFF607D8B,
+    },
+    {
+      'icon': Icons.visibility,
+      'name': 'visibility',
+      'label': 'Eye',
+      'color': 0xFF607D8B,
+    },
   ];
 
   // ==================== CATEGORY COLOR OPTIONS ====================
@@ -192,10 +283,46 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
         .toList();
   }
 
-  List<String> get _serviceSuggestions => {
-    for (final c in _categories)
-      for (final s in (c['services'] as List)) (s['name'] ?? '').toString(),
-  }.where((n) => n.isNotEmpty).toList();
+  /// Suggested names for one category, without the services already in it.
+  List<String> _serviceSuggestionsFor(Map<String, dynamic> category) {
+    String key(Object? n) => (n ?? '').toString().trim().toLowerCase();
+    final added = (category['services'] as List)
+        .map((s) => key(s['name']))
+        .toSet();
+    final known = _suggestedServices[key(category['display_name'])];
+    // a custom category: offer the names the salon already uses elsewhere
+    final names =
+        known?.map((s) => s['name'] as String) ??
+        [
+          for (final c in _categories)
+            for (final s in (c['services'] as List))
+              (s['name'] ?? '').toString(),
+        ];
+    return names
+        .toSet()
+        .where((n) => n.isNotEmpty && !added.contains(key(n)))
+        .toList();
+  }
+
+  /// category name (lower case) -> suggested services
+  Future<Map<String, List<Map<String, dynamic>>>>
+  _loadSuggestedServices() async {
+    final rows = await supabase
+        .from('category_service_suggestions')
+        .select('name, categories!inner(display_name)')
+        .order('display_order');
+    final map = <String, List<Map<String, dynamic>>>{};
+    for (final row in rows) {
+      final category = row['categories'] as Map<String, dynamic>;
+      map
+          .putIfAbsent(
+            category['display_name'].toString().trim().toLowerCase(),
+            () => [],
+          )
+          .add(row);
+    }
+    return map;
+  }
 
   /// Description / icon / colour stored for a suggested category name.
   /// Business type suggestions first, then the salon's own categories.
@@ -346,6 +473,12 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
           .order('display_order');
 
       // Suggestion lists (optional: the editor still works without them)
+      try {
+        _suggestedServices = await _loadSuggestedServices();
+      } catch (e) {
+        debugPrint('Could not load service suggestions: $e');
+      }
+
       List<Map<String, dynamic>> globalCategories = [];
       try {
         globalCategories = await _loadTypeCategories();
@@ -676,9 +809,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
       optionsBuilder: (TextEditingValue v) {
         final q = v.text.trim().toLowerCase();
         if (q.isEmpty) {
-          return showAllWhenEmpty
-              ? suggestions
-              : const Iterable<String>.empty();
+          return showAllWhenEmpty ? suggestions : const Iterable<String>.empty();
         }
         return suggestions.where((o) {
           final l = o.toLowerCase();
@@ -1223,7 +1354,8 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                     children: [
                       _suggestField(
                         controller: nameController,
-                        suggestions: _serviceSuggestions,
+                        suggestions: _serviceSuggestionsFor(category),
+                        showAllWhenEmpty: existing == null,
                         label: 'Service Name *',
                         maxLength: _maxServiceName,
                         hint: 'e.g., Hair Cut, Facial',

@@ -1648,13 +1648,14 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
       final allTypes = <Map<String, dynamic>>[];
       for (final row in List<Map<String, dynamic>>.from(data as List)) {
         final types =
-            List<Map<String, dynamic>>.from(
-              row['business_types'] as List,
-            ).where((t) => t['is_active'] == true).toList()..sort(
-              (a, b) => (a['display_order'] as int).compareTo(
-                b['display_order'] as int,
-              ),
-            );
+            List<Map<String, dynamic>>.from(row['business_types'] as List)
+                .where((t) => t['is_active'] == true)
+                .toList()
+              ..sort(
+                (a, b) => (a['display_order'] as int).compareTo(
+                  b['display_order'] as int,
+                ),
+              );
         if (types.isEmpty) continue;
         categories.add({...row, 'business_types': types});
         allTypes.addAll(types);
@@ -1681,6 +1682,20 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
   /// business_types.icon_name (text in DB) → Flutter icon
   IconData _businessTypeIcon(String? name) {
     switch (name) {
+      case 'healing':
+        return Icons.healing;
+      case 'location_city':
+        return Icons.location_city;
+      case 'medical_services':
+        return Icons.medical_services;
+      case 'music_note':
+        return Icons.music_note;
+      case 'restaurant':
+        return Icons.restaurant;
+      case 'support_agent':
+        return Icons.support_agent;
+      case 'storefront':
+        return Icons.storefront;
       case 'content_cut':
         return Icons.content_cut;
       case 'face_retouching_natural':
@@ -1736,7 +1751,9 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
     final categoryId = category['id'] as int;
     final types = category['business_types'] as List<Map<String, dynamic>>;
     final expanded = _expandedCategoryIds.contains(categoryId);
-    final count = types.where((t) => _selectedTypeIds.contains(t['id'])).length;
+    final count = types
+        .where((t) => _selectedTypeIds.contains(t['id']))
+        .length;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
@@ -1884,7 +1901,9 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
       );
     } else {
       content = Column(
-        children: [for (final c in _businessCategories) _buildCategoryTile(c)],
+        children: [
+          for (final c in _businessCategories) _buildCategoryTile(c),
+        ],
       );
     }
 
@@ -4134,12 +4153,12 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
     }
 
     if (_isConfirmDialogOpen) return;
-    _isConfirmDialogOpen = true;
+    _isConfirmDialogOpen = true;    
 
     final confirmed = await showCustomAlert(
       context: context,
       title: "Create Business?",
-      message: 'Do you want to create "${_nameController.text.trim()}"?',
+      message:'Do you want to create "${_nameController.text.trim()}"?',
       isError: false,
       buttonText: "Create",
       buttonIcon: Icons.add_business,
