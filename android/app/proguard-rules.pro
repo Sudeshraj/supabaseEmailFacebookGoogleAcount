@@ -1,67 +1,47 @@
-# ---------- Flutter ----------
--keep class io.flutter.app.** { *; }
--keep class io.flutter.plugin.**  { *; }
--keep class io.flutter.util.**  { *; }
--keep class io.flutter.view.**  { *; }
--keep class io.flutter.**  { *; }
--keep class io.flutter.plugins.**  { *; }
+# =====================================================================
+# NOTE: Broad "-keep class xxx.** { *; }" rules (androidx, gms, firebase,
+# io.flutter) obfuscation 0% wenna hethuwa. Ewa ayin kala.
+# Firebase / AndroidX / Flutter / WorkManager ewage own consumer rules
+# AAR eka ekka enawa. Meka thiyenne reflection use karana libraries walata.
+# =====================================================================
 
-# ---------- Firebase ----------
--keep class com.google.firebase.** { *; }
--keep class com.google.android.gms.** { *; }
--keep class com.google.firebase.messaging.** { *; }
--keep class com.google.firebase.iid.** { *; }
+# ---------- Flutter (Play Core deferred components not used) ----------
+-dontwarn com.google.android.play.core.**
 
-# ---------- WorkManager ----------
--keep class androidx.work.** { *; }
--keep class * extends androidx.work.Worker
+# ---------- PayHere SDK - DO NOT REMOVE ----------
+-keep class lk.payhere.** { *; }
+-dontwarn lk.payhere.**
 
-# ---------- Entry points ----------
--keepclasseswithmembers class * {
-    @androidx.annotation.Keep <methods>;
-}
-
-# ---------- Supabase ----------
--keep class com.supabase.** { *; }
--keep class com.postgrest.** { *; }
--keep class com.auth0.** { *; }
-
-# ---------- GSON ----------
--keep class com.google.gson.** { *; }
+# ---------- flutter_local_notifications (uses Gson reflection) ----------
+-keep class com.dexterous.** { *; }
 -keepattributes Signature
 -keepattributes *Annotation*
--keep class * implements com.google.gson.JsonSerializable { *; }
+-keep class * extends com.google.gson.reflect.TypeToken
+-keep,allowobfuscation,allowshrinking class com.google.gson.reflect.TypeToken
 -keepclassmembers class * {
     @com.google.gson.annotations.SerializedName <fields>;
 }
 
-# ---------- UCrop ----------
+# ---------- UCrop (image_cropper) ----------
 -keep class com.yalantis.ucrop.** { *; }
--keep class com.yalantis.ucrop.UCropFileProvider { *; }
 -dontwarn com.yalantis.ucrop.**
--keep class com.bumptech.glide.** { *; }
+
+# ---------- Glide (used by UCrop) ----------
+-keep public class * implements com.bumptech.glide.module.GlideModule
+-keep class * extends com.bumptech.glide.module.AppGlideModule { <init>(...); }
+-keep public enum com.bumptech.glide.load.ImageHeaderParser$** {
+    **[] $VALUES;
+    public *;
+}
+-keep class com.bumptech.glide.load.data.ParcelFileDescriptorRewinder$InternalRewinder {
+    *** rewind();
+}
 -dontwarn com.bumptech.glide.**
 
-# ---------- Parcelable ----------
--keepclassmembers class * implements android.os.Parcelable {
-    public static final android.os.Parcelable$Creator *;
+# ---------- Entry points marked with @Keep ----------
+-keepclasseswithmembers class * {
+    @androidx.annotation.Keep <methods>;
 }
-
-# ---------- Serializable ----------
--keepclassmembers class * implements java.io.Serializable {
-    static final long serialVersionUID;
-    private static final java.io.ObjectStreamField[] serialPersistentFields;
-    private void writeObject(java.io.ObjectOutputStream);
-    private void readObject(java.io.ObjectInputStream);
-    java.lang.Object writeReplace();
-    java.lang.Object readResolve();
-}
-
-# ---------- Local Notifications ----------
--keep class com.dexterous.** { *; }
-
-# ---------- Image Picker / AppCompat ----------
--keep class androidx.appcompat.app.** { *; }
 
 # ---------- Third party warnings ----------
 -dontwarn javax.annotation.**
@@ -72,48 +52,10 @@
 -dontwarn okio.**
 -dontwarn org.slf4j.**
 
-# ---------- AndroidX ----------
--keep class androidx.** { *; }
--keep public class * extends androidx.**
-
-# ---------- Kotlin ----------
--keep class kotlin.Metadata { *; }
-
-# ---------- Enum ----------
--keepclassmembers enum * {
-    public static **[] values();
-    public static ** valueOf(java.lang.String);
-}
-
-# ---------- Native ----------
--keepclasseswithmembernames class * {
-    native <methods>;
-}
-
-# ---------- Android components ----------
--keep public class * extends android.app.Activity
--keep public class * extends android.app.Service
--keep public class * extends android.content.BroadcastReceiver
--keep public class * extends android.content.ContentProvider
-
-# ---------- R classes ----------
--keep class **.R$* { *; }
--keep class **.R { *; }
-
 # ---------- Optimization ----------
 -optimizationpasses 5
--dontpreverify
--dontoptimize
--dontobfuscate
 
-# ---------- Debug ----------
--keepattributes SourceFile,LineNumberTable
--keepattributes *Annotation*, Signature, Exception
-
-# ---------- Play Core (deferred components not used) ----------
--dontwarn com.google.android.play.core.**
--keep class com.google.android.play.core.** { *; }
-
-# ---------- PayHere SDK - DO NOT REMOVE ----------
--keep class lk.payhere.** { *; }
--dontwarn lk.payhere.**
+# ---------- Crash report readability ----------
+# Line numbers rakagannawa, source file name eka hide karanawa.
+-keepattributes SourceFile,LineNumberTable,Exception
+-renamesourcefileattribute SourceFile

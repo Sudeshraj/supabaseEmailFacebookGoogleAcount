@@ -96,10 +96,11 @@
 
         <!-- ================================================================ -->
         <!-- 🔥 IMAGE CROPPER (image_cropper) -->
+        <!-- screenOrientation="portrait" removed: Android 16 ignores it on
+             large screens (tablets / foldables). -->
         <!-- ================================================================ -->
         <activity
             android:name="com.yalantis.ucrop.UCropActivity"
-            android:screenOrientation="portrait"
             android:theme="@style/Theme.AppCompat.Light.NoActionBar" />
 
         <!-- ================================================================ -->
@@ -140,11 +141,13 @@
 
         <!-- ================================================================ -->
         <!-- 🔥 MAIN ACTIVITY -->
+        <!-- screenOrientation="portrait" removed (Android 16 large screens).
+             Phones are kept portrait-only from Dart (main.dart,
+             _applyOrientationPolicy) based on screen size. -->
         <!-- ================================================================ -->
 
         <activity
             android:name=".MainActivity"
-            android:screenOrientation="portrait"
             android:exported="true"
             android:launchMode="singleTop"
             android:taskAffinity=""

@@ -373,6 +373,11 @@ Future<void> main() async {
 
     debugPrint('${DateTime.now()}: Initialization complete');
     runApp(MyApp());
+        // Run any notification tap that arrived before the router existed.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      NotificationService().flushPendingNavigation();
+    });
+    
   } catch (e, stackTrace) {
     debugPrint('CRITICAL ERROR: $e');
     debugPrint('Stack: $stackTrace');
@@ -1835,6 +1840,14 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   StreamSubscription<bool>? _networkSub;
   bool _offline = false;
 
+  // Large screen (tablet / foldable) = shortest side >= 600dp.
+  // Android 16 ignores orientation locks on these, so we only lock to
+  // portrait on phones and let large screens rotate freely.
+  static const double _largeScreenBreakpoint = 600;
+  // Max content width on tablets (mobile only; web is untouched).
+  static const double _maxContentWidth = 840;
+  bool? _isLargeScreen;
+
   // NOTE: the restore / reactivate dialogs were removed. That flow now
   // lives on the /account-restore-pending page (PendingRestoreScreen).
 
@@ -1868,6 +1881,27 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   void _onThemeChanged() {
     applySystemUIOverlayStyle(_resolveIsDark());
     setState(() {});
+  }
+
+  // Phones: portrait only. Tablets / foldables (inner screen): all
+  // orientations. Called from the MaterialApp builder, but the platform
+  // call only runs when the phone/tablet state actually changes
+  // (e.g. fold / unfold), never on every rebuild.
+  void _applyOrientationPolicy(BuildContext context) {
+    if (kIsWeb) return;
+
+    final shortestSide = MediaQuery.of(context).size.shortestSide;
+    final isLarge = shortestSide >= _largeScreenBreakpoint;
+    if (_isLargeScreen == isLarge) return;
+    _isLargeScreen = isLarge;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      SystemChrome.setPreferredOrientations(
+        isLarge
+            ? DeviceOrientation.values
+            : const [DeviceOrientation.portraitUp],
+      );
+    });
   }
 
   void _initNetworkMonitoring() {
@@ -1927,12 +1961,36 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
         themeMode: themeNotifier.currentTheme,
 
         builder: (context, child) {
+          _applyOrientationPolicy(context);
+
+          // ✅ EDGE-TO-EDGE: SafeArea for Android 16
+          // AbsorbPointer removed: a false "offline" used to make the
+          // whole app untouchable. Now only the banner shows.
+          final Widget content = SafeArea(
+            bottom: false,
+            child: child ?? const SizedBox(),
+          );
+
+          // Mobile / tablet: keep content in a centered column on wide
+          // screens so the UI does not stretch. Web keeps its own layout.
+          final Widget body = kIsWeb
+              ? content
+              : ColoredBox(
+                  color: Theme.of(context).scaffoldBackgroundColor,
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        maxWidth: _maxContentWidth,
+                      ),
+                      child: content,
+                    ),
+                  ),
+                );
+
           return Stack(
             children: [
-              // ✅ EDGE-TO-EDGE: SafeArea for Android 16
-              // AbsorbPointer removed: a false "offline" used to make the
-              // whole app untouchable. Now only the banner shows.
-              SafeArea(bottom: false, child: child ?? const SizedBox()),
+              body,
               if (_offline)
                 Positioned(
                   bottom: 0,

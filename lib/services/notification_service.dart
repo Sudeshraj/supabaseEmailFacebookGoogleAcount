@@ -21,6 +21,14 @@ class NotificationService {
   // Guards init() so listeners are never registered twice.
   bool _initialized = false;
 
+  // 🆕 True once flutter_local_notifications.initialize() has run in THIS
+  // isolate (the background isolate has its own instance of this class).
+  bool _localReady = false;
+
+  // 🆕 A navigation request that arrived before the router existed
+  // (cold start from a push). Flushed from main.dart.
+  String? _pendingPath;
+
   // ===============================================================
   // 🔥 REGISTRATION (firebase_messaging 17+)
   // ===============================================================
@@ -205,12 +213,40 @@ class NotificationService {
   // 🔥 MOBILE INIT
   // ===============================================================
 
+  // 🆕 UPDATED: also checks whether the app was launched by tapping a
+  // local notification.
   Future<void> _initMobileNotifications() async {
     await _initLocalNotifications();
+    await _handleLocalNotificationLaunch();
 
     if (isAndroid) {
       await _requestAndroidCriticalPermissions();
     }
+  }
+
+  // 🆕 NEW: App was terminated and the user tapped a LOCAL notification
+  // (shown by the background handler for data-only pushes). The plugin
+  // does not call onDidReceiveNotificationResponse for that, so read the
+  // launch details.
+  Future<void> _handleLocalNotificationLaunch() async {
+    try {
+      final details = await _localNotifications
+          .getNotificationAppLaunchDetails();
+      if (details?.didNotificationLaunchApp ?? false) {
+        final payload = details!.notificationResponse?.payload;
+        if (payload != null) {
+          _handleNavigation(payload);
+        }
+      }
+    } catch (e) {
+      debugPrint('⚠️ Launch details error: $e');
+    }
+  }
+
+  // 🆕 NEW: Safe to call from the background isolate before show().
+  Future<void> _ensureLocalNotificationsReady() async {
+    if (_localReady) return;
+    await _initLocalNotifications();
   }
 
   Future<void> _requestAndroidCriticalPermissions() async {
@@ -266,6 +302,9 @@ class NotificationService {
       if (isAndroid) {
         await _createAndroidNotificationChannel();
       }
+
+      // 🆕
+      _localReady = true;
     } catch (e) {
       debugPrint('❌ Local notifications init error: $e');
     }
@@ -2182,6 +2221,9 @@ class NotificationService {
     if (isWeb) return;
 
     try {
+      // 🆕 Background isolate: the plugin must be initialized here first.
+      await _ensureLocalNotificationsReady();
+
       RemoteNotification? notification = message.notification;
 
       // Falls back to title/body in the data payload for data-only
@@ -2294,8 +2336,9 @@ class NotificationService {
     }
   }
 
-  /// Navigates using the real GoRouter (set from main.dart).
-  /// Falls back to the navigator key context if the router isn't set.
+  /// 🆕 UPDATED: Navigates using the real GoRouter (set from main.dart).
+  /// If the router does not exist yet (cold start), the path is kept and
+  /// flushPendingNavigation() runs it once main.dart has created the router.
   void _go(String path) {
     final r = router;
     if (r != null) {
@@ -2306,8 +2349,19 @@ class NotificationService {
     if (ctx != null) {
       ctx.go(path);
     } else {
-      debugPrint('⚠️ No router available to navigate to $path');
+      _pendingPath = path;
+      debugPrint('⏳ Router not ready - navigation to $path is pending');
     }
+  }
+
+  /// 🆕 NEW: Call once from main.dart after the router has been created
+  /// and runApp() has been called.
+  void flushPendingNavigation() {
+    final path = _pendingPath;
+    final r = router;
+    if (path == null || r == null) return;
+    _pendingPath = null;
+    r.go(path);
   }
 
   // Every path below exists in main.dart's GoRouter route table.
