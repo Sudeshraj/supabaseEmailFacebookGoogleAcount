@@ -211,12 +211,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
       'label': 'Music',
       'color': 0xFF607D8B,
     },
-    {
-      'icon': Icons.pets,
-      'name': 'pets',
-      'label': 'Pets',
-      'color': 0xFF607D8B,
-    },
+    {'icon': Icons.pets, 'name': 'pets', 'label': 'Pets', 'color': 0xFF607D8B},
     {
       'icon': Icons.restaurant,
       'name': 'restaurant',
@@ -809,7 +804,9 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
       optionsBuilder: (TextEditingValue v) {
         final q = v.text.trim().toLowerCase();
         if (q.isEmpty) {
-          return showAllWhenEmpty ? suggestions : const Iterable<String>.empty();
+          return showAllWhenEmpty
+              ? suggestions
+              : const Iterable<String>.empty();
         }
         return suggestions.where((o) {
           final l = o.toLowerCase();
@@ -2833,7 +2830,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
           'This will save ${_categories.length} categor${_categories.length == 1 ? 'y' : 'ies'}, '
           '$totalServices service${totalServices == 1 ? '' : 's'}, '
           'and $totalVariants variant${totalVariants == 1 ? '' : 's'} to the database.'
-          '${_isSpa && _reviewStatus == 'approved' ? '\n\nNote: new or changed spa services (and services in your own custom categories) are shown to customers only after we approve them.' : ''}',
+          '${_isSpa && _reviewStatus == 'approved' ? '\n\nNote: new or changed spa / health services (and services in your own custom categories) are shown to customers only after we approve them.' : ''}',
       confirmLabel: 'OK',
       confirmColor: AppTheme.primary,
     );

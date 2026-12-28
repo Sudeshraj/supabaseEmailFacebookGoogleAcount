@@ -190,6 +190,14 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
     (t) => t['requires_review'] == true && _selectedTypeIds.contains(t['id']),
   );
 
+  /// Spa / Ayurveda types also need the "non-sexual services" confirmation.
+  bool get _needsConfirmation => _businessTypes.any(
+    (t) =>
+        t['requires_review'] == true &&
+        t['review_kind'] != 'health' &&
+        _selectedTypeIds.contains(t['id']),
+  );
+
   String? get _selectedBusinessTypeNames {
     final names = <String>[
       for (final id in _selectedTypeIds)
@@ -1180,7 +1188,7 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
       case 0:
         // Basic + Contact
         return _isBusinessTypeValid &&
-            (!_isSpaSelected || _nonSexualConfirmed) &&
+            (!_needsConfirmation || _nonSexualConfirmed) &&
             _nameController.text.trim().isNotEmpty &&
             _isPhoneValid &&
             _isEmailValid;
@@ -1198,7 +1206,7 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
   String _stepRequirementMessage(int step) {
     switch (step) {
       case 0:
-        if (_isSpaSelected && !_nonSexualConfirmed) {
+        if (_needsConfirmation && !_nonSexualConfirmed) {
           return 'Please tick the confirmation for spa businesses';
         }
         return 'Please select a business type and enter a business name (and a valid phone/email if provided)';
@@ -1638,7 +1646,7 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
           .from('business_categories')
           .select(
             'id, display_name, icon_name, business_types('
-            'id, display_name, icon_name, requires_review, '
+            'id, display_name, icon_name, requires_review, review_kind, '
             'display_order, is_active)',
           )
           .eq('is_active', true)
@@ -1648,14 +1656,13 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
       final allTypes = <Map<String, dynamic>>[];
       for (final row in List<Map<String, dynamic>>.from(data as List)) {
         final types =
-            List<Map<String, dynamic>>.from(row['business_types'] as List)
-                .where((t) => t['is_active'] == true)
-                .toList()
-              ..sort(
-                (a, b) => (a['display_order'] as int).compareTo(
-                  b['display_order'] as int,
-                ),
-              );
+            List<Map<String, dynamic>>.from(
+              row['business_types'] as List,
+            ).where((t) => t['is_active'] == true).toList()..sort(
+              (a, b) => (a['display_order'] as int).compareTo(
+                b['display_order'] as int,
+              ),
+            );
         if (types.isEmpty) continue;
         categories.add({...row, 'business_types': types});
         allTypes.addAll(types);
@@ -1751,9 +1758,7 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
     final categoryId = category['id'] as int;
     final types = category['business_types'] as List<Map<String, dynamic>>;
     final expanded = _expandedCategoryIds.contains(categoryId);
-    final count = types
-        .where((t) => _selectedTypeIds.contains(t['id']))
-        .length;
+    final count = types.where((t) => _selectedTypeIds.contains(t['id'])).length;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
@@ -1901,9 +1906,7 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
       );
     } else {
       content = Column(
-        children: [
-          for (final c in _businessCategories) _buildCategoryTile(c),
-        ],
+        children: [for (final c in _businessCategories) _buildCategoryTile(c)],
       );
     }
 
@@ -4153,12 +4156,12 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
     }
 
     if (_isConfirmDialogOpen) return;
-    _isConfirmDialogOpen = true;    
+    _isConfirmDialogOpen = true;
 
     final confirmed = await showCustomAlert(
       context: context,
       title: "Create Business?",
-      message:'Do you want to create "${_nameController.text.trim()}"?',
+      message: 'Do you want to create "${_nameController.text.trim()}"?',
       isError: false,
       buttonText: "Create",
       buttonIcon: Icons.add_business,
@@ -4248,7 +4251,7 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
         'currency_symbol': _salonCurrencySymbol,
         'extra_data': extraData,
         'is_active': true,
-        if (_isSpaSelected && _nonSexualConfirmed)
+        if (_needsConfirmation && _nonSexualConfirmed)
           // the database replaces this with its own time
           'non_sexual_confirmed_at': DateTime.now().toUtc().toIso8601String(),
       };
@@ -4434,6 +4437,7 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
                 if (_isSpaSelected) ...[
                   const SizedBox(height: 12),
                   SpaComplianceSection(
+                    showConfirmation: _needsConfirmation,
                     confirmed: _nonSexualConfirmed,
                     onConfirmedChanged: (v) =>
                         setState(() => _nonSexualConfirmed = v),

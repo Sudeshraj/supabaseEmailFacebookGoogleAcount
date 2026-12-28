@@ -6,9 +6,10 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 /// needs review, use business_types.requires_review (spa and ayurveda).
 const String kSpaTypeCode = 'spa_wellness';
 
-/// Agreement checkbox + optional registration copy, shown when a selected
-/// business type needs review
+/// Optional registration copy, shown when a selected business type needs
+/// review. Spa / Ayurveda also get the agreement checkbox.
 class SpaComplianceSection extends StatelessWidget {
+  final bool showConfirmation;
   final bool confirmed;
   final ValueChanged<bool> onConfirmedChanged;
   final XFile? licenceFile;
@@ -22,6 +23,7 @@ class SpaComplianceSection extends StatelessWidget {
     required this.licenceFile,
     required this.onLicencePicked,
     this.hasSavedLicence = false,
+    this.showConfirmation = true,
   });
 
   Future<void> _pick(BuildContext context) async {
@@ -59,18 +61,19 @@ class SpaComplianceSection extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          CheckboxListTile(
-            value: confirmed,
-            onChanged: (v) => onConfirmedChanged(v ?? false),
-            controlAffinity: ListTileControlAffinity.leading,
-            contentPadding: EdgeInsets.zero,
-            title: const Text(
-              'I confirm that my business offers only lawful, non-sexual services.',
+          if (showConfirmation)
+            CheckboxListTile(
+              value: confirmed,
+              onChanged: (v) => onConfirmedChanged(v ?? false),
+              controlAffinity: ListTileControlAffinity.leading,
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                'I confirm that my business offers only lawful, non-sexual services.',
+              ),
             ),
-          ),
           const SizedBox(height: 4),
           Text(
-            'Spa / Ayurveda registration copy (optional, helps faster approval)',
+            'Business registration copy (optional, helps faster approval)',
             style: theme.textTheme.bodySmall,
           ),
           const SizedBox(height: 8),
@@ -87,10 +90,10 @@ class SpaComplianceSection extends StatelessWidget {
           Text(licenceText, style: theme.textTheme.bodySmall),
           const SizedBox(height: 8),
           Text(
-            'Spa and Ayurveda services are reviewed before customers can see '
-            'them. If you offer only these, your whole listing is reviewed, '
-            'also after you change its name, description or photos. If you '
-            'offer other services too, those stay visible.',
+            'Spa, Ayurveda and health services are reviewed before customers '
+            'can see them. If you offer only these, your whole listing is '
+            'reviewed, also after you change its name, description or photos. '
+            'If you offer other services too, those stay visible.',
             style: theme.textTheme.bodySmall,
           ),
         ],

@@ -236,6 +236,14 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
     (t) => t['requires_review'] == true && _selectedTypeIds.contains(t['id']),
   );
 
+  /// Spa / Ayurveda types also need the "non-sexual services" confirmation.
+  bool get _needsConfirmation => _businessTypes.any(
+    (t) =>
+        t['requires_review'] == true &&
+        t['review_kind'] != 'health' &&
+        _selectedTypeIds.contains(t['id']),
+  );
+
   String? get _selectedBusinessTypeNames {
     final names = <String>[
       for (final id in _selectedTypeIds)
@@ -869,7 +877,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
     switch (step) {
       case 0:
         return _isBusinessTypeValid &&
-            (!_isSpaSelected || _nonSexualConfirmed) &&
+            (!_needsConfirmation || _nonSexualConfirmed) &&
             _mapUrlError == null &&
             _nameController.text.trim().isNotEmpty &&
             _cityController.text.trim().isNotEmpty &&
@@ -886,7 +894,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
   String _stepRequirementMessage(int step) {
     switch (step) {
       case 0:
-        if (_isSpaSelected && !_nonSexualConfirmed) {
+        if (_needsConfirmation && !_nonSexualConfirmed) {
           return 'Please tick the confirmation for spa businesses';
         }
         return 'Please select a business type, enter a business name and city (and a valid phone/email if provided)';
@@ -1682,7 +1690,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
         'currency_symbol': _salonCurrencySymbol,
         // (updated_at is set by the database trigger)
         'licence_path': ?newLicencePath,
-        if (_isSpaSelected && _nonSexualConfirmed && _confirmedAt == null)
+        if (_needsConfirmation && _nonSexualConfirmed && _confirmedAt == null)
           'non_sexual_confirmed_at': DateTime.now().toUtc().toIso8601String(),
       };
 
@@ -1713,7 +1721,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
       final reviewLine = saved['review_status'] == 'pending'
           ? '\n\n⏳ Sent for review. Customers can see it after approval.'
           : _spaTypeNewlyAdded
-          ? '\n\n⏳ Customers will see your spa services after we approve them. '
+          ? '\n\n⏳ Customers will see those services after we approve them. '
                 'Your other services stay visible.'
           : '';
 
@@ -3704,7 +3712,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
           .from('business_categories')
           .select(
             'id, display_name, icon_name, business_types('
-            'id, display_name, icon_name, requires_review, '
+            'id, display_name, icon_name, requires_review, review_kind, '
             'display_order, is_active)',
           )
           .eq('is_active', true)
@@ -3714,14 +3722,13 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
       final allTypes = <Map<String, dynamic>>[];
       for (final row in List<Map<String, dynamic>>.from(data as List)) {
         final types =
-            List<Map<String, dynamic>>.from(row['business_types'] as List)
-                .where((t) => t['is_active'] == true)
-                .toList()
-              ..sort(
-                (a, b) => (a['display_order'] as int).compareTo(
-                  b['display_order'] as int,
-                ),
-              );
+            List<Map<String, dynamic>>.from(
+              row['business_types'] as List,
+            ).where((t) => t['is_active'] == true).toList()..sort(
+              (a, b) => (a['display_order'] as int).compareTo(
+                b['display_order'] as int,
+              ),
+            );
         if (types.isEmpty) continue;
         categories.add({...row, 'business_types': types});
         allTypes.addAll(types);
@@ -3817,9 +3824,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
     final categoryId = category['id'] as int;
     final types = category['business_types'] as List<Map<String, dynamic>>;
     final expanded = _expandedCategoryIds.contains(categoryId);
-    final count = types
-        .where((t) => _selectedTypeIds.contains(t['id']))
-        .length;
+    final count = types.where((t) => _selectedTypeIds.contains(t['id'])).length;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
@@ -3967,9 +3972,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
       );
     } else {
       content = Column(
-        children: [
-          for (final c in _businessCategories) _buildCategoryTile(c),
-        ],
+        children: [for (final c in _businessCategories) _buildCategoryTile(c)],
       );
     }
 
@@ -5582,6 +5585,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
                 if (_isSpaSelected) ...[
                   const SizedBox(height: 12),
                   SpaComplianceSection(
+                    showConfirmation: _needsConfirmation,
                     confirmed: _nonSexualConfirmed,
                     onConfirmedChanged: (v) =>
                         setState(() => _nonSexualConfirmed = v),

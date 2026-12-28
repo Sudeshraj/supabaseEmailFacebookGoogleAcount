@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_application_1/observers/route_observers.dart';
+import 'package:flutter_application_1/screens/customer/salon_search_screen.dart';
 import 'package:flutter_application_1/screens/subscription/providers/customer_pro_provider.dart';
 import 'package:flutter_application_1/services/permission_manager.dart';
 import 'package:flutter_application_1/services/notification_service.dart';
@@ -2149,6 +2150,32 @@ class _CustomerDashboardState extends State<CustomerDashboard>
     }
   }
 
+  /// Search & filter screen. The text already typed is carried over.
+  Future<void> _openSearchFilters() async {
+    final query = _searchController.text.trim();
+    _searchFocusNode.unfocus();
+    _hideSearchResults();
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) =>
+            SalonSearchScreen(userTimezone: _userTimezone, initialQuery: query),
+      ),
+    );
+    if (mounted) _loadDashboardData();
+  }
+
+  Widget _buildFilterButton() {
+    return IconButton(
+      tooltip: 'Search & filter',
+      icon: const Icon(Icons.tune, color: AppTheme.primary),
+      style: IconButton.styleFrom(
+        backgroundColor: AppTheme.primary.withValues(alpha: 0.12),
+        fixedSize: const Size(48, 48),
+      ),
+      onPressed: _openSearchFilters,
+    );
+  }
+
   Future<void> _navigateToSalonProfile(Map<String, dynamic> salon) async {
     debugPrint('🎯 Navigating to salon profile: ${salon['name']}');
     await context.push('/customer/salon-profile', extra: salon);
@@ -3411,7 +3438,11 @@ class _CustomerDashboardState extends State<CustomerDashboard>
       ),
     );
 
-    if (!isClaimed && !isUsed && !isExpired && !isClaiming && claimBlock == null) {
+    if (!isClaimed &&
+        !isUsed &&
+        !isExpired &&
+        !isClaiming &&
+        claimBlock == null) {
       return ScaleTransition(scale: _pulseAnim, child: card);
     }
     return card;
@@ -3637,56 +3668,68 @@ class _CustomerDashboardState extends State<CustomerDashboard>
                   children: [
                     Container(
                       margin: const EdgeInsets.only(bottom: 20),
-                      child: CompositedTransformTarget(
-                        link: _searchLayerLink,
-                        child: Container(
-                          key: _searchFieldKey,
-                          decoration: BoxDecoration(
-                            color: context.isDarkMode
-                                ? Colors.white.withValues(alpha: 0.08)
-                                : Colors.grey.shade100,
-                            borderRadius: BorderRadius.circular(30),
-                            border: Border.all(color: context.dividerColor),
-                          ),
-                          child: TextField(
-                            controller: _searchController,
-                            focusNode: _searchFocusNode,
-                            style: TextStyle(color: context.textColor),
-                            decoration: InputDecoration(
-                              hintText: '🔍 Search for businesses...',
-                              hintStyle: TextStyle(
-                                color: context.secondaryTextColor,
-                              ),
-                              prefixIcon: Icon(
-                                Icons.search,
-                                color: context.secondaryTextColor,
-                              ),
-                              suffixIcon: _searchController.text.isNotEmpty
-                                  ? GestureDetector(
-                                      onTap: () {
-                                        _searchController.clear();
-                                        _hideSearchResults();
-                                      },
-                                      child: Icon(
-                                        Icons.close,
-                                        color: context.secondaryTextColor,
-                                      ),
-                                    )
-                                  : null,
-                              border: InputBorder.none,
-                              contentPadding: const EdgeInsets.symmetric(
-                                vertical: 14,
-                                horizontal: 8,
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: CompositedTransformTarget(
+                              link: _searchLayerLink,
+                              child: Container(
+                                key: _searchFieldKey,
+                                decoration: BoxDecoration(
+                                  color: context.isDarkMode
+                                      ? Colors.white.withValues(alpha: 0.08)
+                                      : Colors.grey.shade100,
+                                  borderRadius: BorderRadius.circular(30),
+                                  border: Border.all(
+                                    color: context.dividerColor,
+                                  ),
+                                ),
+                                child: TextField(
+                                  controller: _searchController,
+                                  focusNode: _searchFocusNode,
+                                  style: TextStyle(color: context.textColor),
+                                  decoration: InputDecoration(
+                                    hintText: '🔍 Search for businesses...',
+                                    hintStyle: TextStyle(
+                                      color: context.secondaryTextColor,
+                                    ),
+                                    prefixIcon: Icon(
+                                      Icons.search,
+                                      color: context.secondaryTextColor,
+                                    ),
+                                    suffixIcon:
+                                        _searchController.text.isNotEmpty
+                                        ? GestureDetector(
+                                            onTap: () {
+                                              _searchController.clear();
+                                              _hideSearchResults();
+                                            },
+                                            child: Icon(
+                                              Icons.close,
+                                              color: context.secondaryTextColor,
+                                            ),
+                                          )
+                                        : null,
+                                    border: InputBorder.none,
+                                    contentPadding: const EdgeInsets.symmetric(
+                                      vertical: 14,
+                                      horizontal: 8,
+                                    ),
+                                  ),
+                                  onTap: () {
+                                    final query = _searchController.text.trim();
+                                    if (query.isNotEmpty &&
+                                        _searchOverlay == null) {
+                                      _startSearch(query);
+                                    }
+                                  },
+                                ),
                               ),
                             ),
-                            onTap: () {
-                              final query = _searchController.text.trim();
-                              if (query.isNotEmpty && _searchOverlay == null) {
-                                _startSearch(query);
-                              }
-                            },
                           ),
-                        ),
+                          const SizedBox(width: 8),
+                          _buildFilterButton(),
+                        ],
                       ),
                     ),
                     _buildDashboardContent(),
@@ -3706,51 +3749,61 @@ class _CustomerDashboardState extends State<CustomerDashboard>
         Container(
           color: context.backgroundColor,
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-          child: CompositedTransformTarget(
-            link: _searchLayerLink,
-            child: Container(
-              key: _searchFieldKey,
-              decoration: BoxDecoration(
-                color: context.isDarkMode
-                    ? Colors.white.withValues(alpha: 0.08)
-                    : Colors.grey.shade100,
-                borderRadius: BorderRadius.circular(30),
-                border: Border.all(color: context.dividerColor),
-              ),
-              child: TextField(
-                controller: _searchController,
-                focusNode: _searchFocusNode,
-                style: TextStyle(color: context.textColor),
-                decoration: InputDecoration(
-                  hintText: '🔍 Search for businesses...',
-                  hintStyle: TextStyle(color: context.secondaryTextColor),
-                  prefixIcon: Icon(
-                    Icons.search,
-                    color: context.secondaryTextColor,
+          child: Row(
+            children: [
+              Expanded(
+                child: CompositedTransformTarget(
+                  link: _searchLayerLink,
+                  child: Container(
+                    key: _searchFieldKey,
+                    decoration: BoxDecoration(
+                      color: context.isDarkMode
+                          ? Colors.white.withValues(alpha: 0.08)
+                          : Colors.grey.shade100,
+                      borderRadius: BorderRadius.circular(30),
+                      border: Border.all(color: context.dividerColor),
+                    ),
+                    child: TextField(
+                      controller: _searchController,
+                      focusNode: _searchFocusNode,
+                      style: TextStyle(color: context.textColor),
+                      decoration: InputDecoration(
+                        hintText: '🔍 Search for businesses...',
+                        hintStyle: TextStyle(color: context.secondaryTextColor),
+                        prefixIcon: Icon(
+                          Icons.search,
+                          color: context.secondaryTextColor,
+                        ),
+                        suffixIcon: _searchController.text.isNotEmpty
+                            ? GestureDetector(
+                                onTap: () {
+                                  _searchController.clear();
+                                  _hideSearchResults();
+                                },
+                                child: Icon(
+                                  Icons.close,
+                                  color: context.secondaryTextColor,
+                                ),
+                              )
+                            : null,
+                        border: InputBorder.none,
+                        contentPadding: const EdgeInsets.symmetric(
+                          vertical: 12,
+                        ),
+                      ),
+                      onTap: () {
+                        final query = _searchController.text.trim();
+                        if (query.isNotEmpty && _searchOverlay == null) {
+                          _startSearch(query);
+                        }
+                      },
+                    ),
                   ),
-                  suffixIcon: _searchController.text.isNotEmpty
-                      ? GestureDetector(
-                          onTap: () {
-                            _searchController.clear();
-                            _hideSearchResults();
-                          },
-                          child: Icon(
-                            Icons.close,
-                            color: context.secondaryTextColor,
-                          ),
-                        )
-                      : null,
-                  border: InputBorder.none,
-                  contentPadding: const EdgeInsets.symmetric(vertical: 12),
                 ),
-                onTap: () {
-                  final query = _searchController.text.trim();
-                  if (query.isNotEmpty && _searchOverlay == null) {
-                    _startSearch(query);
-                  }
-                },
               ),
-            ),
+              const SizedBox(width: 8),
+              _buildFilterButton(),
+            ],
           ),
         ),
         Expanded(
