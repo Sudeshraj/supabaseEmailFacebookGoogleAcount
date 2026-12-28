@@ -68,6 +68,7 @@ import 'package:flutter_application_1/extensions/context_extensions.dart';
 import 'package:flutter_application_1/services/notification_service.dart';
 import 'package:flutter_application_1/services/timezone_service.dart';
 import 'package:flutter_application_1/utils/app_version.dart';
+import 'package:flutter_application_1/widgets/app_update_gate.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
@@ -1988,20 +1989,22 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
                   ),
                 );
 
-          return Stack(
-            children: [
-              body,
-              if (_offline)
-                Positioned(
-                  bottom: 0,
-                  left: 0,
-                  right: 0,
-                  child: SafeArea(
-                    top: false,
-                    child: NetworkBanner(offline: _offline),
+          return AppUpdateGate(
+            child: Stack(
+              children: [
+                body,
+                if (_offline)
+                  Positioned(
+                    bottom: 0,
+                    left: 0,
+                    right: 0,
+                    child: SafeArea(
+                      top: false,
+                      child: NetworkBanner(offline: _offline),
+                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
           );
         },
       ),
