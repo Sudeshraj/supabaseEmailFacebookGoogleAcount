@@ -29,6 +29,7 @@ import 'customer_pro_history_screen.dart';
 //     cards are side by side, or one under the other on narrow screens.
 //   • The plan that has a discount (yearly) pulses and glows, like the
 //     target card of the owner subscription screen.
+//   • Pro benefits: VIP booking, double points, NO ADS, Pro badge.
 // The membership belongs to the CUSTOMER role only. It never changes the
 // owner subscription of the same account, and vice versa.
 // ============================================================
@@ -343,7 +344,8 @@ class _CustomerProScreenState extends State<CustomerProScreen>
         setState(() => _processing = false);
         context.read<CustomerProProvider>().refresh();
         _showSuccessDialog(
-          'Your Pro membership is active. VIP booking and double points are on.',
+          'Your Pro membership is active. VIP booking and double points are '
+          'on, and ads are removed.',
         );
         break;
       case PlayEventType.pending:
@@ -430,7 +432,8 @@ class _CustomerProScreenState extends State<CustomerProScreen>
           (status?.expiresAt != null && status!.expiresAt!.isAfter(before));
       if (provider.isPro && extended) {
         _showSuccessDialog(
-          'Payment successful. Your Pro membership is active!',
+          'Payment successful. Your Pro membership is active and ads are '
+          'removed!',
         );
         return;
       }
@@ -661,6 +664,12 @@ class _CustomerProScreenState extends State<CustomerProScreen>
             Icons.stars,
             'Double loyalty points',
             'Earn 2x points on every completed booking',
+          ),
+          const Divider(height: 1),
+          row(
+            Icons.block,
+            'No ads',
+            'Enjoy the app without any ads while you are Pro',
           ),
           const Divider(height: 1),
           row(

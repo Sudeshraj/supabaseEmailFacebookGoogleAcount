@@ -773,84 +773,105 @@ class _OwnerDashboardState extends State<OwnerDashboard>
   // ✅ SALON SELECTOR CHIP
   // ============================================================
 
+  // ============================================================
+  // ✅ SALON SELECTOR CHIP
+  //  - Logo + name tap  -> Edit Business screen
+  //  - Arrow (▼) tap    -> Switch business (only with 2+ businesses)
+  // ============================================================
+
   Widget _buildSalonSelectorChip() {
     if (_ownerSalons.isEmpty) return const SizedBox.shrink();
 
     final isDark = context.isDarkMode;
     final hasMultipleSalons = _ownerSalons.length > 1;
+    final nameColor = hasMultipleSalons
+        ? AppTheme.primary
+        : (isDark ? Colors.white : Colors.black87);
 
-    if (!hasMultipleSalons) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _buildSalonLogo(),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                _selectedSalonName ?? 'Business',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: isDark ? Colors.white : Colors.black87,
+    // ✅ Logo + name -> edit salon
+    final editTarget = Tooltip(
+      message: 'Edit Business',
+      child: InkWell(
+        customBorder: const StadiumBorder(),
+        onTap: _isSwitchingSalon ? null : _navigateToEditSalon,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(4, 4, 10, 4),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _buildSalonLogo(),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  _selectedSalonName ?? 'Business',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: hasMultipleSalons ? 13 : 14,
+                    fontWeight: FontWeight.w600,
+                    color: nameColor,
+                  ),
                 ),
               ),
-            ),
-          ],
+              const SizedBox(width: 6),
+              const Icon(
+                Icons.edit_outlined,
+                size: 14,
+                color: AppTheme.primary,
+              ),
+            ],
+          ),
         ),
-      );
-    }
+      ),
+    );
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: Center(
         child: ConstrainedBox(
           constraints: BoxConstraints(
-            maxWidth: MediaQuery.sizeOf(context).width * 0.7,
+            maxWidth: MediaQuery.sizeOf(context).width * 0.85,
           ),
-          child: GestureDetector(
-            onTap: _showSalonSelectorDialog,
-            child: Container(
-              padding: const EdgeInsets.fromLTRB(4, 4, 10, 4),
-              decoration: BoxDecoration(
-                color: isDark
-                    ? AppTheme.primary.withValues(alpha: 0.15)
-                    : AppTheme.primary.withValues(alpha: 0.08),
-                borderRadius: BorderRadius.circular(99),
-                border: Border.all(
-                  color: AppTheme.primary.withValues(alpha: 0.3),
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _buildSalonLogo(),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      _selectedSalonName ?? 'Business',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: AppTheme.primary,
+          child: Material(
+            color: hasMultipleSalons
+                ? AppTheme.primary.withValues(alpha: isDark ? 0.15 : 0.08)
+                : Colors.transparent,
+            shape: StadiumBorder(
+              side: hasMultipleSalons
+                  ? BorderSide(color: AppTheme.primary.withValues(alpha: 0.3))
+                  : BorderSide.none,
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(child: editTarget),
+
+                // ✅ Separate arrow button -> switch salon
+                if (hasMultipleSalons) ...[
+                  Container(
+                    width: 1,
+                    height: 24,
+                    color: AppTheme.primary.withValues(alpha: 0.3),
+                  ),
+                  Tooltip(
+                    message: 'Switch Business',
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: _showSalonSelectorDialog,
+                      child: const SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: Icon(
+                          Icons.arrow_drop_down,
+                          size: 24,
+                          color: AppTheme.primary,
+                        ),
                       ),
                     ),
                   ),
-                  const SizedBox(width: 4),
-                  Icon(
-                    Icons.arrow_drop_down,
-                    size: 20,
-                    color: AppTheme.primary,
-                  ),
                 ],
-              ),
+              ],
             ),
           ),
         ),
@@ -3390,14 +3411,21 @@ class _OwnerDashboardState extends State<OwnerDashboard>
             ),
           ),
         const SizedBox(height: 4),
-        Align(
-          alignment: Alignment.centerRight,
-          child: Text(
-            '$_completedSteps/${steps.length}',
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              color: isDark ? Colors.white70 : const Color(0xFF4B5563),
+        // ✅ FIX: fixed height (4 + 16 = counterH 20), so the font's line
+        //    height or the device text scale can't overflow the column.
+        SizedBox(
+          height: 16,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerRight,
+            child: Text(
+              '$_completedSteps/${steps.length}',
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.2,
+                fontWeight: FontWeight.w700,
+                color: isDark ? Colors.white70 : const Color(0xFF4B5563),
+              ),
             ),
           ),
         ),

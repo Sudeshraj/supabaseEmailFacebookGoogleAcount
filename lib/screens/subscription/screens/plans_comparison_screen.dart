@@ -30,6 +30,7 @@ import 'reduce_salons_screen.dart';
 //     then returns the user to /payment-return)
 //   • Downgrade to the free plan of a PayHere plan: through the server, no
 //     payment involved.
+//   • Every PAID plan shows "No Ads" (the free plan does not).
 // ============================================================
 class PlansComparisonScreen extends StatefulWidget {
   final int salonId;
@@ -1504,6 +1505,8 @@ class _PlansComparisonScreenState extends State<PlansComparisonScreen>
       _featureRow('Reports', plan.canViewReports),
       _featureRow('Analytics', plan.canViewAnalytics),
       _featureRow('Data Export (Excel/PDF)', plan.canExportData),
+      // every paid plan removes ads; the free plan does not show this row
+      if (plan.price > 0) _featureRow('No Ads', true),
     ];
 
     final button = SizedBox(

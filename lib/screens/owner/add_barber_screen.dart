@@ -2620,8 +2620,14 @@ class _AddBarberScreenState extends State<AddBarberScreen>
             width: isSelected ? 2 : 1,
           ),
         ),
-        child: Row(
+        // very narrow tile: drop the avatar and tick so the Row cannot
+        // overflow (the border still shows which one is selected)
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final compact = constraints.maxWidth < 140;
+            return Row(
           children: [
+            if (!compact) ...[
             CircleAvatar(
               radius: 20,
               backgroundColor: isSelected
@@ -2639,6 +2645,7 @@ class _AddBarberScreenState extends State<AddBarberScreen>
                   : null,
             ),
             const SizedBox(width: 12),
+            ],
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -2665,11 +2672,13 @@ class _AddBarberScreenState extends State<AddBarberScreen>
                 ],
               ),
             ),
-            if (isSelected) ...[
+            if (isSelected && !compact) ...[
               const SizedBox(width: 8),
               Icon(Icons.check_circle, color: primaryColor, size: 24),
             ],
           ],
+        );
+          },
         ),
       ),
     );
@@ -3056,10 +3065,10 @@ class _AddBarberScreenState extends State<AddBarberScreen>
             _isCashier = true; // admin includes cashier
           } else {
             _isAdmin = false;
-            _cashierBeforeAdmin = false;
             // back to what was chosen before; a desk-only person keeps
             // Cashier so that a role is always selected
             _isCashier = _cashierBeforeAdmin || !_isBarber;
+            _cashierBeforeAdmin = false;
           }
           break;
       }
@@ -3101,65 +3110,73 @@ class _AddBarberScreenState extends State<AddBarberScreen>
       );
     }
 
-    return Container(
+    // Material paints the colour, so ListTile ink splashes stay visible
+    return SizedBox(
       width: double.infinity,
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
+      child: Material(
         color: cardColor,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: context.dividerColor),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: context.dividerColor),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(Icons.badge_outlined, color: primaryColor, size: 20),
-              const SizedBox(width: 8),
+              Row(
+                children: [
+                  Icon(Icons.badge_outlined, color: primaryColor, size: 20),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Role in this business',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15,
+                        color: textColor,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              roleBox(
+                role: 'barber',
+                title: 'Employee',
+                subtitle: 'Takes customer appointments (services required)',
+                value: _isBarber,
+              ),
+              roleBox(
+                role: 'cashier',
+                title: 'Cashier',
+                subtitle: _isAdmin
+                    ? 'Included in Admin'
+                    : 'Front desk: all appointments, payments, Book / VIP',
+                value: _isCashier,
+                enabled: !_isAdmin,
+              ),
+              roleBox(
+                role: 'admin',
+                title: 'Admin',
+                subtitle:
+                    'Cashier + services, employees, offers, revenue, reports',
+                value: _isAdmin,
+              ),
+              const SizedBox(height: 6),
               Text(
-                'Role in this business',
+                _isBarber
+                    ? 'Selected: $_roleSummary'
+                    : 'Selected: $_roleSummary - no services needed.',
                 style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 15,
-                  color: textColor,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: primaryColor,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 4),
-          roleBox(
-            role: 'barber',
-            title: 'Employee',
-            subtitle: 'Takes customer appointments (services required)',
-            value: _isBarber,
-          ),
-          roleBox(
-            role: 'cashier',
-            title: 'Cashier',
-            subtitle: _isAdmin
-                ? 'Included in Admin'
-                : 'Front desk: all appointments, payments, Book / VIP',
-            value: _isCashier,
-            enabled: !_isAdmin,
-          ),
-          roleBox(
-            role: 'admin',
-            title: 'Admin',
-            subtitle: 'Cashier + services, employees, offers, revenue, reports',
-            value: _isAdmin,
-          ),
-          const SizedBox(height: 6),
-          Text(
-            _isBarber
-                ? 'Selected: $_roleSummary'
-                : 'Selected: $_roleSummary - no services needed.',
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: primaryColor,
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -3340,7 +3357,13 @@ class _AddBarberScreenState extends State<AddBarberScreen>
                   Positioned.fill(
                     child: AbsorbPointer(
                       absorbing: _isSaving,
-                      child: _isWeb ? _buildWebLayout() : _buildMobileLayout(),
+                      // narrow browser windows use the single-column layout
+                      child: LayoutBuilder(
+                        builder: (context, constraints) =>
+                            _isWeb && constraints.maxWidth >= 900
+                            ? _buildWebLayout()
+                            : _buildMobileLayout(),
+                      ),
                     ),
                   ),
                   if (_isSaving)
