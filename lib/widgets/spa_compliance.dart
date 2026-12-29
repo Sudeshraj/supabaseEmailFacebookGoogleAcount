@@ -6,7 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 /// needs review, use business_types.requires_review (spa and ayurveda).
 const String kSpaTypeCode = 'spa_wellness';
 
-/// Optional registration copy, shown when a selected business type needs
+/// Registration copy (required), shown when a selected business type needs
 /// review. Spa / Ayurveda also get the agreement checkbox.
 class SpaComplianceSection extends StatelessWidget {
   final bool showConfirmation;
@@ -73,7 +73,7 @@ class SpaComplianceSection extends StatelessWidget {
             ),
           const SizedBox(height: 4),
           Text(
-            'Business registration copy (optional, helps faster approval)',
+            'Business registration copy * (required)',
             style: theme.textTheme.bodySmall,
           ),
           const SizedBox(height: 8),
@@ -87,7 +87,14 @@ class SpaComplianceSection extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 4),
-          Text(licenceText, style: theme.textTheme.bodySmall),
+          Text(
+            licenceText,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: licenceFile == null && !hasSavedLicence
+                  ? theme.colorScheme.error
+                  : null,
+            ),
+          ),
           const SizedBox(height: 8),
           Text(
             'Spa, Ayurveda and health services are reviewed before customers '
@@ -175,6 +182,9 @@ String listingErrorMessage(Object e) {
     }
     if (e.message.contains('NON_SEXUAL_CONFIRMATION_REQUIRED')) {
       return 'Please tick the confirmation for spa businesses.';
+    }
+    if (e.message.startsWith('LICENCE_REQUIRED')) {
+      return 'Please upload your business registration copy first.';
     }
     if (e.message.startsWith('SERVICE_NOT_APPROVED')) {
       return 'This service is waiting for review and can not be booked yet.';

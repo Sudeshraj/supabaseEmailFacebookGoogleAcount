@@ -7,6 +7,7 @@ import 'package:flutter_application_1/alertBox/time_picker_dialog.dart';
 import 'package:flutter_application_1/extensions/context_extensions.dart';
 import 'package:flutter_application_1/theme/app_theme.dart';
 import 'package:flutter_application_1/widgets/spa_compliance.dart';
+import 'package:flutter_application_1/widgets/social_links.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -185,6 +186,9 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
   bool _nonSexualConfirmed = false;
   XFile? _licenceFile;
 
+  // Facebook / YouTube / TikTok
+  final SocialLinksController _social = SocialLinksController();
+
   /// True when any selected type needs admin approval (spa / ayurveda).
   bool get _isSpaSelected => _businessTypes.any(
     (t) => t['requires_review'] == true && _selectedTypeIds.contains(t['id']),
@@ -225,6 +229,7 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
   bool get _hasUnsavedData {
     return _nameController.text.trim().isNotEmpty ||
         _descriptionController.text.trim().isNotEmpty ||
+        _social.isNotEmpty ||
         _addressController.text.trim().isNotEmpty ||
         _provinceController.text.trim().isNotEmpty ||
         _districtController.text.trim().isNotEmpty ||
@@ -835,6 +840,7 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
     _mapUrlController.dispose();
     _phoneController.dispose();
     _emailController.dispose();
+    _social.dispose();
     _descriptionController.dispose();
     super.dispose();
   }
@@ -1186,17 +1192,20 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
   bool _canProceedFromStep(int step) {
     switch (step) {
       case 0:
-        // Basic + Contact
+        // Basic + social links
         return _isBusinessTypeValid &&
             (!_needsConfirmation || _nonSexualConfirmed) &&
+            (!_isSpaSelected || _licenceFile != null) &&
             _nameController.text.trim().isNotEmpty &&
+            _social.isValid;
+      case 1:
+        // Location + contact: city is required, the rest only if given
+        return _cityController.text.trim().isNotEmpty &&
+            _mapUrlError == null &&
             _isPhoneValid &&
             _isEmailValid;
-      case 1:
-        // Location: city is required, the map link must be valid if given
-        return _cityController.text.trim().isNotEmpty && _mapUrlError == null;
       case 2:
-        // ✅ Hours: open time must be before close time
+        // ✅ open time must be before close time
         return _hoursValid;
       default:
         return true;
@@ -1209,9 +1218,13 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
         if (_needsConfirmation && !_nonSexualConfirmed) {
           return 'Please tick the confirmation for spa businesses';
         }
-        return 'Please select a business type and enter a business name (and a valid phone/email if provided)';
+        if (_isSpaSelected && _licenceFile == null) {
+          return 'Please upload your business registration copy';
+        }
+        if (!_social.isValid) return 'Please correct the social links';
+        return 'Please select a business type and enter a business name';
       case 1:
-        return 'Please enter the city (and a valid map link if provided)';
+        return 'Please enter the city (and a valid phone, email and map link if provided)';
       case 2:
         return 'Close time must be after open time';
       default:
@@ -1656,13 +1669,14 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
       final allTypes = <Map<String, dynamic>>[];
       for (final row in List<Map<String, dynamic>>.from(data as List)) {
         final types =
-            List<Map<String, dynamic>>.from(
-              row['business_types'] as List,
-            ).where((t) => t['is_active'] == true).toList()..sort(
-              (a, b) => (a['display_order'] as int).compareTo(
-                b['display_order'] as int,
-              ),
-            );
+            List<Map<String, dynamic>>.from(row['business_types'] as List)
+                .where((t) => t['is_active'] == true)
+                .toList()
+              ..sort(
+                (a, b) => (a['display_order'] as int).compareTo(
+                  b['display_order'] as int,
+                ),
+              );
         if (types.isEmpty) continue;
         categories.add({...row, 'business_types': types});
         allTypes.addAll(types);
@@ -1758,7 +1772,9 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
     final categoryId = category['id'] as int;
     final types = category['business_types'] as List<Map<String, dynamic>>;
     final expanded = _expandedCategoryIds.contains(categoryId);
-    final count = types.where((t) => _selectedTypeIds.contains(t['id'])).length;
+    final count = types
+        .where((t) => _selectedTypeIds.contains(t['id']))
+        .length;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
@@ -1906,7 +1922,9 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
       );
     } else {
       content = Column(
-        children: [for (final c in _businessCategories) _buildCategoryTile(c)],
+        children: [
+          for (final c in _businessCategories) _buildCategoryTile(c),
+        ],
       );
     }
 
@@ -4070,6 +4088,12 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
           onEdit: () => _goToStep(0),
         ),
         _buildReviewTile(
+          icon: Icons.link,
+          title: 'Social Links',
+          value: _social.summary,
+          onEdit: () => _goToStep(0),
+        ),
+        _buildReviewTile(
           icon: Icons.location_on,
           title: 'Location',
           value: _composeFullAddress().isEmpty
@@ -4087,7 +4111,7 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
           icon: Icons.phone,
           title: 'Phone',
           value: phoneE164 ?? 'Not set',
-          onEdit: () => _goToStep(0),
+          onEdit: () => _goToStep(1),
         ),
         _buildReviewTile(
           icon: Icons.access_time,
@@ -4156,12 +4180,12 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
     }
 
     if (_isConfirmDialogOpen) return;
-    _isConfirmDialogOpen = true;
+    _isConfirmDialogOpen = true;    
 
     final confirmed = await showCustomAlert(
       context: context,
       title: "Create Business?",
-      message: 'Do you want to create "${_nameController.text.trim()}"?',
+      message:'Do you want to create "${_nameController.text.trim()}"?',
       isError: false,
       buttonText: "Create",
       buttonIcon: Icons.add_business,
@@ -4220,6 +4244,7 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
 
       final salonData = {
         'name': _nameController.text.trim(),
+        ..._social.toColumns(),
         // the database sets business_type_id from the first one
         'business_type_ids': _selectedTypeIds,
         // address stays exactly as typed (same as before)
@@ -4314,6 +4339,20 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
         }
 
         if (!mounted) return;
+
+        // without the copy we can not approve: say it clearly
+        if (_isSpaSelected && licencePath == null) {
+          await showCustomAlert(
+            context: context,
+            title: 'Registration copy not uploaded',
+            message:
+                'Your business was created, but the registration copy could '
+                'not be uploaded. Please add it from Edit Business. We can '
+                'not approve it without the copy.',
+            isError: true,
+          );
+          if (!mounted) return;
+        }
 
         // ✅ FIX: Show warning if images failed
         if (imageUploadFailed) {
@@ -4458,54 +4497,16 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
           ),
         ),
         const SizedBox(height: 16),
-        Card(
-          color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Contact Information',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    color: _isDark ? Colors.white : Colors.black87,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                // ✅ Country code picker + phone number
-                _buildPhoneField(),
-                const SizedBox(height: 12),
-                _buildTextField(
-                  controller: _emailController,
-                  label: 'Email Address',
-                  hint: 'Enter email address (e.g., business@example.com)',
-                  icon: Icons.email,
-                  keyboardType: TextInputType.emailAddress,
-                  isEmail: true,
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Phone and email are optional but recommended',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: _isDark ? Colors.white70 : Colors.grey[500],
-                  ),
-                ),
-              ],
-            ),
-          ),
+        SocialLinksFields(
+          controller: _social,
+          onChanged: () => setState(() {}),
         ),
       ],
     );
   }
 
   // ============================================
-  // STEP 1: LOCATION  (address + map location)
+  // STEP 1: LOCATION  (address, map and contact)
   // ============================================
   Widget _buildStepLocation() {
     return Column(
@@ -4562,6 +4563,49 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
         const SizedBox(height: 16),
         // ✅ Map location (current location or a pasted map link)
         _buildMapLocationSection(),
+        const SizedBox(height: 16),
+        Card(
+          color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Contact Information',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    color: _isDark ? Colors.white : Colors.black87,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                // ✅ Country code picker + phone number
+                _buildPhoneField(),
+                const SizedBox(height: 12),
+                _buildTextField(
+                  controller: _emailController,
+                  label: 'Email Address',
+                  hint: 'Enter email address (e.g., business@example.com)',
+                  icon: Icons.email,
+                  keyboardType: TextInputType.emailAddress,
+                  isEmail: true,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Phone and email are optional but recommended',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: _isDark ? Colors.white70 : Colors.grey[500],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ],
     );
   }

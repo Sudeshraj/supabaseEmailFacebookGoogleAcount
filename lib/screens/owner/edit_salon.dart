@@ -8,6 +8,7 @@ import 'package:flutter_application_1/extensions/context_extensions.dart';
 import 'package:flutter_application_1/widgets/service_menu_editor.dart';
 import 'package:flutter_application_1/theme/app_theme.dart';
 import 'package:flutter_application_1/widgets/spa_compliance.dart';
+import 'package:flutter_application_1/widgets/social_links.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -226,6 +227,9 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
   // ==================== SPA REVIEW ====================
   bool _nonSexualConfirmed = false;
   XFile? _licenceFile;
+
+  // Facebook / YouTube / TikTok
+  final SocialLinksController _social = SocialLinksController();
   String _reviewStatus = 'approved';
   String? _reviewNote;
   String? _licencePath;
@@ -280,6 +284,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
     return [
       _nameController.text.trim(),
       _descriptionController.text.trim(),
+      _social.snapshot,
       _addressController.text.trim(),
       _provinceController.text.trim(),
       _districtController.text.trim(),
@@ -549,6 +554,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
     _mapUrlController.dispose();
     _phoneController.dispose();
     _emailController.dispose();
+    _social.dispose();
     _descriptionController.dispose();
     super.dispose();
   }
@@ -678,6 +684,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
     _addressController.text = response['address'] ?? '';
     _emailController.text = response['email'] ?? '';
     _descriptionController.text = response['description'] ?? '';
+    _social.load(response);
 
     _currentLogoUrl = response['logo_url'] as String?;
     _currentCoverUrl = response['cover_url'] as String?;
@@ -876,14 +883,19 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
   bool _canProceedFromStep(int step) {
     switch (step) {
       case 0:
+        // Basic + social links
         return _isBusinessTypeValid &&
             (!_needsConfirmation || _nonSexualConfirmed) &&
-            _mapUrlError == null &&
+            (!_isSpaSelected || _licenceFile != null || _licencePath != null) &&
             _nameController.text.trim().isNotEmpty &&
-            _cityController.text.trim().isNotEmpty &&
+            _social.isValid;
+      case 1:
+        // Location + contact: city is required, the rest only if given
+        return _cityController.text.trim().isNotEmpty &&
+            _mapUrlError == null &&
             _isPhoneValid &&
             _isEmailValid;
-      case 1:
+      case 2:
         // ✅ open time must be before close time
         return _hoursValid;
       default:
@@ -897,8 +909,14 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
         if (_needsConfirmation && !_nonSexualConfirmed) {
           return 'Please tick the confirmation for spa businesses';
         }
-        return 'Please select a business type, enter a business name and city (and a valid phone/email if provided)';
+        if (_isSpaSelected && _licenceFile == null && _licencePath == null) {
+          return 'Please upload your business registration copy';
+        }
+        if (!_social.isValid) return 'Please correct the social links';
+        return 'Please select a business type and enter a business name';
       case 1:
+        return 'Please enter the city (and a valid phone, email and map link if provided)';
+      case 2:
         return 'Close time must be after open time';
       default:
         return '';
@@ -1497,7 +1515,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
   // ============================================
 
   Future<void> _onSavePressed() async {
-    for (int step = 0; step <= 2; step++) {
+    for (int step = 0; step <= 3; step++) {
       if (!_canProceedFromStep(step)) {
         _goToStep(step);
         _showSnackBar(_stepRequirementMessage(step), Colors.orange);
@@ -1658,6 +1676,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
 
       final updateData = {
         'name': _nameController.text.trim(),
+        ..._social.toColumns(),
         'business_type_ids': _selectedTypeIds,
         // address stays exactly as typed
         'address': _nullIfEmpty(_addressController.text),
@@ -2201,6 +2220,8 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
               _buildViewDetailsSection(),
               const SizedBox(height: 24),
               _buildViewContactSection(),
+              // loaded from the same row as the rest of the profile
+              SocialLinksBar(links: _social.toColumns()),
               const SizedBox(height: 40),
             ],
           ),
@@ -3722,13 +3743,14 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
       final allTypes = <Map<String, dynamic>>[];
       for (final row in List<Map<String, dynamic>>.from(data as List)) {
         final types =
-            List<Map<String, dynamic>>.from(
-              row['business_types'] as List,
-            ).where((t) => t['is_active'] == true).toList()..sort(
-              (a, b) => (a['display_order'] as int).compareTo(
-                b['display_order'] as int,
-              ),
-            );
+            List<Map<String, dynamic>>.from(row['business_types'] as List)
+                .where((t) => t['is_active'] == true)
+                .toList()
+              ..sort(
+                (a, b) => (a['display_order'] as int).compareTo(
+                  b['display_order'] as int,
+                ),
+              );
         if (types.isEmpty) continue;
         categories.add({...row, 'business_types': types});
         allTypes.addAll(types);
@@ -3824,7 +3846,9 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
     final categoryId = category['id'] as int;
     final types = category['business_types'] as List<Map<String, dynamic>>;
     final expanded = _expandedCategoryIds.contains(categoryId);
-    final count = types.where((t) => _selectedTypeIds.contains(t['id'])).length;
+    final count = types
+        .where((t) => _selectedTypeIds.contains(t['id']))
+        .length;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
@@ -3972,7 +3996,9 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
       );
     } else {
       content = Column(
-        children: [for (final c in _businessCategories) _buildCategoryTile(c)],
+        children: [
+          for (final c in _businessCategories) _buildCategoryTile(c),
+        ],
       );
     }
 
@@ -5490,37 +5516,43 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
           onEdit: () => _goToStep(0),
         ),
         _buildReviewTile(
+          icon: Icons.link,
+          title: 'Social Links',
+          value: _social.summary,
+          onEdit: () => _goToStep(0),
+        ),
+        _buildReviewTile(
           icon: Icons.location_on,
           title: 'Location',
           value: _composeFullAddress().isEmpty
               ? 'Not set'
               : _composeFullAddress(),
-          onEdit: () => _goToStep(0),
+          onEdit: () => _goToStep(1),
         ),
         _buildReviewTile(
           icon: Icons.pin_drop,
           title: 'Map Location',
           value: _mapLocationSummary(),
-          onEdit: () => _goToStep(0),
+          onEdit: () => _goToStep(1),
         ),
         _buildReviewTile(
           icon: Icons.phone,
           title: 'Phone',
           value: phoneE164 ?? 'Not set',
-          onEdit: () => _goToStep(0),
+          onEdit: () => _goToStep(1),
         ),
         _buildReviewTile(
           icon: Icons.access_time,
           title: 'Business Hours & Currency',
           value:
               '${_openTimeLocal?.format(context) ?? '—'} - ${_closeTimeLocal?.format(context) ?? '—'} ($_salonTimezone) · $_salonCurrencyCode ($_salonCurrencySymbol)',
-          onEdit: () => _goToStep(1),
+          onEdit: () => _goToStep(2),
         ),
         _buildReviewTile(
           icon: Icons.public,
           title: 'Business Timezone',
           value: _getSalonTimezoneDisplay(),
-          onEdit: () => _goToStep(1),
+          onEdit: () => _goToStep(2),
         ),
         const SizedBox(height: 8),
         _buildInfoBanner(
@@ -5607,6 +5639,21 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
           ),
         ),
         const SizedBox(height: 16),
+        SocialLinksFields(
+          controller: _social,
+          onChanged: () => setState(() {}),
+        ),
+      ],
+    );
+  }
+
+  // ============================================
+  // STEP 1: LOCATION  (address, map and contact)
+  // ============================================
+  Widget _buildStepLocation() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
         Card(
           color: _isDark ? const Color(0xFF1E1E1E) : Colors.white,
           shape: RoundedRectangleBorder(
@@ -5721,8 +5768,10 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
       case 0:
         return _buildStep0();
       case 1:
-        return _buildStep1();
+        return _buildStepLocation();
       case 2:
+        return _buildStep1();
+      case 3:
         return _buildReviewStep();
       default:
         return const SizedBox();
@@ -5735,6 +5784,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
 
   static const List<Map<String, dynamic>> _stepMeta = [
     {'label': 'Basic', 'icon': Icons.store},
+    {'label': 'Location', 'icon': Icons.location_on},
     {'label': 'Hours', 'icon': Icons.access_time},
     {'label': 'Review', 'icon': Icons.check_circle},
   ];
@@ -5844,7 +5894,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
 
   Widget _buildStepActions() {
     final isDark = _isDark;
-    final isLastStep = _currentStep == 2;
+    final isLastStep = _currentStep == 3;
     final canProceed = _canProceedFromStep(_currentStep);
     final busy = _isSaving || _isUploadingLogo || _isUploadingCover;
 

@@ -11,6 +11,8 @@ import '../../extensions/context_extensions.dart';
 import '../../widgets/offer_rules_ui.dart';
 import '../../widgets/report_business_button.dart';
 import '../../widgets/review_safety.dart';
+import '../../widgets/social_links.dart';
+import '../../utils/map_link_utils.dart';
 import 'salon_reviews_screen.dart';
 
 class SalonProfileScreen extends StatefulWidget {
@@ -194,7 +196,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
           .select(
             'name, address, phone, email, description, logo_url, cover_url, '
             'open_time, close_time, timezone, currency_code, currency_symbol, '
-            'review_status, country_code',
+            'review_status, country_code, latitude, longitude, map_url',
           )
           .eq('id', salonId is int ? salonId : int.parse(salonId.toString()))
           .maybeSingle();
@@ -899,11 +901,25 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
     );
   }
 
-  void _openMap() {
-    _openLink(
+  /// The owner saved a pin (current location) or a map link
+  bool get _hasMapPin =>
+      (_salon['latitude'] != null && _salon['longitude'] != null) ||
+      (_salon['map_url']?.toString().isNotEmpty ?? false);
+
+  Future<void> _openMap() async {
+    // the exact place first; a search by name and address otherwise
+    if (_hasMapPin) {
+      final ok = await MapLinkUtils.openLocation(
+        latitude: (_salon['latitude'] as num?)?.toDouble(),
+        longitude: (_salon['longitude'] as num?)?.toDouble(),
+        mapUrl: _salon['map_url']?.toString() ?? '',
+      );
+      if (ok) return;
+    }
+    await _openLink(
       Uri.https('www.google.com', '/maps/search/', {
         'api': '1',
-        'query': '${_salon['name'] ?? ''} ${_salon['address']}',
+        'query': '${_salon['name'] ?? ''} ${_salon['address'] ?? ''}',
       }),
       'Could not open maps',
     );
@@ -1493,6 +1509,13 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                   _buildAboutSection(),
                   const SizedBox(height: 24),
                   _buildContactSection(),
+                  if (_salon['id'] != null)
+                    // shows nothing when the business has no links
+                    SocialLinksBar(
+                      salonId: int.parse(_salon['id'].toString()),
+                      title: 'Follow Us',
+                      padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
+                    ),
                   const SizedBox(height: 16),
                   if (_salon['id'] != null)
                     Center(
@@ -2092,8 +2115,8 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                       ),
                       onTap: _emailBusiness,
                     ),
-                  if (_salon['address'] != null &&
-                      _salon['address'].toString().isNotEmpty)
+                  if ((_salon['address']?.toString().isNotEmpty ?? false) ||
+                      _hasMapPin)
                     ListTile(
                       leading: Container(
                         padding: const EdgeInsets.all(10),
@@ -2115,7 +2138,9 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                         ),
                       ),
                       subtitle: Text(
-                        _salon['address'],
+                        (_salon['address']?.toString().isNotEmpty ?? false)
+                            ? _salon['address'].toString()
+                            : 'Open in maps',
                         style: context.bodySmall.copyWith(
                           color: context.secondaryTextColor,
                         ),
