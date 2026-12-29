@@ -769,34 +769,45 @@ class _OwnerDashboardState extends State<OwnerDashboard>
     );
   }
 
-  // ============================================================
+    // ============================================================
   // ✅ SALON SELECTOR CHIP
+  //  - Logo + name tap -> salon profile
+  //  - Arrow tap       -> switch business (2+ businesses)
   // ============================================================
 
-  // ============================================================
-  // ✅ SALON SELECTOR CHIP
-  //  - Logo + name tap  -> Edit Business screen
-  //  - Arrow (▼) tap    -> Switch business (only with 2+ businesses)
-  // ============================================================
+  void _navigateToSalonProfile() {
+    if (!mounted || _isSwitchingSalon || _selectedSalonId == null) return;
+    final salon = _ownerSalons.firstWhere(
+      (s) => s['id'].toString() == _selectedSalonId,
+      orElse: () => <String, dynamic>{},
+    );
+    if (salon.isEmpty) return;
+
+    context.push(
+      '/customer/salon-profile',
+      extra: <String, dynamic>{
+        ...salon,
+        'staff_view': true,
+        'can_book': true,
+        'can_vip': true,
+      },
+    );
+  }
 
   Widget _buildSalonSelectorChip() {
     if (_ownerSalons.isEmpty) return const SizedBox.shrink();
 
     final isDark = context.isDarkMode;
     final hasMultipleSalons = _ownerSalons.length > 1;
-    final nameColor = hasMultipleSalons
-        ? AppTheme.primary
-        : (isDark ? Colors.white : Colors.black87);
 
-    // ✅ Logo + name -> edit salon
-    final editTarget = Tooltip(
-      message: 'Edit Business',
-      child: InkWell(
-        customBorder: const StadiumBorder(),
-        onTap: _isSwitchingSalon ? null : _navigateToEditSalon,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(4, 4, 10, 4),
+    if (!hasMultipleSalons) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(99),
+          onTap: _navigateToSalonProfile,
           child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
             mainAxisSize: MainAxisSize.min,
             children: [
               _buildSalonLogo(),
@@ -806,71 +817,76 @@ class _OwnerDashboardState extends State<OwnerDashboard>
                   _selectedSalonName ?? 'Business',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
                   style: TextStyle(
-                    fontSize: hasMultipleSalons ? 13 : 14,
+                    fontSize: 14,
                     fontWeight: FontWeight.w600,
-                    color: nameColor,
+                    color: isDark ? Colors.white : Colors.black87,
                   ),
                 ),
-              ),
-              const SizedBox(width: 6),
-              const Icon(
-                Icons.edit_outlined,
-                size: 14,
-                color: AppTheme.primary,
               ),
             ],
           ),
         ),
-      ),
-    );
+      );
+    }
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: Center(
         child: ConstrainedBox(
           constraints: BoxConstraints(
-            maxWidth: MediaQuery.sizeOf(context).width * 0.85,
+            maxWidth: MediaQuery.sizeOf(context).width * 0.7,
           ),
           child: Material(
-            color: hasMultipleSalons
-                ? AppTheme.primary.withValues(alpha: isDark ? 0.15 : 0.08)
-                : Colors.transparent,
+            color: AppTheme.primary.withValues(alpha: isDark ? 0.15 : 0.08),
             shape: StadiumBorder(
-              side: hasMultipleSalons
-                  ? BorderSide(color: AppTheme.primary.withValues(alpha: 0.3))
-                  : BorderSide.none,
+              side: BorderSide(
+                color: AppTheme.primary.withValues(alpha: 0.3),
+              ),
             ),
             clipBehavior: Clip.antiAlias,
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Flexible(child: editTarget),
-
-                // ✅ Separate arrow button -> switch salon
-                if (hasMultipleSalons) ...[
-                  Container(
-                    width: 1,
-                    height: 24,
-                    color: AppTheme.primary.withValues(alpha: 0.3),
-                  ),
-                  Tooltip(
-                    message: 'Switch Business',
-                    child: InkWell(
-                      customBorder: const CircleBorder(),
-                      onTap: _showSalonSelectorDialog,
-                      child: const SizedBox(
-                        width: 44,
-                        height: 44,
-                        child: Icon(
-                          Icons.arrow_drop_down,
-                          size: 24,
-                          color: AppTheme.primary,
-                        ),
+                Flexible(
+                  child: InkWell(
+                    onTap: _navigateToSalonProfile,
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _buildSalonLogo(),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              _selectedSalonName ?? 'Business',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: AppTheme.primary,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
-                ],
+                ),
+                InkWell(
+                  onTap: _showSalonSelectorDialog,
+                  child: const Padding(
+                    padding: EdgeInsets.fromLTRB(0, 12, 10, 12),
+                    child: Icon(
+                      Icons.arrow_drop_down,
+                      size: 20,
+                      color: AppTheme.primary,
+                    ),
+                  ),
+                ),
               ],
             ),
           ),

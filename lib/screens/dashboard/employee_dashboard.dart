@@ -1973,7 +1973,76 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
 
   // ============================================================
   // ✅ SALON SELECTOR CHIP — Center chip below AppBar (in body top)
+  //  - Logo + name tap -> salon profile
+  //  - Arrow tap       -> switch business (2+ businesses)
   // ============================================================
+
+  /// Same rule as the staff tools: cashier / admin (or the owner) can book.
+  ({bool book, bool vip}) _staffBookingRights() {
+    final salonId = int.tryParse(_selectedSalonId ?? '');
+    if (salonId == null) return (book: false, vip: false);
+
+    final staff = context.read<StaffAccessProvider>();
+    SalonAccess? access;
+    for (final s in staff.staffSalons) {
+      if (s.salonId.toString() == _selectedSalonId) {
+        access = s;
+        break;
+      }
+    }
+
+    if (access == null) {
+      final role = _myRoleInSelectedSalon;
+      if (role == 'barber') return (book: false, vip: false);
+      final own = staff.forSalon(salonId);
+      access = own != null && own.isOwner
+          ? own
+          : SalonAccess.fallback(
+              salonId: salonId,
+              salonName: _selectedSalonName,
+              staffRole: role,
+            );
+    }
+
+    return (
+      book: access.can('book') || access.isLocked('book'),
+      vip: access.can('vip_book') || access.isLocked('vip_book'),
+    );
+  }
+
+  void _navigateToSalonProfile() {
+    if (!mounted) return;
+    final salon = _assignedSalons.firstWhere(
+      (s) => s['id'] == _selectedSalonId,
+      orElse: () => <String, dynamic>{},
+    );
+    final salonId = int.tryParse(_selectedSalonId ?? '');
+    if (salon.isEmpty || salonId == null) return;
+
+    final rights = _staffBookingRights();
+
+    context.push(
+      '/customer/salon-profile',
+      extra: <String, dynamic>{
+        'id': salonId,
+        for (final key in const [
+          'name',
+          'address',
+          'phone',
+          'logo_url',
+          'cover_url',
+          'open_time',
+          'close_time',
+          'timezone',
+          'currency_code',
+        ])
+          key: salon[key],
+        'staff_view': true,
+        'can_book': rights.book,
+        'can_vip': rights.vip,
+      },
+    );
+  }
 
   Widget _buildSalonSelectorChip({bool compact = false}) {
     if (_assignedSalons.isEmpty) return const SizedBox.shrink();
@@ -1981,35 +2050,39 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
     final isDark = context.isDarkMode;
     final hasMultipleSalons = _assignedSalons.length > 1;
 
-    // ✅ Single salon: just show name (no chip, no dropdown)
     if (!hasMultipleSalons) {
       return Padding(
         padding: EdgeInsets.symmetric(horizontal: 16, vertical: compact ? 4 : 8),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _buildSalonLogo(),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                _selectedSalonName.isNotEmpty ? _selectedSalonName : 'Business',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: isDark ? Colors.white : Colors.black87,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(99),
+          onTap: _navigateToSalonProfile,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _buildSalonLogo(),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  _selectedSalonName.isNotEmpty
+                      ? _selectedSalonName
+                      : 'Business',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: isDark ? Colors.white : Colors.black87,
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       );
     }
 
-    // ✅ Multiple salons: dropdown chip centered
     return Padding(
       padding: EdgeInsets.symmetric(horizontal: 16, vertical: compact ? 4 : 8),
       child: Center(
@@ -2017,46 +2090,58 @@ class _EmployeeDashboardState extends State<EmployeeDashboard>
           constraints: BoxConstraints(
             maxWidth: MediaQuery.sizeOf(context).width * 0.7,
           ),
-          child: GestureDetector(
-            onTap: _showSalonSelectorDialog,
-            child: Container(
-              padding: const EdgeInsets.fromLTRB(4, 4, 10, 4),
-              decoration: BoxDecoration(
-                color: isDark
-                    ? AppTheme.primary.withValues(alpha: 0.15)
-                    : AppTheme.primary.withValues(alpha: 0.08),
-                borderRadius: BorderRadius.circular(99),
-                border: Border.all(
-                  color: AppTheme.primary.withValues(alpha: 0.3),
-                ),
+          child: Material(
+            color: AppTheme.primary.withValues(alpha: isDark ? 0.15 : 0.08),
+            shape: StadiumBorder(
+              side: BorderSide(
+                color: AppTheme.primary.withValues(alpha: 0.3),
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _buildSalonLogo(),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      _selectedSalonName.isNotEmpty
-                          ? _selectedSalonName
-                          : 'Business',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: AppTheme.primary,
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: InkWell(
+                    onTap: _navigateToSalonProfile,
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _buildSalonLogo(),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              _selectedSalonName.isNotEmpty
+                                  ? _selectedSalonName
+                                  : 'Business',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: AppTheme.primary,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
-                  const SizedBox(width: 4),
-                  const Icon(
-                    Icons.arrow_drop_down,
-                    size: 20,
-                    color: AppTheme.primary,
+                ),
+                InkWell(
+                  onTap: _showSalonSelectorDialog,
+                  child: const Padding(
+                    padding: EdgeInsets.fromLTRB(0, 12, 10, 12),
+                    child: Icon(
+                      Icons.arrow_drop_down,
+                      size: 20,
+                      color: AppTheme.primary,
+                    ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),

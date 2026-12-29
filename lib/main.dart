@@ -922,15 +922,17 @@ GoRouter _createRouter() {
       if (isCustomerRoute) {
         debugPrint('🛍️ Customer route accessed: $path');
 
-        // STAFF BOOKING: the owner and employees (cashier / admin) open the
-        // existing customer Book / VIP screens from their own dashboards to
-        // book for a customer who walks in. Server side checks still apply.
-        final isStaffBookingRoute =
-            path == '/customer/booking-flow' || path == '/customer/vip-booking';
-        if (isStaffBookingRoute &&
+        // STAFF: the owner and employees open the existing customer Salon
+        // profile / Book / VIP screens from their own dashboards.
+        // Server side checks still apply.
+        final isStaffRoute =
+            path == '/customer/salon-profile' ||
+            path == '/customer/booking-flow' ||
+            path == '/customer/vip-booking';
+        if (isStaffRoute &&
             (appState.currentRole == 'owner' ||
                 appState.currentRole == 'barber')) {
-          debugPrint('✅ Staff booking route access granted: $path');
+          debugPrint('✅ Staff route access granted: $path');
           return null;
         }
 

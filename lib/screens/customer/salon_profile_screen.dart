@@ -366,8 +366,13 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
     }
   }
 
-  /// true only for an active customer; shows the right message otherwise
+  /// true when opened from the owner / employee dashboard
+  bool get _isStaffView => widget.salon['staff_view'] == true;
+
+  /// true only for an active customer (or the staff view)
   Future<bool> _ensureActiveUser() async {
+    if (_isStaffView) return true;
+
     if (!_isUserLoaded || _userCheckFailed) {
       final retrying = _userCheckFailed;
       await _loadUserStatus();
@@ -954,44 +959,61 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
     return true;
   }
 
-  void _startBookingFlow() async {
-    if (_blockIfUnavailable()) return;
+  void _startBookingFlow() => _openBooking(vip: false);
+
+  void _navigateToVipBooking() => _openBooking(vip: true);
+
+  Future<void> _openBooking({
+    required bool vip,
+    bool withSelected = false,
+  }) async {
+    if (_isStaffView) {
+      if (widget.salon[vip ? 'can_vip' : 'can_book'] != true) {
+        _showSnackBar(
+          'You do not have permission to book for customers.',
+          Colors.orange,
+        );
+        return;
+      }
+    } else if (_blockIfUnavailable()) {
+      return;
+    }
+
     try {
-      final user = supabase.auth.currentUser;
-      if (user == null) {
-        _showSnackBar('Please login to book appointments', Colors.orange);
+      if (supabase.auth.currentUser == null) {
+        _showSnackBar(
+          vip
+              ? 'Please login to book VIP appointments'
+              : 'Please login to book appointments',
+          Colors.orange,
+        );
         return;
       }
 
       if (!await _ensureActiveUser()) return;
       if (!mounted) return;
-      context.push('/customer/booking-flow', extra: _salon);
+      if (withSelected && _selectedBookingItems.isEmpty) return;
+
+      final extra = Map<String, dynamic>.from(_salon)
+        ..remove('staff_view')
+        ..remove('can_book')
+        ..remove('can_vip');
+      if (_isStaffView) extra['staff_mode'] = true;
+      if (withSelected) {
+        extra['preselected_services'] = _selectedBookingItems.values.toList();
+        extra['skip_to_date'] = true;
+      }
+
+      await context.push(
+        vip ? '/customer/vip-booking' : '/customer/booking-flow',
+        extra: extra,
+      );
+
+      // ready for the next walk-in customer
+      if (mounted && _isStaffView) setState(_selectedBookingItems.clear);
     } catch (e) {
       debugPrint('❌ Navigation error: $e');
       _showSnackBar('Error starting booking. Please try again.', Colors.red);
-    }
-  }
-
-  void _navigateToVipBooking() async {
-    if (_blockIfUnavailable()) return;
-    try {
-      final user = supabase.auth.currentUser;
-      if (user == null) {
-        _showSnackBar('Please login to book VIP appointments', Colors.orange);
-        return;
-      }
-
-      if (!await _ensureActiveUser()) return;
-
-      if (!mounted) return;
-
-      context.push('/customer/vip-booking', extra: _salon);
-    } catch (e) {
-      debugPrint('❌ VIP navigation error: $e');
-      _showSnackBar(
-        'Error starting VIP booking. Please try again.',
-        Colors.red,
-      );
     }
   }
 
@@ -1517,7 +1539,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                       padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
                     ),
                   const SizedBox(height: 16),
-                  if (_salon['id'] != null)
+                                  if (_salon['id'] != null && !_isStaffView)
                     Center(
                       child: Wrap(
                         spacing: 8,
@@ -3278,61 +3300,11 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
   // ============================================================
   // REGULAR BOOKING
   // ============================================================
-  void _bookSelectedServices() async {
-    if (_blockIfUnavailable()) return;
-    try {
-      final user = supabase.auth.currentUser;
-      if (user == null) {
-        _showSnackBar('Please login to book appointments', Colors.orange);
-        return;
-      }
+  void _bookSelectedServices() =>
+      _openBooking(vip: false, withSelected: true);
 
-      if (!await _ensureActiveUser()) return;
-
-      if (_selectedBookingItems.isEmpty) return;
-      if (!mounted) return;
-
-      final salonWithExtras = Map<String, dynamic>.from(_salon);
-      salonWithExtras['preselected_services'] = _selectedBookingItems.values
-          .toList();
-      salonWithExtras['skip_to_date'] = true;
-
-      context.push('/customer/booking-flow', extra: salonWithExtras);
-    } catch (e) {
-      debugPrint('❌ Navigation error: $e');
-      _showSnackBar('Error starting booking. Please try again.', Colors.red);
-    }
-  }
-
-  void _bookSelectedServicesVIP() async {
-    if (_blockIfUnavailable()) return;
-    try {
-      final user = supabase.auth.currentUser;
-      if (user == null) {
-        _showSnackBar('Please login to book VIP appointments', Colors.orange);
-        return;
-      }
-
-      if (!await _ensureActiveUser()) return;
-
-      if (_selectedBookingItems.isEmpty) return;
-
-      if (!mounted) return;
-
-      final salonWithExtras = Map<String, dynamic>.from(_salon);
-      salonWithExtras['preselected_services'] = _selectedBookingItems.values
-          .toList();
-      salonWithExtras['skip_to_date'] = true;
-
-      context.push('/customer/vip-booking', extra: salonWithExtras);
-    } catch (e) {
-      debugPrint('❌ VIP navigation error: $e');
-      _showSnackBar(
-        'Error starting VIP booking. Please try again.',
-        Colors.red,
-      );
-    }
-  }
+  void _bookSelectedServicesVIP() =>
+      _openBooking(vip: true, withSelected: true);
 
   Color _hexToMenuColor(String hex) {
     if (hex.startsWith('#')) {

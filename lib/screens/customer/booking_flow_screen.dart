@@ -764,7 +764,9 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
     }
 
     final hasPreselected =
-        _preselectedServices != null && _preselectedServices!.isNotEmpty;
+        !_preselectedServicesApplied &&
+        _preselectedServices != null &&
+        _preselectedServices!.isNotEmpty;
 
     final int startingStep;
     if (hasPreselected && _skipToDate) {
