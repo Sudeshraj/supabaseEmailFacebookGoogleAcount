@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../services/timezone_service.dart';
@@ -930,12 +931,74 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
     );
   }
 
-  Future<void> _copyBusinessDetails() async {
-    final details = [_salon['name'], _salon['address'], _salon['phone']]
+  // Share button: choose between the share sheet and copying the link
+  void _showShareOptions() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: context.cardColor,
+      constraints: const BoxConstraints(maxWidth: 500),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(Icons.share, color: context.primaryColor),
+              title: Text('Share', style: TextStyle(color: context.textColor)),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                _shareBusiness();
+              },
+            ),
+            ListTile(
+              leading: Icon(Icons.link, color: context.primaryColor),
+              title: Text(
+                'Copy link',
+                style: TextStyle(color: context.textColor),
+              ),
+              onTap: () async {
+                Navigator.pop(sheetContext);
+                await Clipboard.setData(ClipboardData(text: _publicLink));
+                if (!mounted) return;
+                _showSnackBar('Link copied', Colors.green);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // the public page: Facebook / WhatsApp show a preview for this link
+  String get _publicLink => 'https://www.beautibooker.com/s/${_salon['id']}';
+
+  Future<void> _shareBusiness() async {
+    final link = _publicLink;
+    final details = [_salon['name'], _salon['address'], _salon['phone'], link]
         .where((v) => v != null && v.toString().isNotEmpty)
         .join('\n');
-    await Clipboard.setData(ClipboardData(text: details));
-    _showSnackBar('Business details copied', Colors.green);
+
+    // iPad needs an anchor for the share popover
+    final box = context.findRenderObject() as RenderBox?;
+
+    try {
+      await SharePlus.instance.share(
+        ShareParams(
+          text: details,
+          subject: _salon['name']?.toString(),
+          sharePositionOrigin:
+              box == null ? null : box.localToGlobal(Offset.zero) & box.size,
+          // browsers without a share sheet: copy instead of opening email
+          mailToFallbackEnabled: false,
+        ),
+      );
+    } catch (_) {
+      await Clipboard.setData(ClipboardData(text: details));
+      if (!mounted) return;
+      _showSnackBar('Business details copied', Colors.green);
+    }
   }
 
   Future<void> _openReviews() async {
@@ -1475,8 +1538,17 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
         ),
         child: const Icon(Icons.arrow_back, color: Colors.white, size: 22),
       ),
-      onPressed: () => Navigator.pop(context),
+      onPressed: _goBack,
     );
+  }
+
+  /// Opened from a link there is no previous screen to pop to.
+  void _goBack() {
+    if (context.canPop()) {
+      context.pop();
+    } else {
+      context.go('/customer');
+    }
   }
 
   /// Mobile layout (unchanged): scrollable content
@@ -1550,7 +1622,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                           BlockBusinessButton(
                             salonId: int.parse(_salon['id'].toString()),
                             onBlocked: () {
-                              if (mounted) Navigator.pop(context);
+                              if (mounted) _goBack();
                             },
                           ),
                         ],
@@ -1614,7 +1686,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                   ),
                   child: const Icon(Icons.share, color: Colors.white, size: 22),
                 ),
-                onPressed: _copyBusinessDetails,
+                onPressed: _showShareOptions,
               ),
               const SizedBox(width: 8),
               IconButton(

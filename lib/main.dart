@@ -72,6 +72,7 @@ import 'package:flutter_application_1/widgets/app_update_gate.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'config/environment_manager.dart';
@@ -646,6 +647,14 @@ Future<void> _setupMobileDeepLinks() async {
 Future<void> _handleDeepLink(Uri uri) async {
   final uriString = uri.toString();
 
+  // https://www.beautibooker.com/customer/salon-profile?id=12 (public page)
+  if (uri.scheme == 'https' && uri.path == '/customer/salon-profile') {
+    final id = int.tryParse(uri.queryParameters['id'] ?? '');
+    // the router redirect asks for login first and remembers the salon
+    if (id != null) router.go('/customer/salon-profile?id=$id');
+    return;
+  }
+
   if (uriString.contains('com.beautibooker.app://') ||
       uriString.contains('/auth/callback')) {
     debugPrint('🔗 Auth deep link detected');
@@ -663,6 +672,31 @@ Future<void> _handleDeepLink(Uri uri) async {
       debugPrint('❌ Error navigating to auth callback: $e');
     }
   }
+}
+
+// ====================
+// PENDING SALON (public page -> login -> salon profile)
+// Saved on the device: Google sign-in on web reloads the whole app.
+// ====================
+const _kPendingSalon = 'pending_salon_id';
+const _kPendingSalonAt = 'pending_salon_at';
+
+Future<void> _savePendingSalon(int id) async {
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.setInt(_kPendingSalon, id);
+  await prefs.setInt(_kPendingSalonAt, DateTime.now().millisecondsSinceEpoch);
+}
+
+/// Returns the saved id once (null after 30 minutes).
+Future<int?> _takePendingSalon() async {
+  final prefs = await SharedPreferences.getInstance();
+  final id = prefs.getInt(_kPendingSalon);
+  if (id == null) return null;
+  final at = prefs.getInt(_kPendingSalonAt) ?? 0;
+  await prefs.remove(_kPendingSalon);
+  await prefs.remove(_kPendingSalonAt);
+  final age = DateTime.now().millisecondsSinceEpoch - at;
+  return age < const Duration(minutes: 30).inMilliseconds ? id : null;
 }
 
 // ====================
@@ -689,6 +723,12 @@ GoRouter _createRouter() {
       );
       debugPrint('📊 AppState roles: ${appState.roles}');
       debugPrint('📊 AppState currentRole: ${appState.currentRole}');
+
+      // 0. Came from a public salon page: remember it until login is done
+      if (path == '/customer/salon-profile' && !appState.loggedIn) {
+        final id = int.tryParse(queryParams['id'] ?? '');
+        if (id != null) await _savePendingSalon(id);
+      }
 
       // ============================================
       // 1. NEVER REDIRECT - Auth callbacks
@@ -954,6 +994,12 @@ GoRouter _createRouter() {
             '⚠️ Current role ${appState.currentRole} but has customer role → /role-selector',
           );
           return '/role-selector';
+        }
+
+        // after login, continue to the salon the visitor wanted
+        if (path == '/customer') {
+          final id = await _takePendingSalon();
+          if (id != null) return '/customer/salon-profile?id=$id';
         }
 
         debugPrint('✅ Customer route access granted: $path');
@@ -1541,9 +1587,14 @@ GoRouter _createRouter() {
         builder: (context, state) {
           // Falls back to an empty map instead of crashing when `extra`
           // is missing (stale deep link, browser back/forward on web...).
-          final salon =
-              state.extra as Map<String, dynamic>? ?? <String, dynamic>{};
-          return SalonProfileScreen(salon: salon);
+          final salon = Map<String, dynamic>.from(
+            state.extra as Map<String, dynamic>? ?? <String, dynamic>{},
+          );
+          // /customer/salon-profile?id=12 (link from the public page)
+          final id = int.tryParse(state.uri.queryParameters['id'] ?? '');
+          if (salon['id'] == null && id != null) salon['id'] = id;
+          if (salon['id'] == null) return const CustomerDashboard();
+          return SalonProfileScreen(key: ValueKey(salon['id']), salon: salon);
         },
       ),
       GoRoute(

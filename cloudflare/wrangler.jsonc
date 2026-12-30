@@ -1,0 +1,15 @@
+{
+  // Name of the existing Worker in the Cloudflare dashboard
+  "name": "soft-field-35e4",
+  "main": "./worker.js",
+  "compatibility_date": "2026-12-01",
+  // keep the variables you added in the dashboard when deploying
+  "keep_vars": true,
+  "assets": {
+    "directory": "../build/web",
+    "binding": "ASSETS",
+    // Flutter routes such as /login must return index.html
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/s/*", "/salons", "/salons/", "/sitemap.xml"]
+  }
+}
