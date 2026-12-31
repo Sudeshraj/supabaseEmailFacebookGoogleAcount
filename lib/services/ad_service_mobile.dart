@@ -18,23 +18,32 @@ class AdService {
   // ------------------------------------------------------------------
   // KEEP true while testing. Set false only for the production release.
   static const bool useTestAds = true;
-  // AdMob > Ad units > Banner (ca-app-pub-XXXXXXXXXXXXXXXX/NNNNNNNNNN)
-  static const String _realBannerId = '';
-  // Google's official test banner
-  static const String _testBannerId = 'ca-app-pub-3940256099942544/6300978111';
+  static const bool _useReal = kReleaseMode && !useTestAds;
+
+  static const String _bannerId = _useReal
+      ? 'ca-app-pub-3359756080855119/7460739222' // ඔයාගේ ID
+      : 'ca-app-pub-3940256099942544/6300978111'; // test
+  static const String _interstitialId = _useReal
+      ? 'ca-app-pub-3359756080855119/8271946373' // ඔයාගේ ID
+      : 'ca-app-pub-3940256099942544/1033173712'; // test
   // ------------------------------------------------------------------
 
-  String get bannerId =>
-      (kDebugMode || useTestAds) ? _testBannerId : _realBannerId;
+  String get bannerId => _bannerId;
 
   bool get supported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
-  /// Call [refresh] after a purchase / restore so banners disappear.
+  /// Call [refresh] after purchase / restore / login / logout.
   final ValueNotifier<int> planChanged = ValueNotifier<int>(0);
-  void refresh() => planChanged.value++;
+  void refresh() {
+    _interstitial?.dispose();
+    _interstitial = null;
+    planChanged.value++;
+  }
 
   Future<bool>? _ready;
+  InterstitialAd? _interstitial;
+  bool _loadingInterstitial = false;
 
   Future<bool> isFreeUser(AdAudience audience) async {
     final client = Supabase.instance.client;
@@ -58,6 +67,7 @@ class AdService {
 
   /// Consent (Google UMP) first, then the SDK. Runs once.
   Future<bool> ensureReady() async {
+    if (!supported) return false;
     final ok = await (_ready ??= _init());
     if (!ok) _ready = null; // try again next time (e.g. was offline)
     return ok;
@@ -83,10 +93,15 @@ class AdService {
     ConsentInformation.instance.requestConsentInfoUpdate(
       ConsentRequestParameters(),
       () async {
-        await ConsentForm.loadAndShowConsentFormIfRequired((error) {
-          if (error != null) debugPrint('Ads consent: ${error.message}');
-        });
-        if (!done.isCompleted) done.complete();
+        try {
+          await ConsentForm.loadAndShowConsentFormIfRequired((error) {
+            if (error != null) debugPrint('Ads consent: ${error.message}');
+          });
+        } catch (e) {
+          debugPrint('Ads consent: $e');
+        } finally {
+          if (!done.isCompleted) done.complete();
+        }
       },
       (error) {
         debugPrint('Ads consent: ${error.message}');
@@ -94,6 +109,58 @@ class AdService {
       },
     );
     return done.future;
+  }
+
+  /// Preload early, e.g. in initState of the screen.
+  Future<void> loadInterstitial(AdAudience audience) async {
+    if (!supported || _interstitial != null || _loadingInterstitial) return;
+    _loadingInterstitial = true;
+    try {
+      if (!await isFreeUser(audience) || !await ensureReady()) {
+        _loadingInterstitial = false;
+        return;
+      }
+      await InterstitialAd.load(
+        adUnitId: _interstitialId,
+        request: const AdRequest(),
+        adLoadCallback: InterstitialAdLoadCallback(
+          onAdLoaded: (ad) {
+            _interstitial = ad;
+            _loadingInterstitial = false;
+          },
+          onAdFailedToLoad: (e) {
+            debugPrint('Interstitial: $e');
+            _loadingInterstitial = false;
+          },
+        ),
+      );
+    } catch (e) {
+      debugPrint('Interstitial: $e');
+      _loadingInterstitial = false;
+    }
+  }
+
+  /// Call at a natural break (e.g. after a booking is done).
+  Future<void> showInterstitial(AdAudience audience) async {
+    final ad = _interstitial;
+    if (ad == null) {
+      unawaited(loadInterstitial(audience));
+      return;
+    }
+    if (!await isFreeUser(audience)) return;
+    if (!identical(_interstitial, ad)) return;
+    _interstitial = null;
+    ad.fullScreenContentCallback = FullScreenContentCallback(
+      onAdDismissedFullScreenContent: (ad) {
+        ad.dispose();
+        unawaited(loadInterstitial(audience));
+      },
+      onAdFailedToShowFullScreenContent: (ad, e) {
+        ad.dispose();
+        unawaited(loadInterstitial(audience));
+      },
+    );
+    await ad.show();
   }
 
   /// Settings screen: show an "Ad privacy" tile only when this is true.
