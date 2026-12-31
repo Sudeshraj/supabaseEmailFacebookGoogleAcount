@@ -13,8 +13,8 @@ class AdService {
 
   // ------------------------------------------------------------------
   // From AdSense. While either one is empty, the web shows no ads.
-  static const String clientId = ''; // ca-pub-XXXXXXXXXXXXXXXX
-  static const String slotId = ''; // display ad unit, digits only
+  static const String clientId = 'ca-pub-3359756080855119'; // ca-pub-XXXXXXXXXXXXXXXX
+  static const String slotId = '9082395353'; // display ad unit, digits only
   // ------------------------------------------------------------------
 
   bool get supported => clientId.isNotEmpty && slotId.isNotEmpty;
