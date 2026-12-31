@@ -13,7 +13,7 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>flutter_application_1</string>
+	<string>Beautibooker</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -50,6 +50,22 @@
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 
+	<!-- Universal links are handled by the app_links package (main.dart) -->
+	<key>FlutterDeepLinkingEnabled</key>
+	<false/>
+
+	<!-- Google AdMob app ID. The app crashes on start if this is missing.
+	     CHANGE before release: this is Google's iOS SAMPLE ID (test only) -->
+	<key>GADApplicationIdentifier</key>
+	<string>ca-app-pub-3940256099942544~1458002511</string>
+	<key>SKAdNetworkItems</key>
+	<array>
+		<dict>
+			<key>SKAdNetworkIdentifier</key>
+			<string>cstr6suwn9.skadnetwork</string>
+		</dict>
+	</array>
+
 	<!-- Firebase Messaging: Installation ID (must match Android + Dart flag) -->
 	<key>FirebaseMessagingInstallationIdEnabled</key>
 	<true/>
@@ -69,6 +85,11 @@
 	<string>fac153a4848f8ee9a80543c379b01b2f</string>
 	<key>FacebookDisplayName</key>
 	<string>Beautibooker</string>
+	<!-- same privacy settings as AndroidManifest.xml -->
+	<key>FacebookAutoLogAppEventsEnabled</key>
+	<false/>
+	<key>FacebookAdvertiserIDCollectionEnabled</key>
+	<false/>
 
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
@@ -95,7 +116,7 @@
 		<dict>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<!-- ⚠️ CHANGE: REVERSED_CLIENT_ID (iOS client) from GoogleService-Info.plist -->
+				<!-- CHANGE: REVERSED_CLIENT_ID from GoogleService-Info.plist -->
 				<string>com.googleusercontent.apps.YOUR_GOOGLE_CLIENT_ID</string>
 				<string>fb1957218565146104</string>
 			</array>

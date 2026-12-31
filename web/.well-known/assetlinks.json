@@ -1,0 +1,10 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.beautibooker.app",
+      "sha256_cert_fingerprints": ["29:56:C0:30:7C:DC:BB:48:C4:18:63:4E:A0:CA:EA:BE:A5:88:77:6F:C7:D6:AD:19:1D:93:B1:0D:5D:66:4E:48, 86:10:DD:27:5C:62:8D:B0:F6:BF:C1:64:C4:98:A8:7E:F6:AC:1B:79:F4:9A:68:12:23:CD:33:30:C7:FB:E4:FF, 0F:05:6F:41:2F:B0:B8:B0:4F:7F:25:6F:BE:EE:D5:6A:8B:3B:13:74:7A:6B:74:1D:BD:D9:2C:EA:A5:F0:7D:84"]
+    }
+  }
+]

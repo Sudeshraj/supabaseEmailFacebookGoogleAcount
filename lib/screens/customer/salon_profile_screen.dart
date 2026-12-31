@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
@@ -12,6 +13,7 @@ import '../../extensions/context_extensions.dart';
 import '../../widgets/offer_rules_ui.dart';
 import '../../widgets/report_business_button.dart';
 import '../../widgets/review_safety.dart';
+import '../../widgets/salon_share_post.dart';
 import '../../widgets/social_links.dart';
 import '../../utils/map_link_utils.dart';
 import 'salon_reviews_screen.dart';
@@ -931,54 +933,175 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
     );
   }
 
-  // Share button: choose between the share sheet and copying the link
-  void _showShareOptions() {
-    showModalBottomSheet<void>(
+  // the public page: Facebook / WhatsApp show a preview for this link
+  String get _publicLink => 'https://www.beautibooker.com/s/${_salon['id']}';
+
+  Future<void> _copyLink() async {
+    await Clipboard.setData(ClipboardData(text: _publicLink));
+    if (!mounted) return;
+    _showSnackBar('Link copied', Colors.green);
+  }
+
+  Future<void> _openShareUrl(Uri url) async {
+    try {
+      if (await launchUrl(url, mode: LaunchMode.externalApplication)) return;
+    } catch (_) {
+      // handled below
+    }
+    await _copyLink();
+  }
+
+  // "Post": cover, logo and service list shared as one picture
+  Future<void> _showSharePost() async {
+    final menu = await _menuTreeFuture;
+    if (!mounted) return;
+    await showDialog<void>(
       context: context,
-      backgroundColor: context.cardColor,
-      constraints: const BoxConstraints(maxWidth: 500),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      builder: (sheetContext) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: Icon(Icons.share, color: context.primaryColor),
-              title: Text('Share', style: TextStyle(color: context.textColor)),
-              onTap: () {
-                Navigator.pop(sheetContext);
-                _shareBusiness();
-              },
-            ),
-            ListTile(
-              leading: Icon(Icons.link, color: context.primaryColor),
-              title: Text(
-                'Copy link',
-                style: TextStyle(color: context.textColor),
-              ),
-              onTap: () async {
-                Navigator.pop(sheetContext);
-                await Clipboard.setData(ClipboardData(text: _publicLink));
-                if (!mounted) return;
-                _showSnackBar('Link copied', Colors.green);
-              },
-            ),
-          ],
-        ),
+      builder: (_) => SalonShareDialog(
+        salon: _salon,
+        menu: menu,
+        rating: _averageRating,
+        reviews: _totalReviews,
+        link: _publicLink,
+        formatPrice: _formatPrice,
       ),
     );
   }
 
-  // the public page: Facebook / WhatsApp show a preview for this link
-  String get _publicLink => 'https://www.beautibooker.com/s/${_salon['id']}';
+  // Share button: our own dialog, because "Copy link" cannot be added to
+  // the system share dialog
+  void _showShareDialog() {
+    final link = _publicLink;
+    final text = '${_salon['name'] ?? ''} $link'.trim();
 
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: context.cardColor,
+      constraints: const BoxConstraints(maxWidth: 500),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) {
+        Widget option(
+          IconData icon,
+          String label,
+          Color color,
+          VoidCallback onTap,
+        ) {
+          return InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () {
+              Navigator.pop(sheetContext);
+              onTap();
+            },
+            child: SizedBox(
+              width: 84,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    CircleAvatar(
+                      radius: 26,
+                      backgroundColor: color,
+                      child: Icon(icon, color: Colors.white),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      label,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: context.textColor,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }
+
+        return SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Share',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    color: context.textColor,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 4,
+                  runSpacing: 4,
+                  children: [
+                    option(
+                      Icons.image,
+                      'Post',
+                      Colors.purple,
+                      _showSharePost,
+                    ),
+                    option(
+                      Icons.chat,
+                      'WhatsApp',
+                      const Color(0xFF25D366),
+                      () => _openShareUrl(
+                        Uri.https('wa.me', '/', {'text': text}),
+                      ),
+                    ),
+                    option(
+                      Icons.facebook,
+                      'Facebook',
+                      const Color(0xFF1877F2),
+                      // The Facebook app opens an EMPTY post for sharer.php
+                      // links, so phones use the system dialog (pick
+                      // Facebook there). The web uses sharer.php.
+                      kIsWeb
+                          ? () => _openShareUrl(
+                              Uri.https(
+                                'www.facebook.com',
+                                '/sharer/sharer.php',
+                                {'u': link},
+                              ),
+                            )
+                          : _shareBusiness,
+                    ),
+                    option(
+                      Icons.send,
+                      'Telegram',
+                      const Color(0xFF229ED9),
+                      () => _openShareUrl(
+                        Uri.https('t.me', '/share/url', {'url': link}),
+                      ),
+                    ),
+                    option(Icons.link, 'Copy link', Colors.grey, _copyLink),
+                    option(
+                      Icons.more_horiz,
+                      'More',
+                      context.primaryColor,
+                      _shareBusiness,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  // "More": the system share dialog with every other installed app
   Future<void> _shareBusiness() async {
     final link = _publicLink;
-    final details = [_salon['name'], _salon['address'], _salon['phone'], link]
-        .where((v) => v != null && v.toString().isNotEmpty)
-        .join('\n');
 
     // iPad needs an anchor for the share popover
     final box = context.findRenderObject() as RenderBox?;
@@ -986,18 +1109,18 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
     try {
       await SharePlus.instance.share(
         ShareParams(
-          text: details,
+          text: link,
           subject: _salon['name']?.toString(),
           sharePositionOrigin:
               box == null ? null : box.localToGlobal(Offset.zero) & box.size,
-          // browsers without a share sheet: copy instead of opening email
+          // browsers without a share dialog: copy instead of opening email
           mailToFallbackEnabled: false,
         ),
       );
     } catch (_) {
-      await Clipboard.setData(ClipboardData(text: details));
+      await Clipboard.setData(ClipboardData(text: link));
       if (!mounted) return;
-      _showSnackBar('Business details copied', Colors.green);
+      _showSnackBar('Link copied', Colors.green);
     }
   }
 
@@ -1686,7 +1809,7 @@ class _SalonProfileScreenState extends State<SalonProfileScreen> {
                   ),
                   child: const Icon(Icons.share, color: Colors.white, size: 22),
                 ),
-                onPressed: _showShareOptions,
+                onPressed: _showShareDialog,
               ),
               const SizedBox(width: 8),
               IconButton(
