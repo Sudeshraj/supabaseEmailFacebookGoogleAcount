@@ -621,21 +621,6 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
     return _salonTimezone == _userTimezone;
   }
 
-  /// Convert a TimeOfDay from salon timezone to user timezone
-  TimeOfDay _convertSalonTimeToUserTime(TimeOfDay salonTime) {
-    if (_isSameTimezone) return salonTime;
-    try {
-      return TimezoneService.convertTimeOfDayBetweenTimezones(
-        salonTime,
-        fromTimezone: _salonTimezone,
-        toTimezone: _userTimezone,
-      );
-    } catch (e) {
-      debugPrint('❌ Error in _convertSalonTimeToUserTime: $e');
-      return salonTime;
-    }
-  }
-
   /// Format TimeOfDay for display (e.g., "9:30 AM")
   String _formatTimeOfDay(TimeOfDay time) {
     final hour = time.hour == 0
@@ -719,15 +704,6 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
                   color: isDark ? Colors.white : Colors.black87,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Choose the timezone where the business is located. All '
-                'opening hours, schedules and bookings use it.',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: isDark ? Colors.white60 : Colors.grey[600],
                 ),
               ),
               const SizedBox(height: 14),
@@ -1065,8 +1041,7 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
 
       // ✅ Fallback if empty (uses _kDefaultSalonTimezone)
       if (_userTimezone.isEmpty) {
-        _userTimezone = _kDefaultSalonTimezone;
-        debugPrint('⚠️ User TZ empty → using default: $_kDefaultSalonTimezone');
+        _userTimezone = _kDefaultSalonTimezone;       
       }
 
       // ✅ Starting point only: the business is probably in the country of
@@ -1310,6 +1285,22 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
     );
   }
 
+  /// Field label with a red * for required fields
+  Widget _requiredLabel(String text, {TextStyle? style}) {
+    return Text.rich(
+      TextSpan(
+        text: text,
+        children: const [
+          TextSpan(
+            text: ' *',
+            style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold),
+          ),
+        ],
+      ),
+      style: style,
+    );
+  }
+
   Widget _buildTextField({
     required TextEditingController controller,
     required String label,
@@ -1319,6 +1310,7 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
     int maxLines = 1,
     bool isEmail = false,
     bool rebuildOnChange = false,
+    bool isRequired = false,
   }) {
     final isDark = _isDark;
 
@@ -1335,7 +1327,8 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
           if (rebuildOnChange) setState(() {});
         },
         decoration: InputDecoration(
-          labelText: label,
+          labelText: isRequired ? null : label,
+          label: isRequired ? _requiredLabel(label) : null,
           hintText: hint,
           hintStyle: TextStyle(color: isDark ? Colors.white70 : Colors.grey),
           prefixIcon: Icon(icon, color: isDark ? Colors.white70 : Colors.grey),
@@ -1385,7 +1378,6 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
     final isDark = _isDark;
     final hasText = _phoneController.text.trim().isNotEmpty;
     final showError = hasText && !_isPhoneValid;
-    final e164 = _buildE164();
 
     final errorMessage = _phoneIso == 'LK'
         ? 'Enter valid phone number (e.g., 0771234567)'
@@ -1500,28 +1492,6 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
               ),
             ],
           ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              Icon(
-                Icons.auto_awesome,
-                size: 11,
-                color: isDark ? Colors.teal[300] : Colors.teal[700],
-              ),
-              const SizedBox(width: 4),
-              Expanded(
-                child: Text(
-                  (e164 != null && _isPhoneValid)
-                      ? 'Will be saved as $e164 (works with WhatsApp / SMS / calls)'
-                      : 'Country code auto-detected from business timezone — tap to change',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: isDark ? Colors.teal[300] : Colors.teal[700],
-                  ),
-                ),
-              ),
-            ],
-          ),
         ],
       ),
     );
@@ -1575,7 +1545,7 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
             onTap: _showAddressCountryPicker,
             child: InputDecorator(
               decoration: InputDecoration(
-                labelText: 'Country *',
+                label: _requiredLabel('Country'),
                 prefixIcon: Icon(
                   Icons.public,
                   color: isDark ? Colors.white70 : Colors.grey,
@@ -1616,27 +1586,6 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
                 ],
               ),
             ),
-          ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              Icon(
-                Icons.auto_awesome,
-                size: 11,
-                color: isDark ? Colors.teal[300] : Colors.teal[700],
-              ),
-              const SizedBox(width: 4),
-              Expanded(
-                child: Text(
-                  // ✅ the business timezone follows the country
-                  'Business timezone: ${TimezoneService.getFullTimezoneDisplayFor(_salonTimezone.isEmpty ? _kDefaultSalonTimezone : _salonTimezone)} — follows the country you select',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: isDark ? Colors.teal[300] : Colors.teal[700],
-                  ),
-                ),
-              ),
-            ],
           ),
         ],
       ),
@@ -1933,8 +1882,8 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            'Business Type * (you can select more than one)',
+          _requiredLabel(
+            'Business Type',
             style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w600,
@@ -2331,6 +2280,7 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
     required String value,
     required String hint,
     required VoidCallback? onTap,
+    bool isRequired = false,
   }) {
     final isDark = _isDark;
     final borderColor = isDark ? Colors.grey[700]! : Colors.grey[300]!;
@@ -2344,7 +2294,8 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
         onTap: onTap,
         child: InputDecorator(
           decoration: InputDecoration(
-            labelText: label,
+            labelText: isRequired ? null : label,
+            label: isRequired ? _requiredLabel(label) : null,
             prefixIcon: Icon(
               icon,
               color: isDark ? Colors.white70 : Colors.grey,
@@ -2475,7 +2426,8 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
       final upperLabel = _levelVisible(2) ? dLabel : pLabel;
       children.add(
         _buildPickerField(
-          label: '$cLabel *',
+          label: cLabel,
+          isRequired: true,
           icon: Icons.location_city,
           value: _cityController.text,
           hint: cMode == 'disabled'
@@ -2499,7 +2451,8 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
       children.add(
         _buildTextField(
           controller: _cityController,
-          label: '$cLabel *',
+          label: cLabel,
+          isRequired: true,
           hint: 'Enter ${cLabel.toLowerCase()}',
           icon: Icons.location_city,
           rebuildOnChange: true,
@@ -2705,14 +2658,6 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
                 color: isDark ? Colors.white : Colors.black87,
               ),
             ),
-            const SizedBox(height: 4),
-            Text(
-              'Optional. Customers can open your business in Google Maps.',
-              style: TextStyle(
-                fontSize: 12,
-                color: isDark ? Colors.white60 : Colors.grey[600],
-              ),
-            ),
             const SizedBox(height: 16),
 
             // ---------- Use current location ----------
@@ -2903,28 +2848,6 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
               ),
             ],
 
-            const SizedBox(height: 8),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(
-                  Icons.shield_outlined,
-                  size: 12,
-                  color: isDark ? Colors.white38 : Colors.grey[500],
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    'Only Google Maps, Apple Maps, OpenStreetMap and Waze '
-                    'links are accepted.',
-                    style: TextStyle(
-                      fontSize: 10,
-                      color: isDark ? Colors.white38 : Colors.grey[500],
-                    ),
-                  ),
-                ),
-              ],
-            ),
           ],
         ),
       ),
@@ -3000,16 +2923,6 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
                   ),
                 ),
               ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-              _currencyManuallyChosen
-                  ? 'You chose this currency. It stays even if the country changes.'
-                  : 'Auto-detected from business timezone ($_salonTimezone)',
-              style: TextStyle(
-                fontSize: 12,
-                color: isDark ? Colors.white60 : Colors.grey,
-              ),
             ),
             const SizedBox(height: 16),
             DropdownButtonFormField<String>(
@@ -3098,35 +3011,6 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
                   });
                 }
               },
-            ),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: Colors.teal.withValues(alpha: 0.05),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Colors.teal.withValues(alpha: 0.2)),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.info_outline,
-                    size: 14,
-                    color: isDark ? Colors.teal[300] : Colors.teal[700],
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'All prices will be in $_salonCurrencyCode ($_salonCurrencySymbol). '
-                      'The currency can not be changed after services or bookings are added.',
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: isDark ? Colors.teal[300] : Colors.teal[700],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
             ),
           ],
         ),
@@ -3766,13 +3650,6 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
         _salonTimezone.isNotEmpty &&
         _userTimezone.isNotEmpty;
 
-    final userOpenTime = showUserTime
-        ? _convertSalonTimeToUserTime(_openTimeLocal)
-        : null;
-    final userCloseTime = showUserTime
-        ? _convertSalonTimeToUserTime(_closeTimeLocal)
-        : null;
-
     return Card(
       color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -3854,15 +3731,6 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
                               color: Colors.orange[700],
                             ),
                           ),
-                          const SizedBox(height: 2),
-                          Text(
-                            'Times below are the business\'s own time',
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontStyle: FontStyle.italic,
-                              color: isDark ? Colors.white60 : Colors.grey[600],
-                            ),
-                          ),
                         ],
                       ),
                     ),
@@ -3922,80 +3790,6 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
               ),
             ],
 
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF2A2A2A) : Colors.grey[100],
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(
-                        Icons.info_outline,
-                        size: 14,
-                        color: isDark ? Colors.white70 : Colors.grey,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Business hours: '
-                          '${_formatTimeOfDay(_openTimeLocal)} - '
-                          '${_formatTimeOfDay(_closeTimeLocal)}',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: isDark ? Colors.white70 : Colors.grey[800],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  // ✅ Device time reference
-                  if (showUserTime &&
-                      userOpenTime != null &&
-                      userCloseTime != null) ...[
-                    const SizedBox(height: 4),
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.phone_android,
-                          size: 12,
-                          color: isDark ? Colors.blue[300] : Colors.blue[700],
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            'Your time: '
-                            '${_formatTimeOfDay(userOpenTime)} - '
-                            '${_formatTimeOfDay(userCloseTime)}',
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontStyle: FontStyle.italic,
-                              color: isDark
-                                  ? Colors.blue[300]
-                                  : Colors.blue[700],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                  const SizedBox(height: 4),
-                  Text(
-                    'Stored in UTC · Times shown for business location',
-                    style: TextStyle(
-                      fontSize: 9,
-                      fontStyle: FontStyle.italic,
-                      color: isDark ? Colors.white38 : Colors.grey[500],
-                    ),
-                  ),
-                ],
-              ),
-            ),
           ],
         ),
       ),
@@ -4465,7 +4259,8 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
                 const SizedBox(height: 16),
                 _buildTextField(
                   controller: _nameController,
-                  label: 'Business Name *',
+                  label: 'Business Name',
+                  isRequired: true,
                   hint: 'Enter business name',
                   icon: Icons.store,
                   rebuildOnChange: true,
@@ -4548,14 +4343,6 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
                   icon: Icons.location_on,
                   maxLines: 2,
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  'Country and city help customers find your business with filters',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: _isDark ? Colors.white70 : Colors.grey[500],
-                  ),
-                ),
               ],
             ),
           ),
@@ -4593,14 +4380,6 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
                   icon: Icons.email,
                   keyboardType: TextInputType.emailAddress,
                   isEmail: true,
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Phone and email are optional but recommended',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: _isDark ? Colors.white70 : Colors.grey[500],
-                  ),
                 ),
               ],
             ),
@@ -4957,6 +4736,8 @@ class _CreateSalonScreenState extends State<CreateSalonScreen>
             // centering (1000px on web) is applied INSIDE the scroll view, so
             // the content layout looks exactly the same as before.
             child: SingleChildScrollView(
+              // a new key per step makes every step open at the top
+              key: ValueKey(_currentStep),
               child: Center(
                 child: ConstrainedBox(
                   constraints: BoxConstraints(

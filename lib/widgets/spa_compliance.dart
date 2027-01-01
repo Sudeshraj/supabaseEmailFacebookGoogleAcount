@@ -6,6 +6,12 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 /// needs review, use business_types.requires_review (spa and ayurveda).
 const String kSpaTypeCode = 'spa_wellness';
 
+/// Red * shown after the text of a required field
+const TextSpan _requiredMark = TextSpan(
+  text: ' *',
+  style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold),
+);
+
 /// Registration copy (required), shown when a selected business type needs
 /// review. Spa / Ayurveda also get the agreement checkbox.
 class SpaComplianceSection extends StatelessWidget {
@@ -67,13 +73,20 @@ class SpaComplianceSection extends StatelessWidget {
               onChanged: (v) => onConfirmedChanged(v ?? false),
               controlAffinity: ListTileControlAffinity.leading,
               contentPadding: EdgeInsets.zero,
-              title: const Text(
-                'I confirm that my business offers only lawful, non-sexual services.',
+              title: const Text.rich(
+                TextSpan(
+                  text:
+                      'I confirm that my business offers only lawful, non-sexual services.',
+                  children: [_requiredMark],
+                ),
               ),
             ),
           const SizedBox(height: 4),
-          Text(
-            'Business registration copy * (required)',
+          Text.rich(
+            const TextSpan(
+              text: 'Business registration copy',
+              children: [_requiredMark],
+            ),
             style: theme.textTheme.bodySmall,
           ),
           const SizedBox(height: 8),

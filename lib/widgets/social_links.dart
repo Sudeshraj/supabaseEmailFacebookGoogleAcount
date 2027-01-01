@@ -256,12 +256,7 @@ class SocialLinksFields extends StatelessWidget {
                 color: dark ? Colors.white : Colors.black87,
               ),
             ),
-            const SizedBox(height: 4),
-            Text(
-              'Optional. Customers can open your pages from your profile.',
-              style: theme.textTheme.bodySmall,
-            ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 16),
             for (final p in SocialPlatform.values)
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
