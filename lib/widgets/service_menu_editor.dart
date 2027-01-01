@@ -651,19 +651,19 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
     return name;
   }
 
-  Color _hexToColor(String hex) {
-    if (hex.startsWith('#')) {
-      return Color(int.parse('0xFF${hex.substring(1)}'));
-    }
-    return AppTheme.primary;
-  }
-
   IconData _iconFromName(String? name) {
     final found = _iconSuggestions.firstWhere(
       (i) => i['name'] == name,
       orElse: () => _iconSuggestions.first,
     );
     return found['icon'] as IconData;
+  }
+
+  Color _hexToColor(String hex) {
+    if (hex.startsWith('#')) {
+      return Color(int.parse('0xFF${hex.substring(1)}'));
+    }
+    return AppTheme.primary;
   }
 
   // ============================================
@@ -1231,8 +1231,13 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                     backgroundColor: Colors.orange,
                     foregroundColor: Colors.white,
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 20,
-                      vertical: 10,
+                      horizontal: 28,
+                      vertical: 12,
+                    ),
+                    minimumSize: const Size(120, 48),
+                    textStyle: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
                     ),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(10),
@@ -1529,8 +1534,13 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                     backgroundColor: Colors.blue,
                     foregroundColor: Colors.white,
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 20,
-                      vertical: 10,
+                      horizontal: 28,
+                      vertical: 12,
+                    ),
+                    minimumSize: const Size(120, 48),
+                    textStyle: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
                     ),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(10),
@@ -2004,21 +2014,23 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                                   showNewAgeForm
                                       ? Icons.close
                                       : Icons.add_circle_outline,
-                                  size: 14,
+                                  size: 20,
                                   color: Colors.green,
                                 ),
                                 label: Text(
                                   showNewAgeForm ? 'Cancel' : 'Add New',
                                   style: const TextStyle(
-                                    fontSize: 11,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.bold,
                                     color: Colors.green,
                                   ),
                                 ),
                                 style: TextButton.styleFrom(
                                   padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
+                                    horizontal: 10,
                                   ),
-                                  minimumSize: Size.zero,
+                                  minimumSize: const Size(0, 44),
+                                  side: const BorderSide(color: Colors.green),
                                 ),
                               )
                             : null,
@@ -2274,16 +2286,19 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                                         }
                                       }
                                     },
-                                    icon: const Icon(Icons.save, size: 14),
+                                    icon: const Icon(Icons.save, size: 20),
                                     label: const Text(
                                       'Save Age Category',
-                                      style: TextStyle(fontSize: 11),
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.bold,
+                                      ),
                                     ),
                                     style: ElevatedButton.styleFrom(
                                       backgroundColor: Colors.green,
                                       foregroundColor: Colors.white,
                                       padding: const EdgeInsets.symmetric(
-                                        vertical: 8,
+                                        vertical: 14,
                                       ),
                                       shape: RoundedRectangleBorder(
                                         borderRadius: BorderRadius.circular(8),
@@ -2684,8 +2699,13 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                     backgroundColor: Colors.purple,
                     foregroundColor: Colors.white,
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 20,
-                      vertical: 10,
+                      horizontal: 28,
+                      vertical: 12,
+                    ),
+                    minimumSize: const Size(120, 48),
+                    textStyle: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
                     ),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(10),
@@ -2797,9 +2817,9 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
         if (_hasDuplicateVariants(svc['variants'] as List)) {
           await showCustomAlert(
             context: context,
-            title: 'Duplicate variants',
+            title: 'Duplicate variant',
             message:
-                '"${svc['name']}" (${cat['display_name']}) has two variants with the same name, gender, age category and duration. Please remove or change one of them.',
+                '"${svc['name']}" (${cat['display_name']}) has two variant entries with the same name, gender, age category and duration. Please remove or change one of them.',
             isError: true,
           );
           return;
@@ -2829,7 +2849,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
       message:
           'This will save ${_categories.length} categor${_categories.length == 1 ? 'y' : 'ies'}, '
           '$totalServices service${totalServices == 1 ? '' : 's'}, '
-          'and $totalVariants variant${totalVariants == 1 ? '' : 's'} to the database.'
+          'and $totalVariants variant option${totalVariants == 1 ? '' : 's'} to the database.'
           '${_isSpa && _reviewStatus == 'approved' ? '\n\nNote: new or changed spa / health services (and services in your own custom categories) are shown to customers only after we approve them.' : ''}',
       confirmLabel: 'OK',
       confirmColor: AppTheme.primary,
@@ -3137,7 +3157,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
         _showSnackBar(
           'Saved: ${_categories.length} categor${_categories.length == 1 ? 'y' : 'ies'}, '
           '$totalServices service${totalServices == 1 ? '' : 's'}, '
-          '$totalVariants variant${totalVariants == 1 ? '' : 's'}',
+          '$totalVariants variant option${totalVariants == 1 ? '' : 's'}',
           Colors.green,
         );
       }
@@ -3179,6 +3199,13 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
   //   Service  → UPPERCASE bold, letter-spaced line
   //   Variant  → name + details on the left, price on the right
   // ============================================
+  // Hierarchy is shown by position only
+  static const double _serviceIndent = 2;
+  static const double _variantIndent = 26; // = number column width
+  // Item rows and add buttons share these, so their numbers line up exactly
+  static const double _lineInset = 8;
+  static const double _numberWidth = 26;
+
   static const List<String> _serifFallback = [
     'Georgia',
     'Times New Roman',
@@ -3188,29 +3215,10 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
   Widget _buildTreeCard() {
     final isDark = _isDark;
     final accent = widget.accentColor;
-    final base = isDark ? const Color(0xFF1E1E1E) : Colors.white;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: [
-            Color.alphaBlend(
-              accent.withValues(alpha: isDark ? 0.08 : 0.05),
-              base,
-            ),
-            Color.alphaBlend(
-              accent.withValues(alpha: isDark ? 0.16 : 0.11),
-              base,
-            ),
-          ],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: accent.withValues(alpha: 0.25), width: 1.2),
-      ),
+      padding: const EdgeInsets.symmetric(vertical: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -3274,30 +3282,15 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
           ],
 
           if (_categories.isEmpty) ...[
-            // Nothing yet — clickable skeleton of the same shape.
-            _buildAddLine(
-              isDark: isDark,
-              label: 'New Category',
-              color: Colors.orange,
-              onTap: () => _openCategoryDialog(),
-            ),
-            _buildAddLine(
-              isDark: isDark,
-              indent: 14,
-              label: 'New Service',
-              color: Colors.blue,
-              muted: true,
-              onTap: () => _showSnackBar('Add a category first', Colors.orange),
-            ),
-            _buildAddLine(
-              isDark: isDark,
-              indent: 28,
-              label: 'New Variant',
-              color: Colors.purple,
-              muted: true,
-              onTap: () => _showSnackBar(
-                'Add a category and service first',
-                Colors.orange,
+            // Nothing yet: one button, with an animated hand pointing at it
+            _TapHint(
+              color: isDark ? const Color(0xFFFBBF24) : const Color(0xFFB45309),
+              child: _buildAddLine(
+                isDark: isDark,
+                label: 'Category',
+                number: 1,
+                color: Colors.orange,
+                onTap: () => _openCategoryDialog(),
               ),
             ),
           ] else ...[
@@ -3307,7 +3300,8 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
             // Last item of the category list
             _buildAddLine(
               isDark: isDark,
-              label: 'New Category',
+              label: 'Category',
+              number: _categories.length + 1,
               color: Colors.orange,
               onTap: () => _openCategoryDialog(),
             ),
@@ -3322,37 +3316,40 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
     final isDark = _isDark;
     final cat = _categories[catIndex];
     final catColor = _hexToColor((cat['color'] ?? '#FF6B8B').toString());
-    final catIcon = _iconFromName(cat['icon_name']?.toString());
     final services = cat['services'] as List;
     final desc = (cat['description'] ?? '').toString().trim();
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+      margin: const EdgeInsets.only(bottom: 18),
+      padding: const EdgeInsets.fromLTRB(6, 8, 4, 10),
       decoration: BoxDecoration(
-        color: catColor.withValues(alpha: isDark ? 0.10 : 0.08),
+        color: catColor.withValues(alpha: isDark ? 0.10 : 0.07),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: catColor.withValues(alpha: 0.22)),
+        border: Border.all(color: catColor.withValues(alpha: 0.45), width: 1.4),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Heading row: name is CENTERED. The empty box on the left is the
-          // same width as the two action icons on the right, so the name
-          // sits exactly in the middle.
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
+          // Name in the exact center, actions on the right
+          Stack(
+            alignment: Alignment.center,
             children: [
-              const SizedBox(width: 52),
-              Expanded(
+              Container(
+                width: double.infinity,
+                constraints: const BoxConstraints(minHeight: 48),
+                padding: const EdgeInsets.symmetric(horizontal: 82),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Icon(catIcon, size: 19, color: catColor),
-                    const SizedBox(width: 8),
+                    Icon(
+                      _iconFromName(cat['icon_name']?.toString()),
+                      size: 19,
+                      color: catColor,
+                    ),
+                    const SizedBox(width: 6),
                     Flexible(
                       child: Text(
-                        (cat['display_name'] ?? '').toString(),
+                        '${catIndex + 1}. ${cat['display_name'] ?? ''}',
                         textAlign: TextAlign.center,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
@@ -3361,8 +3358,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                           fontFamilyFallback: _serifFallback,
                           fontStyle: FontStyle.italic,
                           fontSize: 21,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: 0.3,
+                          fontWeight: FontWeight.w700,
                           color: catColor,
                         ),
                       ),
@@ -3370,52 +3366,54 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                   ],
                 ),
               ),
-              _iconAction(
-                icon: Icons.edit_outlined,
-                color: Colors.blue,
-                tooltip: 'Edit category',
-                size: 16,
-                onTap: () => _openCategoryDialog(editIndex: catIndex),
-              ),
-              _iconAction(
-                icon: Icons.delete_outline,
-                color: Colors.red,
-                tooltip: 'Delete category',
-                size: 16,
-                onTap: () async {
-                  final ok = await _confirmDelete(
-                    title: 'Delete Category?',
-                    message:
-                        'Remove "${cat['display_name']}" and all its services?',
-                  );
-                  if (ok && mounted) {
-                    setState(() => _categories.removeAt(catIndex));
-                  }
-                },
+              Positioned(
+                right: 0,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _iconAction(
+                      icon: Icons.edit_outlined,
+                      color: Colors.blue,
+                      tooltip: 'Edit category',
+                      size: 19,
+                      onTap: () => _openCategoryDialog(editIndex: catIndex),
+                    ),
+                    _iconAction(
+                      icon: Icons.delete_outline,
+                      color: Colors.red,
+                      tooltip: 'Delete category',
+                      size: 19,
+                      onTap: () async {
+                        final ok = await _confirmDelete(
+                          title: 'Delete Category?',
+                          message:
+                              'Remove "${cat['display_name']}" and all its services?',
+                        );
+                        if (ok && mounted) {
+                          setState(() => _categories.removeAt(catIndex));
+                        }
+                      },
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
-          // Small description, centered, directly under the name
           if (desc.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Center(
-                child: Text(
-                  desc,
-                  textAlign: TextAlign.center,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontStyle: FontStyle.italic,
-                    color: isDark ? Colors.white54 : Colors.grey[600],
-                  ),
+            Center(
+              child: Text(
+                desc,
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: isDark ? Colors.white54 : Colors.grey[600],
                 ),
               ),
             ),
-          // Underline: only categories get a line
           Container(
-            margin: const EdgeInsets.only(top: 6),
+            margin: const EdgeInsets.only(top: 6, bottom: 12),
             height: 1.4,
             decoration: BoxDecoration(
               gradient: LinearGradient(
@@ -3427,18 +3425,24 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
               ),
             ),
           ),
-          const SizedBox(height: 14),
 
-          // Services of this category
-          for (int si = 0; si < services.length; si++)
-            _buildServiceBlock(catIndex, si),
-
-          // Last item of the service list
-          _buildAddLine(
-            isDark: isDark,
-            label: 'New Service',
-            color: Colors.blue,
-            onTap: () => _openServiceDialog(categoryIndex: catIndex),
+          // Level 2: services
+          Padding(
+            padding: const EdgeInsets.only(left: _serviceIndent),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (int si = 0; si < services.length; si++)
+                  _buildServiceBlock(catIndex, si),
+                _buildAddLine(
+                  isDark: isDark,
+                  label: 'Service',
+                  number: services.length + 1,
+                  color: Colors.blue,
+                  onTap: () => _openServiceDialog(categoryIndex: catIndex),
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -3481,22 +3485,33 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
     final variants = svc['variants'] as List;
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.only(bottom: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
+              const SizedBox(width: _lineInset),
+              SizedBox(
+                width: _numberWidth,
+                child: Text(
+                  '${si + 1}.',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                    color: isDark ? Colors.white : Colors.black87,
+                  ),
+                ),
+              ),
               Expanded(
                 child: Text(
-                  '${si + 1}. ${(svc['name'] ?? '').toString().toUpperCase()}',
+                  (svc['name'] ?? '').toString().toUpperCase(),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 14,
                     fontWeight: FontWeight.w800,
-                    letterSpacing: 1.3,
+                    letterSpacing: 0.8,
                     color: isDark ? Colors.white : Colors.black87,
                   ),
                 ),
@@ -3505,7 +3520,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                 icon: Icons.edit_outlined,
                 color: Colors.blue,
                 tooltip: 'Edit service',
-                size: 14,
+                size: 18,
                 onTap: () => _openServiceDialog(
                   categoryIndex: catIndex,
                   editServiceIndex: si,
@@ -3515,7 +3530,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
                 icon: Icons.delete_outline,
                 color: Colors.red,
                 tooltip: 'Delete service',
-                size: 14,
+                size: 18,
                 onTap: () async {
                   final ok = await _confirmDelete(
                     title: 'Delete Service?',
@@ -3532,19 +3547,19 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
           ),
           if ((svc['review_status'] ?? 'approved') != 'approved')
             _buildServiceReviewNote(svc),
-          // Variants: start further to the right than the service
+
+          // Level 3: variants
           Padding(
-            padding: const EdgeInsets.only(left: 22, top: 2),
+            padding: const EdgeInsets.only(left: _variantIndent),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 for (int vi = 0; vi < variants.length; vi++)
                   _buildVariantRow(catIndex, si, vi),
-
-                // Last item of the variant list
                 _buildAddLine(
                   isDark: isDark,
-                  label: 'New Variant',
+                  label: 'Variants',
+                  number: variants.length + 1,
                   color: Colors.purple,
                   onTap: () => _openVariantDialog(
                     categoryIndex: catIndex,
@@ -3559,7 +3574,7 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
     );
   }
 
-  // ── VARIANT ROW: name/details left, price right ──
+  // ── VARIANT ROW: card with name, details, price + actions ──
   Widget _buildVariantRow(int catIndex, int si, int vi) {
     final isDark = _isDark;
     final v =
@@ -3567,143 +3582,171 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
             as List)[vi];
     final details = _variantSubtitleParts(v);
     final priceSet = v['price_set'] == true;
+    final titleColor = isDark ? Colors.white : const Color(0xFF1F1F1F);
+    final detailColor = isDark ? Colors.white70 : const Color(0xFF4B5563);
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          // Bullet
-          Container(
-            width: 5,
-            height: 5,
-            margin: const EdgeInsets.only(right: 8),
-            decoration: BoxDecoration(
-              color: isDark ? Colors.white54 : Colors.grey[600],
-              shape: BoxShape.circle,
-            ),
-          ),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  _variantTitle(v),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w400,
-                    color: isDark ? Colors.white70 : Colors.grey[800],
-                  ),
+    void edit() => _openVariantDialog(
+      categoryIndex: catIndex,
+      serviceIndex: si,
+      editVariantIndex: vi,
+    );
+
+    return InkWell(
+      onTap: edit,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: Row(
+          children: [
+            const SizedBox(width: _lineInset),
+            SizedBox(
+              width: _numberWidth,
+              child: Text(
+                '${vi + 1}.',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: isDark
+                      ? const Color(0xFFD8B4FE)
+                      : const Color(0xFF7E22CE),
                 ),
-                if (details.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2),
-                    child: Text(
-                      details.join(' • '),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 10,
-                        color: isDark ? Colors.white54 : Colors.grey[600],
-                      ),
+              ),
+            ),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _variantTitle(v),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w500,
+                      color: titleColor,
                     ),
                   ),
-              ],
+                  if (details.isNotEmpty)
+                    Text(
+                      details.join(' • '),
+                      style: TextStyle(fontSize: 12, color: detailColor),
+                    ),
+                ],
+              ),
             ),
-          ),
-          const SizedBox(width: 8),
-          // Price on the right, like the price list
-          Text(
-            priceSet ? _formatPriceDisplay(v) : 'Not set',
-            textAlign: TextAlign.right,
-            style: TextStyle(
-              fontSize: priceSet ? 12.5 : 10.5,
-              fontWeight: priceSet ? FontWeight.w700 : FontWeight.w400,
-              fontStyle: priceSet ? FontStyle.normal : FontStyle.italic,
-              color: priceSet
-                  ? Colors.teal
-                  : (isDark ? Colors.white38 : Colors.grey[500]),
+            const SizedBox(width: 8),
+            Text(
+              priceSet ? _formatPriceDisplay(v) : 'Not set',
+              style: TextStyle(
+                fontSize: priceSet ? 14 : 12,
+                fontWeight: priceSet ? FontWeight.w800 : FontWeight.w400,
+                color: priceSet
+                    ? (isDark
+                          ? const Color(0xFF5EEAD4)
+                          : const Color(0xFF0F766E))
+                    : detailColor,
+              ),
             ),
-          ),
-          const SizedBox(width: 4),
-          _iconAction(
-            icon: Icons.edit_outlined,
-            color: Colors.blue,
-            tooltip: 'Edit variant',
-            size: 14,
-            onTap: () => _openVariantDialog(
-              categoryIndex: catIndex,
-              serviceIndex: si,
-              editVariantIndex: vi,
+            _iconAction(
+              icon: Icons.edit_outlined,
+              color: Colors.blue,
+              tooltip: 'Edit variant',
+              size: 18,
+              onTap: edit,
             ),
-          ),
-          _iconAction(
-            icon: Icons.delete_outline,
-            color: Colors.red,
-            tooltip: 'Delete variant',
-            size: 14,
-            onTap: () async {
-              final ok = await _confirmDelete(
-                title: 'Delete Variant?',
-                message: 'Remove this variant (${_variantLabel(v)})?',
-              );
-              if (ok && mounted) {
-                setState(() {
-                  ((_categories[catIndex]['services'] as List)[si]['variants']
-                          as List)
-                      .removeAt(vi);
-                });
-              }
-            },
-          ),
-        ],
+            _iconAction(
+              icon: Icons.delete_outline,
+              color: Colors.red,
+              tooltip: 'Delete variant',
+              size: 18,
+              onTap: () async {
+                final ok = await _confirmDelete(
+                  title: 'Delete Variant?',
+                  message: 'Remove this variant (${_variantLabel(v)})?',
+                );
+                if (ok && mounted) {
+                  setState(() {
+                    ((_categories[catIndex]['services'] as List)[si]['variants']
+                            as List)
+                        .removeAt(vi);
+                  });
+                }
+              },
+            ),
+          ],
+        ),
       ),
     );
   }
 
-  // A "+ New ..." pill rendered as the final item of a list.
+  // "2. Add category" button rendered as the final item of a list.
   Widget _buildAddLine({
     required bool isDark,
-    required String label,
+    required String label, // 'Category' / 'Service' / 'Variant'
+    required int number, // number the new item will get
     required Color color,
     required VoidCallback onTap,
-    bool muted = false,
-    double indent = 0,
   }) {
-    final c = muted ? color.withValues(alpha: 0.55) : color;
-    return Padding(
-      padding: EdgeInsets.only(left: indent, top: 6, bottom: 2),
-      child: Align(
-        alignment: Alignment.centerLeft,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(6),
-          onTap: onTap,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-            decoration: BoxDecoration(
-              color: c.withValues(alpha: 0.15),
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: c.withValues(alpha: 0.4)),
-            ),
+    final isWeb = context.isWeb;
+    final Color strong = label == 'Category'
+        ? (isDark ? const Color(0xFFFBBF24) : const Color(0xFFB45309))
+        : label == 'Service'
+        ? (isDark ? const Color(0xFF93C5FD) : const Color(0xFF1D4ED8))
+        : (isDark ? const Color(0xFFD8B4FE) : const Color(0xFF7E22CE));
+    final fg = strong;
+
+    final isCategory = label == 'Category';
+    final fontSize = isWeb ? 13.5 : 15.0;
+
+    final button = Material(
+      color: strong.withValues(alpha: 0.12),
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: isWeb ? 40 : 46),
+          child: Padding(
+            // left inset is the same as the item rows above
+            padding: const EdgeInsets.only(left: _lineInset, right: 14),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.add, size: 12, color: c),
-                const SizedBox(width: 3),
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
-                    color: c,
+                SizedBox(
+                  width: _numberWidth,
+                  child: Text(
+                    '$number.',
+                    style: TextStyle(
+                      fontSize: fontSize,
+                      fontWeight: FontWeight.w800,
+                      color: fg,
+                    ),
+                  ),
+                ),
+                Icon(Icons.add_circle, size: isWeb ? 19 : 22, color: fg),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    'Add ${label.toLowerCase()}',
+                    style: TextStyle(
+                      fontSize: fontSize,
+                      fontWeight: FontWeight.w700,
+                      color: fg,
+                    ),
                   ),
                 ),
               ],
             ),
           ),
         ),
+      ),
+    );
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      // Category is centered like its name; others start on their own line
+      child: Align(
+        alignment: isCategory ? Alignment.center : Alignment.centerLeft,
+        child: button,
       ),
     );
   }
@@ -3810,8 +3853,84 @@ class _ServiceMenuEditorState extends State<ServiceMenuEditor> {
           const SizedBox(height: 8),
         ],
         _buildTreeCard(),
-        _buildSaveButton(),
+        if (_categories.isNotEmpty) _buildSaveButton(),
       ],
+    );
+  }
+}
+
+/// Pulses [child] and moves a tapping hand up to it, to say "tap here".
+class _TapHint extends StatefulWidget {
+  final Widget child;
+  final Color color;
+
+  const _TapHint({required this.child, required this.color});
+
+  @override
+  State<_TapHint> createState() => _TapHintState();
+}
+
+class _TapHintState extends State<_TapHint>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 800),
+  );
+  late final Animation<double> _move = CurvedAnimation(
+    parent: _controller,
+    curve: Curves.easeInOut,
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Stay still when the device asks for reduced motion
+    if (MediaQuery.of(context).disableAnimations) {
+      _controller.stop();
+    } else if (!_controller.isAnimating) {
+      _controller.repeat(reverse: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: double.infinity,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 24),
+        child: Column(
+          children: [
+            ScaleTransition(
+              scale: Tween<double>(begin: 1, end: 1.06).animate(_move),
+              child: widget.child,
+            ),
+            // The hand starts below and moves up towards the button
+            SlideTransition(
+              position: Tween<Offset>(
+                begin: const Offset(0, 0.45),
+                end: Offset.zero,
+              ).animate(_move),
+              child: Icon(Icons.touch_app, size: 44, color: widget.color),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Touch to add your first category',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: widget.color,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

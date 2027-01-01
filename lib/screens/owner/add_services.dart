@@ -41,6 +41,10 @@ class _AddServiceScreenState extends State<AddServiceScreen> {
   /// (the dashboard) refreshes when we go back.
   bool _didSave = false;
 
+  // ==================== GUIDE STATE ====================
+  /// "How this works" is closed every time the screen opens.
+  bool _isGuideOpen = false;
+
   // ============================================
   // CURRENCY GETTERS (for the example prices in the guide)
   // ============================================
@@ -226,27 +230,19 @@ class _AddServiceScreenState extends State<AddServiceScreen> {
   }
 
   // ============================================
-  // HIERARCHY GUIDE ("How this works")
-  // Every row is built by the same two helpers (service row / variant row)
-  // so Service 1 and Service 2 always line up exactly the same way.
+  // HIERARCHY GUIDE ("How this works") - collapsible
   // ============================================
   Widget _buildHierarchyGuideCard(bool isDark) {
-    // Width of the "label + arrow" slot. Rows without a label keep the same
-    // empty space, so the tree is always aligned.
-    const double slotWidth = 90; // 66 (label) + 24 (arrow)
+    // Width of the "label + arrow" slot, so the tree always lines up.
+    const double slotWidth = 90;
 
     final Color treeColor = isDark ? Colors.white38 : Colors.grey[400]!;
     final Color textColor = isDark ? Colors.white : Colors.black87;
-    final Color subTextColor = isDark ? Colors.white70 : Colors.grey[700]!;
+    final Color subTextColor = isDark ? Colors.white70 : Colors.grey[800]!;
 
-    TextStyle treeStyle({bool bold = false}) => TextStyle(
-      fontFamily: 'monospace',
-      fontSize: 12,
-      fontWeight: bold ? FontWeight.bold : FontWeight.normal,
-      color: treeColor,
-    );
+    TextStyle treeStyle() =>
+        TextStyle(fontFamily: 'monospace', fontSize: 12, color: treeColor);
 
-    // [label] [arrow]  → only on the first row of each level
     Widget slot(String? label, Color color) {
       if (label == null) return const SizedBox(width: slotWidth);
       return SizedBox(
@@ -263,7 +259,6 @@ class _AddServiceScreenState extends State<AddServiceScreen> {
               alignment: Alignment.center,
               child: Text(
                 label,
-                textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 10,
                   fontWeight: FontWeight.w700,
@@ -280,7 +275,6 @@ class _AddServiceScreenState extends State<AddServiceScreen> {
       );
     }
 
-    // Category row
     Widget categoryRow() => Row(
       children: [
         slot('Category', Colors.orange),
@@ -297,7 +291,6 @@ class _AddServiceScreenState extends State<AddServiceScreen> {
       ],
     );
 
-    // Service row:  ├─ ① 🔧 Hair Cut   /   └─ ② 💧 Hair Wash
     Widget serviceRow({
       String? label,
       required String number,
@@ -310,7 +303,7 @@ class _AddServiceScreenState extends State<AddServiceScreen> {
         child: Row(
           children: [
             slot(label, Colors.blue),
-            Text(isLast ? '└─' : '├─', style: treeStyle(bold: true)),
+            Text(isLast ? '└─' : '├─', style: treeStyle()),
             const SizedBox(width: 6),
             Text(
               number,
@@ -323,15 +316,12 @@ class _AddServiceScreenState extends State<AddServiceScreen> {
             const SizedBox(width: 6),
             Icon(icon, size: 13, color: Colors.blue),
             const SizedBox(width: 6),
-            Flexible(
-              child: Text(
-                name,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: textColor,
-                ),
+            Text(
+              name,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: textColor,
               ),
             ),
           ],
@@ -339,7 +329,6 @@ class _AddServiceScreenState extends State<AddServiceScreen> {
       );
     }
 
-    // Variant row:  │  ├─ ① text   (parent not last → "│", parent last → blank)
     Widget variantRow({
       String? label,
       required String number,
@@ -364,158 +353,177 @@ class _AddServiceScreenState extends State<AddServiceScreen> {
               ),
             ),
             const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                text,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 11, color: subTextColor),
-              ),
-            ),
+            Text(text, style: TextStyle(fontSize: 12, color: subTextColor)),
           ],
         ),
       );
     }
 
+    // ── Header: tap anywhere to open / close ──
+    final header = InkWell(
+      onTap: () => setState(() => _isGuideOpen = !_isGuideOpen),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: AppTheme.primary.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(
+                Icons.account_tree,
+                color: AppTheme.primary,
+                size: 20,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'How this works',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: textColor,
+                    ),
+                  ),
+                  Text(
+                    _isGuideOpen ? 'Tap to close' : 'Tap to see an example',
+                    style: TextStyle(fontSize: 12, color: subTextColor),
+                  ),
+                ],
+              ),
+            ),
+            AnimatedRotation(
+              turns: _isGuideOpen ? 0.5 : 0,
+              duration: const Duration(milliseconds: 200),
+              child: Icon(
+                Icons.keyboard_arrow_down,
+                size: 28,
+                color: AppTheme.primary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    // ── Body: only built while open ──
+    Widget buildBody() => Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Each category can hold many services, and each service can '
+            'have many pricing options (by name, gender, age, price and duration).',
+            style: TextStyle(fontSize: 12, color: subTextColor),
+          ),
+          const SizedBox(height: 12),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: isDark ? const Color(0xFF2A2A2A) : Colors.grey[50],
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: isDark ? Colors.grey[700]! : Colors.grey[200]!,
+              ),
+            ),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  categoryRow(),
+
+                  // ── Service 1 : Hair Cut ──
+                  serviceRow(
+                    label: 'Service',
+                    number: '①',
+                    icon: Icons.content_cut,
+                    name: 'Hair Cut',
+                    isLast: false,
+                  ),
+                  variantRow(
+                    label: 'Pricing',
+                    number: '①',
+                    text: 'Male • Adult   $_examplePrice • 30 min',
+                    parentIsLast: false,
+                    isLast: false,
+                  ),
+                  variantRow(
+                    number: '②',
+                    text: 'Female • Child   $_examplePriceFemale • 45 min',
+                    parentIsLast: false,
+                    isLast: true,
+                  ),
+
+                  // ── Service 2 : Hair Wash ──
+                  serviceRow(
+                    number: '②',
+                    icon: Icons.water_drop,
+                    name: 'Hair Wash',
+                    isLast: true,
+                  ),
+                  variantRow(
+                    number: '①',
+                    text: 'Short hair   Free • 15 min',
+                    parentIsLast: true,
+                    isLast: false,
+                  ),
+                  variantRow(
+                    number: '②',
+                    text: 'Male • Child   $_examplePriceChild • 10 min',
+                    parentIsLast: true,
+                    isLast: true,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.info_outline, size: 14, color: subTextColor),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Use the service menu above to add your own categories, '
+                  'services and pricing.',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontStyle: FontStyle.italic,
+                    color: subTextColor,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+
     return Card(
       margin: const EdgeInsets.only(bottom: 16),
       elevation: 1,
+      clipBehavior: Clip.antiAlias,
       color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
         side: BorderSide(color: AppTheme.primary.withValues(alpha: 0.25)),
       ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
+      child: AnimatedSize(
+        duration: const Duration(milliseconds: 200),
+        alignment: Alignment.topCenter,
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: AppTheme.primary.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Icon(
-                    Icons.account_tree,
-                    color: AppTheme.primary,
-                    size: 20,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    'How this works',
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.bold,
-                      color: textColor,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'Each category can hold many services, and each service can '
-              'have many variants (by name, gender, age, price and duration).',
-              style: TextStyle(
-                fontSize: 11,
-                color: isDark ? Colors.white60 : Colors.grey[600],
-              ),
-            ),
-            const SizedBox(height: 12),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-              decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF2A2A2A) : Colors.grey[50],
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: isDark ? Colors.grey[700]! : Colors.grey[200]!,
-                ),
-              ),
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(minWidth: 300),
-                  child: IntrinsicWidth(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        categoryRow(),
-
-                        // ── Service 1 : Hair Cut ──
-                        serviceRow(
-                          label: 'Service',
-                          number: '①',
-                          icon: Icons.content_cut,
-                          name: 'Hair Cut',
-                          isLast: false,
-                        ),
-                        variantRow(
-                          label: 'Variant',
-                          number: '①',
-                          text: 'Male • Adult   $_examplePrice • 30 min',
-                          parentIsLast: false,
-                          isLast: false,
-                        ),
-                        variantRow(
-                          number: '②',
-                          text: 'Female • Child   $_examplePriceFemale • 45 min',
-                          parentIsLast: false,
-                          isLast: true,
-                        ),
-
-                        // ── Service 2 : Hair Wash ──
-                        serviceRow(
-                          number: '②',
-                          icon: Icons.water_drop,
-                          name: 'Hair Wash',
-                          isLast: true,
-                        ),
-                        variantRow(
-                          number: '①',
-                          text: 'Short hair   Free • 15 min',
-                          parentIsLast: true,
-                          isLast: false,
-                        ),
-                        variantRow(
-                          number: '②',
-                          text: 'Male • Child   $_examplePriceChild • 10 min',
-                          parentIsLast: true,
-                          isLast: true,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(
-                  Icons.info_outline,
-                  size: 13,
-                  color: isDark ? Colors.white38 : Colors.grey[500],
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    'Use the service menu above to add your own categories, services and variants.',
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontStyle: FontStyle.italic,
-                      color: isDark ? Colors.white38 : Colors.grey[500],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [header, if (_isGuideOpen) buildBody()],
         ),
       ),
     );
@@ -558,10 +566,7 @@ class _AddServiceScreenState extends State<AddServiceScreen> {
   // ============================================
   // SERVICE MENU SECTION (same design as the dashboard)
   // ============================================
-  Widget _buildServiceMenuSection({
-    required bool isDark,
-    required bool isWeb,
-  }) {
+  Widget _buildServiceMenuSection({required bool isDark, required bool isWeb}) {
     const accent = Colors.green;
     final paper = isDark ? const Color(0xFF17201A) : const Color(0xFFF6FBF6);
 
@@ -643,7 +648,7 @@ class _AddServiceScreenState extends State<AddServiceScreen> {
             ),
             const SizedBox(height: 6),
             Text(
-              'Categories contain services. Services contain variants.',
+              'Categories contain services. Services contain pricing.',
               textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 11.5,
