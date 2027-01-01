@@ -448,21 +448,6 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
     return salonTz == userTz;
   }
 
-  /// ✅ A time of the BUSINESS on the USER's clock (display reference only)
-  TimeOfDay _salonToUser(TimeOfDay t) {
-    if (_isSameTimezone) return t;
-    try {
-      return TimezoneService.convertTimeOfDayBetweenTimezones(
-        t,
-        fromTimezone: _getSalonTimezoneDisplay(),
-        toTimezone: _getUserTimezoneDisplay(),
-      );
-    } catch (e) {
-      debugPrint('❌ Error in _salonToUser: $e');
-      return t;
-    }
-  }
-
   /// ✅ NEW: open time must be before close time.
   /// A closing time of 12:00 AM means "open until midnight" (24:00).
   /// (A business that is open past midnight is not supported.)
@@ -1744,26 +1729,21 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
                 'Your other services stay visible.'
           : '';
 
-      // ✅ Show success dialog (with image warning if uploads failed)
+      // no success dialog: only warn when the owner has to know something
       final imageWarning = imageUploadFailed
           ? '\n\n⚠️ Note: Some images failed to upload. You can retry from Edit mode.'
           : '';
-
-      final userTimeLine = _isSameTimezone
-          ? ''
-          : '\n🕐 Your time: ${_salonToUser(_openTimeLocal!).format(context)} - ${_salonToUser(_closeTimeLocal!).format(context)} ($_userTimezone)';
-
-      await showCustomAlert(
-        context: context,
-        title: "✅ Business Updated!",
-        message:
-            "${_nameController.text.trim()} has been updated successfully.\n\n"
-            "🕐 Business time: ${_openTimeLocal!.format(context)} - ${_closeTimeLocal!.format(context)} ($_salonTimezone)"
-            "$userTimeLine$imageWarning$reviewLine",
-        isError: false,
-      );
-
-      if (!mounted) return;
+      final notice = '$imageWarning$reviewLine'.trim();
+      if (notice.isNotEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(notice),
+            backgroundColor: Colors.orange,
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 6),
+          ),
+        );
+      }
 
       // ✅ Return to VIEW mode
       setState(() {
@@ -2043,6 +2023,22 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
     );
   }
 
+  /// Field label with a red * for required fields
+  Widget _requiredLabel(String text, {TextStyle? style}) {
+    return Text.rich(
+      TextSpan(
+        text: text,
+        children: const [
+          TextSpan(
+            text: ' *',
+            style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold),
+          ),
+        ],
+      ),
+      style: style,
+    );
+  }
+
   Widget _buildTextField({
     required TextEditingController controller,
     required String label,
@@ -2052,6 +2048,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
     int maxLines = 1,
     bool isEmail = false,
     bool rebuildOnChange = false,
+    bool isRequired = false,
   }) {
     final isDark = _isDark;
 
@@ -2068,7 +2065,8 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
           if (rebuildOnChange) setState(() {});
         },
         decoration: InputDecoration(
-          labelText: label,
+          labelText: isRequired ? null : label,
+          label: isRequired ? _requiredLabel(label) : null,
           hintText: hint,
           hintStyle: TextStyle(color: isDark ? Colors.white70 : Colors.grey),
           prefixIcon: Icon(icon, color: isDark ? Colors.white70 : Colors.grey),
@@ -3459,7 +3457,6 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
     final isDark = _isDark;
     final hasText = _phoneController.text.trim().isNotEmpty;
     final showError = hasText && !_isPhoneValid;
-    final e164 = _buildE164();
 
     final errorMessage = _phoneIso == 'LK'
         ? 'Enter valid phone number (e.g., 0771234567)'
@@ -3574,28 +3571,6 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              Icon(
-                Icons.auto_awesome,
-                size: 11,
-                color: isDark ? Colors.teal[300] : Colors.teal[700],
-              ),
-              const SizedBox(width: 4),
-              Expanded(
-                child: Text(
-                  (e164 != null && _isPhoneValid)
-                      ? 'Will be saved as $e164 (works with WhatsApp / SMS / calls)'
-                      : 'Country code auto-detected from business timezone — tap to change',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: isDark ? Colors.teal[300] : Colors.teal[700],
-                  ),
-                ),
-              ),
-            ],
-          ),
         ],
       ),
     );
@@ -3649,7 +3624,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
             onTap: _showAddressCountryPicker,
             child: InputDecorator(
               decoration: InputDecoration(
-                labelText: 'Country *',
+                label: _requiredLabel('Country'),
                 prefixIcon: Icon(
                   Icons.public,
                   color: isDark ? Colors.white70 : Colors.grey,
@@ -3691,27 +3666,6 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
               ),
             ),
           ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              Icon(
-                Icons.auto_awesome,
-                size: 11,
-                color: isDark ? Colors.teal[300] : Colors.teal[700],
-              ),
-              const SizedBox(width: 4),
-              Expanded(
-                child: Text(
-                  // ✅ the business timezone is fixed when the business is created
-                  'Business timezone stays ${_getSalonTimezoneDisplay()} when you change the country',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: isDark ? Colors.teal[300] : Colors.teal[700],
-                  ),
-                ),
-              ),
-            ],
-          ),
         ],
       ),
     );
@@ -3743,14 +3697,13 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
       final allTypes = <Map<String, dynamic>>[];
       for (final row in List<Map<String, dynamic>>.from(data as List)) {
         final types =
-            List<Map<String, dynamic>>.from(row['business_types'] as List)
-                .where((t) => t['is_active'] == true)
-                .toList()
-              ..sort(
-                (a, b) => (a['display_order'] as int).compareTo(
-                  b['display_order'] as int,
-                ),
-              );
+            List<Map<String, dynamic>>.from(
+              row['business_types'] as List,
+            ).where((t) => t['is_active'] == true).toList()..sort(
+              (a, b) => (a['display_order'] as int).compareTo(
+                b['display_order'] as int,
+              ),
+            );
         if (types.isEmpty) continue;
         categories.add({...row, 'business_types': types});
         allTypes.addAll(types);
@@ -3846,9 +3799,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
     final categoryId = category['id'] as int;
     final types = category['business_types'] as List<Map<String, dynamic>>;
     final expanded = _expandedCategoryIds.contains(categoryId);
-    final count = types
-        .where((t) => _selectedTypeIds.contains(t['id']))
-        .length;
+    final count = types.where((t) => _selectedTypeIds.contains(t['id'])).length;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
@@ -3996,9 +3947,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
       );
     } else {
       content = Column(
-        children: [
-          for (final c in _businessCategories) _buildCategoryTile(c),
-        ],
+        children: [for (final c in _businessCategories) _buildCategoryTile(c)],
       );
     }
 
@@ -4007,8 +3956,8 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            'Business Type * (you can select more than one)',
+          _requiredLabel(
+            'Business Type',
             style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w600,
@@ -4405,6 +4354,7 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
     required String value,
     required String hint,
     required VoidCallback? onTap,
+    bool isRequired = false,
   }) {
     final isDark = _isDark;
     final borderColor = isDark ? Colors.grey[700]! : Colors.grey[300]!;
@@ -4418,7 +4368,8 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
         onTap: onTap,
         child: InputDecorator(
           decoration: InputDecoration(
-            labelText: label,
+            labelText: isRequired ? null : label,
+            label: isRequired ? _requiredLabel(label) : null,
             prefixIcon: Icon(
               icon,
               color: isDark ? Colors.white70 : Colors.grey,
@@ -4549,7 +4500,8 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
       final upperLabel = _levelVisible(2) ? dLabel : pLabel;
       children.add(
         _buildPickerField(
-          label: '$cLabel *',
+          label: cLabel,
+          isRequired: true,
           icon: Icons.location_city,
           value: _cityController.text,
           hint: cMode == 'disabled'
@@ -4573,7 +4525,8 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
       children.add(
         _buildTextField(
           controller: _cityController,
-          label: '$cLabel *',
+          label: cLabel,
+          isRequired: true,
           hint: 'Enter ${cLabel.toLowerCase()}',
           icon: Icons.location_city,
           rebuildOnChange: true,
@@ -4784,14 +4737,6 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
                 color: isDark ? Colors.white : Colors.black87,
               ),
             ),
-            const SizedBox(height: 4),
-            Text(
-              'Optional. Customers can open your business in Google Maps.',
-              style: TextStyle(
-                fontSize: 12,
-                color: isDark ? Colors.white60 : Colors.grey[600],
-              ),
-            ),
             const SizedBox(height: 16),
 
             // ---------- Use current location ----------
@@ -4981,29 +4926,6 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
                 ),
               ),
             ],
-
-            const SizedBox(height: 8),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(
-                  Icons.shield_outlined,
-                  size: 12,
-                  color: isDark ? Colors.white38 : Colors.grey[500],
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    'Only Google Maps, Apple Maps, OpenStreetMap and Waze '
-                    'links are accepted.',
-                    style: TextStyle(
-                      fontSize: 10,
-                      color: isDark ? Colors.white38 : Colors.grey[500],
-                    ),
-                  ),
-                ),
-              ],
-            ),
           ],
         ),
       ),
@@ -5016,8 +4938,6 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
 
   Widget _buildBusinessHoursCard() {
     final isDark = _isDark;
-    final showUserTime =
-        !_isSameTimezone && _openTimeLocal != null && _closeTimeLocal != null;
 
     return Card(
       color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
@@ -5102,15 +5022,6 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
                   ),
               ],
             ),
-            const SizedBox(height: 8),
-            Text(
-              'Times below are the BUSINESS\'s own time '
-              '(${_getSalonTimezoneDisplay()}).',
-              style: TextStyle(
-                fontSize: 11,
-                color: isDark ? Colors.white60 : Colors.grey,
-              ),
-            ),
             const SizedBox(height: 16),
             Row(
               children: [
@@ -5157,65 +5068,6 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
                 ],
               ),
             ],
-
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF2A2A2A) : Colors.grey[100],
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(
-                        Icons.info_outline,
-                        size: 14,
-                        color: isDark ? Colors.white70 : Colors.grey,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Business hours: ${_openTimeLocal?.format(context) ?? '—'} - ${_closeTimeLocal?.format(context) ?? '—'} ($_salonTimezone)',
-                          style: TextStyle(
-                            fontSize: 10,
-                            color: isDark ? Colors.white70 : Colors.grey,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  // ✅ the same hours on the user's clock (reference only)
-                  if (showUserTime) ...[
-                    const SizedBox(height: 4),
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.phone_android,
-                          size: 12,
-                          color: isDark ? Colors.blue[300] : Colors.blue[700],
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            'Your time: ${_salonToUser(_openTimeLocal!).format(context)} - ${_salonToUser(_closeTimeLocal!).format(context)} ($_userTimezone)',
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontStyle: FontStyle.italic,
-                              color: isDark
-                                  ? Colors.blue[300]
-                                  : Colors.blue[700],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ],
-              ),
-            ),
           ],
         ),
       ),
@@ -5295,16 +5147,6 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
                     ),
                   ),
               ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-              _currencyLocked
-                  ? 'This business already has services, offers or bookings, so the currency can not be changed.'
-                  : 'All prices of this business use this currency. It can not be changed once services or bookings exist.',
-              style: TextStyle(
-                fontSize: 12,
-                color: isDark ? Colors.white60 : Colors.grey,
-              ),
             ),
             const SizedBox(height: 16),
             DropdownButtonFormField<String>(
@@ -5393,35 +5235,6 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
                         });
                       }
                     },
-            ),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: Colors.teal.withValues(alpha: 0.05),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Colors.teal.withValues(alpha: 0.2)),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.info_outline,
-                    size: 14,
-                    color: isDark ? Colors.teal[300] : Colors.teal[700],
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Currently saved in DB: $_dbCurrencyCode ($_dbCurrencySymbol). '
-                      'Saving will set it to $_salonCurrencyCode ($_salonCurrencySymbol).',
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: isDark ? Colors.teal[300] : Colors.teal[700],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
             ),
           ],
         ),
@@ -5606,7 +5419,8 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
                 const SizedBox(height: 16),
                 _buildTextField(
                   controller: _nameController,
-                  label: 'Business Name *',
+                  label: 'Business Name',
+                  isRequired: true,
                   hint: 'Enter business name',
                   icon: Icons.store,
                   rebuildOnChange: true,
@@ -5686,14 +5500,6 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
                   icon: Icons.location_on,
                   maxLines: 2,
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  'Country and city help customers find your business with filters',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: _isDark ? Colors.white70 : Colors.grey[500],
-                  ),
-                ),
               ],
             ),
           ),
@@ -5731,14 +5537,6 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
                   icon: Icons.email,
                   keyboardType: TextInputType.emailAddress,
                   isEmail: true,
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Phone and email are optional but recommended',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: _isDark ? Colors.white70 : Colors.grey[500],
-                  ),
                 ),
               ],
             ),
@@ -6070,6 +5868,8 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
       radius: const Radius.circular(10),
       scrollbarOrientation: ScrollbarOrientation.right,
       child: SingleChildScrollView(
+        // a new key per step makes every step open at the top
+        key: ValueKey('$_isEditMode-$_currentStep'),
         controller: _scrollController,
         physics: const AlwaysScrollableScrollPhysics(),
         child: Center(
@@ -6087,7 +5887,10 @@ class _EditSalonScreenState extends State<EditSalonScreen> {
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: double.infinity),
-        child: SingleChildScrollView(child: _buildScreenContent(isWeb)),
+        child: SingleChildScrollView(
+          key: ValueKey('$_isEditMode-$_currentStep'),
+          child: _buildScreenContent(isWeb),
+        ),
       ),
     );
   }
