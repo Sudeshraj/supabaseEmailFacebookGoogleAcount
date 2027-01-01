@@ -27,6 +27,16 @@ export async function onRequestGet({ env, params, request }) {
   const logo = httpsUrl(s.logo_url);
   const cover = httpsUrl(s.cover_url);
 
+  // link preview (Facebook, WhatsApp): the salon's own details
+  const rating = s.review_count > 0 ? `★ ${s.rating} (${s.review_count} reviews)` : '';
+  const hours = s.open_time ? `Open ${s.open_time} - ${s.close_time}` : '';
+  const prices = s.services.slice(0, 4).map((sv) => {
+    const min = Math.min(...sv.variants.filter((v) => v.price != null).map((v) => Number(v.price)));
+    return Number.isFinite(min) ? `${sv.name} ${s.currency_symbol} ${min.toLocaleString('en-US')}` : sv.name;
+  });
+  const ogTitle = [`${s.name}${s.city ? ' - ' + s.city : ''}`, rating, 'Book online'].filter(Boolean).join(' • ');
+  const ogDescription = [...prices, hours, place].filter(Boolean).join(' • ').slice(0, 200) || description;
+
   const jsonLd = {
     '@context': 'https://schema.org',
     '@type': 'LocalBusiness',
@@ -169,5 +179,5 @@ ${ad(env.ADSENSE_SLOT_2)}
 })();
 </script>`;
 
-  return page(env, { title, description, canonical, image: cover || logo, jsonLd, body, noindex: thin, loginUrl: appUrl });
+  return page(env, { title, description, ogTitle, ogDescription, canonical, image: cover || logo, jsonLd, body, noindex: thin, loginUrl: appUrl });
 }

@@ -24,7 +24,7 @@ export const salonPath = (s) => `/s/${s.id}-${encodeURIComponent(slugify(s.name)
 
 export const httpsUrl = (u) => (/^https:\/\//i.test(u || '') ? u : null);
 
-export function page(env, { title, description, canonical, image, jsonLd, body, status = 200, noindex = false, loginUrl }) {
+export function page(env, { title, description, ogTitle, ogDescription, canonical, image, jsonLd, body, status = 200, noindex = false, loginUrl }) {
   const ads = noindex ? null : env.ADSENSE_CLIENT; // no ads on thin / error pages // e.g. ca-pub-1234567890123456
   const html = `<!DOCTYPE html>
 <html lang="en">
@@ -38,9 +38,12 @@ ${canonical ? `<link rel="canonical" href="${esc(canonical)}">
 <meta property="og:url" content="${esc(canonical)}">` : ''}
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Beautibooker">
-<meta property="og:title" content="${esc(title)}">
-<meta property="og:description" content="${esc(description)}">
+<meta property="og:title" content="${esc(ogTitle || title)}">
+<meta property="og:description" content="${esc(ogDescription || description)}">
 <meta property="og:image" content="${esc(image || siteUrl(env) + '/images/og-image.jpg')}">
+<meta property="og:image:alt" content="${esc(ogTitle || title)}">
+${image ? '' : '<meta property="og:image:width" content="1200">\n<meta property="og:image:height" content="630">'}
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="/favicon.png">
 ${ads ? `<meta name="google-adsense-account" content="${esc(ads)}">
 <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${esc(ads)}" crossorigin="anonymous"></script>` : ''}
