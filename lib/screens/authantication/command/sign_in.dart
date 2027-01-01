@@ -2729,7 +2729,22 @@ $provider OAuth Configuration Required:
     );
   }
 
-  /// Footer: Privacy Policy · Terms of Service · Help (+ app version)
+  // ============================================================
+  // 🌐 PUBLIC PAGES: /services and /salons are plain web pages,
+  // About and Contact are app screens.
+  // ============================================================
+  Future<void> _openSitePage(String path) async {
+    try {
+      await launchUrl(
+        Uri.parse('https://www.beautibooker.com$path'),
+        mode: LaunchMode.externalApplication,
+      );
+    } catch (e) {
+      debugPrint('Error opening $path: $e');
+    }
+  }
+
+  /// Footer: public pages · Privacy Policy · Terms of Service · Help (+ version)
   Widget _buildWebFooter() {
     final secondaryTextColor = context.secondaryTextColor;
     final primaryColor = context.primaryColor;
@@ -2758,6 +2773,10 @@ $provider OAuth Configuration Required:
         alignment: WrapAlignment.center,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
+          link('Services', () => _openSitePage('/services')),
+          link('Businesses', () => _openSitePage('/salons')),
+          link('About', () => context.push('/about')),
+          link('Contact', () => context.push('/contact')),
           link('Privacy Policy', () => openLegalPage(context, '/privacy')),
           link('Terms of Service', () => openLegalPage(context, '/terms')),
           link(
@@ -2850,6 +2869,51 @@ $provider OAuth Configuration Required:
                             Divider(color: dividerColor, thickness: 1),
                             const SizedBox(height: 16),
                             _buildPrivacyLinks(),
+                            Wrap(
+                              alignment: WrapAlignment.center,
+                              children: [
+                                TextButton(
+                                  onPressed: () => _openSitePage('/services'),
+                                  child: Text(
+                                    'Services',
+                                    style: TextStyle(
+                                      color: context.secondaryTextColor,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: () => _openSitePage('/salons'),
+                                  child: Text(
+                                    'Businesses',
+                                    style: TextStyle(
+                                      color: context.secondaryTextColor,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: () => context.push('/about'),
+                                  child: Text(
+                                    'About',
+                                    style: TextStyle(
+                                      color: context.secondaryTextColor,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: () => context.push('/contact'),
+                                  child: Text(
+                                    'Contact',
+                                    style: TextStyle(
+                                      color: context.secondaryTextColor,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ],
                         ),
                       ],

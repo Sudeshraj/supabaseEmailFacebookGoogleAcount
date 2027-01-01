@@ -10,20 +10,29 @@
   <meta name="color-scheme" content="light dark">
 
   <!-- ==================== SEO ==================== -->
-  <title>Beautibooker - Online Salon & Appointment Booking Platform</title>
+  <title>Beautibooker - Book Salon, Spa & Service Appointments Online</title>
   <meta name="description"
-    content="Book salon, spa and vehicle service appointments online with Beautibooker. Discover nearby service providers, pick a service, choose a time and confirm your booking in seconds.">
+    content="Book salon, spa, bridal, vehicle service, pet care and event appointments online with Beautibooker. Pick a service, choose a time and confirm your booking.">
   <meta name="keywords"
-    content="online appointment booking, salon booking app, barber booking, spa booking, book salon online, Sri Lanka salon booking, Beautibooker">
+    content="online appointment booking, salon booking app, barber booking, spa booking, bridal booking, vehicle service booking, pet grooming booking, book salon online, Sri Lanka salon booking, Beautibooker">
   <meta name="author" content="Beautibooker">
   <meta name="application-name" content="Beautibooker">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
   <meta name="format-detection" content="telephone=no">
 
-  <link rel="canonical" href="https://www.beautibooker.com/" />
+  <!-- canonical follows the path: /help, /about, /contact are their own pages -->
+  <script>
+    (function () {
+      var link = document.createElement('link');
+      link.rel = 'canonical';
+      var path = window.location.pathname.replace(/\/+$/, '') || '/';
+      link.href = 'https://www.beautibooker.com' + path;
+      document.head.appendChild(link);
+    })();
+  </script>
 
   <!-- ==================== GOOGLE ADSENSE ==================== -->
-  <!-- Ownership check only. Replace XXXX with your publisher ID. The ad script
+  <!-- Ownership check only. The ad script
        itself is loaded by the app, and only for free users. -->
   <meta name="google-adsense-account" content="ca-pub-3359756080855119">
 
@@ -32,7 +41,7 @@
   <meta property="og:site_name" content="Beautibooker">
   <meta property="og:locale" content="en_US">
   <meta property="og:url" content="https://www.beautibooker.com/">
-  <meta property="og:title" content="Beautibooker - Online Salon & Appointment Booking Platform">
+  <meta property="og:title" content="Beautibooker - Book Salon, Spa & Service Appointments Online">
   <meta property="og:description"
     content="Discover services and book appointments with salons, spas and more. Fast, simple and online.">
   <meta property="og:image" content="https://www.beautibooker.com/images/og-image.jpg">
@@ -43,10 +52,10 @@
   <!-- ==================== TWITTER ==================== -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:site" content="@Beautibooker">
-  <meta name="twitter:title" content="Beautibooker - Online Salon & Appointment Booking Platform">
+  <meta name="twitter:title" content="Beautibooker - Book Salon, Spa & Service Appointments Online">
   <meta name="twitter:description"
     content="Discover and book appointments for salons, spas, vehicle services and more.">
-  <meta name="twitter:image" content="https://www.beautibooker.com/images/twitter-image.jpg">
+  <meta name="twitter:image" content="https://www.beautibooker.com/images/og-image.jpg">
 
   <!-- ==================== STRUCTURED DATA ==================== -->
   <script type="application/ld+json">
@@ -80,7 +89,7 @@
         "url": "https://www.beautibooker.com/",
         "applicationCategory": "BusinessApplication",
         "operatingSystem": "Web, Android",
-        "description": "An online appointment booking platform for salons, spas, vehicle service centers and other appointment-based services.",
+        "description": "An online appointment booking platform for hair and beauty salons, spas, bridal studios, vehicle service centres, pet care, event services and consultations.",
         "featureList": [
           "Service discovery",
           "Online appointment booking",
@@ -90,35 +99,6 @@
           "Notifications"
         ],
         "publisher": { "@id": "https://www.beautibooker.com/#organization" }
-      },
-      {
-        "@type": "FAQPage",
-        "mainEntity": [
-          {
-            "@type": "Question",
-            "name": "What is Beautibooker?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "Beautibooker is an online appointment booking platform that helps customers discover services and book appointments with salons, spas, vehicle service centers and other service providers."
-            }
-          },
-          {
-            "@type": "Question",
-            "name": "How do I book an appointment?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "Create an account or sign in, search for a salon or service provider, choose your service, pick a date and time, and confirm your booking."
-            }
-          },
-          {
-            "@type": "Question",
-            "name": "Can salon owners use Beautibooker?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "Yes. Salon owners can create their salon, add services and barbers, and manage all appointments in one place."
-            }
-          }
-        ]
       }
     ]
   }
@@ -279,19 +259,6 @@
       }
     }
 
-    /* Real content for crawlers + screen readers. Kept in the DOM (NOT
-       display:none) so search engines index it. */
-    .seo-content {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      padding: 0;
-      margin: -1px;
-      overflow: hidden;
-      clip: rect(0, 0, 0, 0);
-      white-space: nowrap;
-      border: 0;
-    }
   </style>
 </head>
 
@@ -303,79 +270,21 @@
       <img src="icons/Icon-192.png" alt="" width="88" height="88" fetchpriority="high">
     </div>
     <div class="cover-links">
+      <a href="/services">Services</a> |
+      <a href="/salons">Businesses</a> |
+      <a href="/about">About</a> |
+      <a href="/contact">Contact</a> |
       <a href="/privacy">Privacy Policy</a> |
       <a href="/terms">Terms of Service</a> |
       <a href="/delete-account">Delete Account</a>
     </div>
   </div>
 
-  <!-- ==================== INDEXABLE CONTENT (stays in DOM) ==================== -->
-  <main class="seo-content" id="seo-content">
-    <header>
-      <h1>Beautibooker - Online Appointment Booking Platform</h1>
-      <p>Beautibooker is an online appointment booking platform that helps customers discover services and book
-        appointments with salons, spas, vehicle service centers and other service providers.</p>
-    </header>
-
-    <section aria-labelledby="seo-customers">
-      <h2 id="seo-customers">For customers</h2>
-      <ul>
-        <li>Find salons, barbershops, spas, vehicle service centres and other service providers</li>
-        <li>Choose a service, date and time</li>
-        <li>Manage your bookings and pay the service provider directly</li>
-        <li>Read reviews and ratings, and get booking notifications</li>
-      </ul>
-    </section>
-
-    <section aria-labelledby="seo-barbers">
-      <h2 id="seo-barbers">For barbers and staff</h2>
-      <ul>
-        <li>Manage your appointments</li>
-        <li>See your daily schedule</li>
-        <li>Serve customers at your salon</li>
-      </ul>
-    </section>
-
-    <section aria-labelledby="seo-owners">
-      <h2 id="seo-owners">For salon owners</h2>
-      <ul>
-        <li>Create and manage your salon</li>
-        <li>Add and manage services and barbers</li>
-        <li>See all appointments, revenue and reports in one place</li>
-      </ul>
-    </section>
-
-    <section aria-labelledby="seo-faq">
-      <h2 id="seo-faq">Frequently asked questions</h2>
-      <h3>What is Beautibooker?</h3>
-      <p>Beautibooker is an online appointment booking platform for salons, spas, vehicle service centers
-        and other appointment-based services.</p>
-      <h3>How do I book an appointment?</h3>
-      <p>Create an account or sign in, search for a service provider, choose your service, pick a date and time, and
-        confirm your booking.</p>
-      <h3>Can salon owners use Beautibooker?</h3>
-      <p>Yes. Salon owners can create their salon, add services and barbers, and manage all appointments in one
-        place.</p>
-    </section>
-
-    <footer>
-      <nav aria-label="Legal and help">
-        <a href="/salons">Businesses</a>
-        <a href="/privacy">Privacy Policy</a>
-        <a href="/terms">Terms of Service</a>
-        <a href="/delete-account">Delete Account</a>
-        <a href="/help">Help</a>
-        <a href="/about">About</a>
-        <a href="/contact">Contact</a>
-      </nav>
-    </footer>
-  </main>
-
   <noscript>
     <div style="padding:24px;font-family:Arial,sans-serif;text-align:center;position:relative;z-index:10000;background:#fff;">
       <h1>Beautibooker</h1>
       <p>Beautibooker is an online appointment booking platform. Please enable JavaScript to use the app.</p>
-      <p><a href="/privacy">Privacy Policy</a> | <a href="/terms">Terms of Service</a></p>
+      <p><a href="/services">Services</a> | <a href="/salons">Businesses</a> | <a href="/privacy">Privacy Policy</a> | <a href="/terms">Terms of Service</a></p>
     </div>
   </noscript>
 

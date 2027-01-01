@@ -1,6 +1,7 @@
 // lib/screens/help_screen.dart
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_application_1/main.dart';
 import 'package:flutter_application_1/services/session_manager.dart';
@@ -24,6 +25,18 @@ class HelpScreen extends StatefulWidget {
 
 class _HelpScreenState extends State<HelpScreen> {
   String _selectedLanguage = 'en';
+
+  final TextEditingController _nameController = TextEditingController();
+  final TextEditingController _emailController = TextEditingController();
+  final TextEditingController _messageController = TextEditingController();
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _emailController.dispose();
+    _messageController.dispose();
+    super.dispose();
+  }
 
   // ✅ Responsive breakpoints
   bool _isTablet = false;
@@ -81,8 +94,9 @@ class _HelpScreenState extends State<HelpScreen> {
       'live_chat': 'Live Chat',
       'faq': 'Frequently Asked Questions',
       'still_need_help': 'Still need help?',
-      'support_247': '24/7 Support',
+      'support_247': 'Mon - Fri, 9:00 AM - 6:00 PM',
       'report_submitted': 'Report submitted! Thank you.',
+      'report_failed': 'Could not send the report. Please try again.',
       'enter_title': 'Enter a title',
       'enter_description': 'Enter a description',
     },
@@ -96,8 +110,9 @@ class _HelpScreenState extends State<HelpScreen> {
       'live_chat': 'සජීවී කතාබහ',
       'faq': 'නිතර අසන ප්‍රශ්න',
       'still_need_help': 'තවත් උදව් අවශ්‍යද?',
-      'support_247': 'පැය 24/7 සහාය',
+      'support_247': 'සඳුදා - සිකුරාදා, පෙ.ව. 9:00 - ප.ව. 6:00',
       'report_submitted': 'වාර්තාව ඉදිරිපත් කරන ලදී! ස්තුතියි.',
+      'report_failed': 'වාර්තාව යැවිය නොහැකි විය. නැවත උත්සාහ කරන්න.',
       'enter_title': 'මාතෘකාවක් ඇතුළත් කරන්න',
       'enter_description': 'විස්තරයක් ඇතුළත් කරන්න',
     },
@@ -111,8 +126,9 @@ class _HelpScreenState extends State<HelpScreen> {
       'live_chat': 'நேரலை அரட்டை',
       'faq': 'அடிக்கடி கேட்கப்படும் கேள்விகள்',
       'still_need_help': 'இன்னும் உதவி தேவையா?',
-      'support_247': '24/7 ஆதரவு',
+      'support_247': 'திங்கள் - வெள்ளி, காலை 9:00 - மாலை 6:00',
       'report_submitted': 'அறிக்கை சமர்ப்பிக்கப்பட்டது! நன்றி.',
+      'report_failed': 'அறிக்கையை அனுப்ப முடியவில்லை. மீண்டும் முயற்சிக்கவும்.',
       'enter_title': 'தலைப்பை உள்ளிடவும்',
       'enter_description': 'விளக்கத்தை உள்ளிடவும்',
     },
@@ -127,12 +143,12 @@ class _HelpScreenState extends State<HelpScreen> {
       'email_us': 'Email Us',
       'chat_with_us': 'Chat with Us',
       'office_hours': 'Office Hours',
-      'address': '123 Main Street, Colombo, Sri Lanka',
+      'address': 'Manewa, Ipalogama, Sri Lanka',
       'send_message': 'Send Message',
       'your_name': 'Your Name',
       'your_email': 'Your Email',
       'your_message': 'Your Message',
-      'message_sent': 'Message sent successfully!',
+      'message_sent': 'Your email is ready. Press Send to deliver it.',
     },
     'contact_si': {
       'title': 'අමතන්න',
@@ -143,12 +159,12 @@ class _HelpScreenState extends State<HelpScreen> {
       'email_us': 'අපට ඊමේල් කරන්න',
       'chat_with_us': 'අප සමඟ කතාබහ කරන්න',
       'office_hours': 'කාර්යාල වේලාවන්',
-      'address': '123 මේන් වීදිය, කොළඹ, ශ්‍රී ලංකාව',
+      'address': 'Manewa, Ipalogama, ශ්‍රී ලංකාව',
       'send_message': 'පණිවිඩය යවන්න',
       'your_name': 'ඔබගේ නම',
       'your_email': 'ඔබගේ ඊමේල්',
       'your_message': 'ඔබගේ පණිවිඩය',
-      'message_sent': 'පණිවිඩය සාර්ථකව යවන ලදී!',
+      'message_sent': 'ඊමේල් එක සූදානම්. යැවීමට Send ඔබන්න.',
     },
     'contact_ta': {
       'title': 'தொடர்பு கொள்ள',
@@ -159,12 +175,12 @@ class _HelpScreenState extends State<HelpScreen> {
       'email_us': 'மின்னஞ்சல் செய்ய',
       'chat_with_us': 'எங்களுடன் அரட்டை',
       'office_hours': 'அலுவலக நேரம்',
-      'address': '123 மெயின் வீதி, கொழும்பு, இலங்கை',
+      'address': 'Manewa, Ipalogama, இலங்கை',
       'send_message': 'செய்தி அனுப்ப',
       'your_name': 'உங்கள் பெயர்',
       'your_email': 'உங்கள் மின்னஞ்சல்',
       'your_message': 'உங்கள் செய்தி',
-      'message_sent': 'செய்தி வெற்றிகரமாக அனுப்பப்பட்டது!',
+      'message_sent': 'மின்னஞ்சல் தயார். அனுப்ப Send அழுத்தவும்.',
     },
 
     // ===== ABOUT SCREEN =====
@@ -436,6 +452,7 @@ class _HelpScreenState extends State<HelpScreen> {
           ),
           ElevatedButton.icon(
             onPressed: () {
+              Clipboard.setData(ClipboardData(text: email));
               context.pop();
               _showSnackBar(t('success'), 'Email copied', Colors.green);
             },
@@ -515,6 +532,7 @@ class _HelpScreenState extends State<HelpScreen> {
           ),
           ElevatedButton.icon(
             onPressed: () {
+              Clipboard.setData(ClipboardData(text: phoneNumber));
               context.pop();
               _showSnackBar(t('success'), 'Number copied', Colors.green);
             },
@@ -597,6 +615,7 @@ class _HelpScreenState extends State<HelpScreen> {
                     overflow: TextOverflow.ellipsis,
                   ),
                   onTap: () {
+                    Clipboard.setData(ClipboardData(text: phoneNumber));
                     context.pop();
                     _showSnackBar(t('success'), 'Number copied', Colors.green);
                   },
@@ -671,7 +690,7 @@ class _HelpScreenState extends State<HelpScreen> {
                             Icons.email,
                             Colors.orange,
                             t('email'),
-                            'beautibooker@gmail.com.com',
+                            'beautibooker@gmail.com',
                             () => _sendEmail(),
                           ),
                         ],
@@ -797,17 +816,18 @@ class _HelpScreenState extends State<HelpScreen> {
             ),
           ),
           ElevatedButton(
-            onPressed: () {
-              if (titleController.text.isNotEmpty &&
-                  descController.text.isNotEmpty) {
-                _saveReport(titleController.text, descController.text);
-                context.pop();
-                _showSnackBar(
-                  t('success'),
-                  t('report_submitted'),
-                  Colors.green,
-                );
-              }
+            onPressed: () async {
+              final title = titleController.text.trim();
+              final description = descController.text.trim();
+              if (title.isEmpty || description.isEmpty) return;
+              context.pop();
+              final saved = await _saveReport(title, description);
+              if (!mounted) return;
+              _showSnackBar(
+                saved ? t('success') : t('error'),
+                saved ? t('report_submitted') : t('report_failed'),
+                saved ? Colors.green : Colors.red,
+              );
             },
             style: ElevatedButton.styleFrom(
               backgroundColor: Colors.blueAccent,
@@ -820,7 +840,7 @@ class _HelpScreenState extends State<HelpScreen> {
     );
   }
 
-  Future<void> _saveReport(String title, String description) async {
+  Future<bool> _saveReport(String title, String description) async {
     try {
       final user = supabase.auth.currentUser;
       await supabase.from('reports').insert({
@@ -832,8 +852,10 @@ class _HelpScreenState extends State<HelpScreen> {
         'created_at': DateTime.now().toIso8601String(),
       });
       debugPrint('Report saved');
+      return true;
     } catch (e) {
       debugPrint('Error: $e');
+      return false;
     }
   }
 
@@ -1158,7 +1180,7 @@ class _HelpScreenState extends State<HelpScreen> {
           'color': Colors.amber,
           'onTap': () => launchUrl(
             Uri.parse(
-              'https://play.google.com/store/apps/details?id=com.Beautibooker.app',
+              'https://play.google.com/store/apps/details?id=com.beautibooker.app',
             ),
             mode: LaunchMode.externalApplication,
           ),
@@ -1266,7 +1288,10 @@ class _HelpScreenState extends State<HelpScreen> {
           '🔐 ${t('reset_password')}',
           'Click "Reset Password" and enter your email',
         ),
-        _buildFaqItem('📝 ${t('report_issue')}', t('report_submitted')),
+        _buildFaqItem(
+          '📝 ${t('report_issue')}',
+          'Click "Report Issue" and describe the problem',
+        ),
         _buildFaqItem(
           '💬 ${t('live_chat')}',
           'Click "Live Chat" to connect with our team',
@@ -1574,7 +1599,6 @@ class _HelpScreenState extends State<HelpScreen> {
             runSpacing: 12,
             children: [
               _buildSocialIcon(Icons.facebook, Colors.blue, _openMessenger),
-              _buildSocialIcon(Icons.photo_camera, Colors.pink, () {}),
               _buildSocialIcon(Icons.message, Colors.green, _openWhatsApp),
               _buildSocialIcon(Icons.telegram, Colors.lightBlue, _openTelegram),
             ],
@@ -1602,10 +1626,6 @@ class _HelpScreenState extends State<HelpScreen> {
 
   // ============== CONTACT FORM ==============
   Widget _buildContactForm() {
-    final nameController = TextEditingController();
-    final emailController = TextEditingController();
-    final messageController = TextEditingController();
-
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
@@ -1627,7 +1647,7 @@ class _HelpScreenState extends State<HelpScreen> {
           ),
           const SizedBox(height: 16),
           TextField(
-            controller: nameController,
+            controller: _nameController,
             style: TextStyle(color: context.textColor),
             decoration: InputDecoration(
               hintText: t('your_name'),
@@ -1644,7 +1664,7 @@ class _HelpScreenState extends State<HelpScreen> {
           ),
           const SizedBox(height: 12),
           TextField(
-            controller: emailController,
+            controller: _emailController,
             style: TextStyle(color: context.textColor),
             decoration: InputDecoration(
               hintText: t('your_email'),
@@ -1661,7 +1681,7 @@ class _HelpScreenState extends State<HelpScreen> {
           ),
           const SizedBox(height: 12),
           TextField(
-            controller: messageController,
+            controller: _messageController,
             style: TextStyle(color: context.textColor),
             maxLines: 3,
             decoration: InputDecoration(
@@ -1684,14 +1704,14 @@ class _HelpScreenState extends State<HelpScreen> {
               onPressed: () {
                 _sendEmail(
                   email: 'beautibooker@gmail.com',
-                  subject: 'Contact Form: ${nameController.text}',
+                  subject: 'Contact Form: ${_nameController.text}',
                   body:
-                      'Name: ${nameController.text}\nEmail: ${emailController.text}\nMessage: ${messageController.text}',
+                      'Name: ${_nameController.text}\nEmail: ${_emailController.text}\nMessage: ${_messageController.text}',
                 );
                 _showSnackBar(t('success'), t('message_sent'), Colors.green);
-                nameController.clear();
-                emailController.clear();
-                messageController.clear();
+                _nameController.clear();
+                _emailController.clear();
+                _messageController.clear();
               },
               style: ElevatedButton.styleFrom(
                 backgroundColor: context.primaryColor,
@@ -1778,7 +1798,7 @@ class _HelpScreenState extends State<HelpScreen> {
               _buildFeatureChip(Icons.calendar_today, 'Easy booking'),
               _buildFeatureChip(Icons.security, 'Secure payments'),
               _buildFeatureChip(Icons.person, 'Professional staff'),
-              _buildFeatureChip(Icons.support_agent, '24/7 support'),
+              _buildFeatureChip(Icons.support_agent, 'Email & WhatsApp support'),
             ],
           ),
         ],
