@@ -15,17 +15,96 @@
 <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-3359756080855119" crossorigin="anonymous"></script>
 <link rel="icon" href="/favicon.png">
 <style>
-:root{color-scheme:light dark}
-body{margin:0;font-family:system-ui,sans-serif;line-height:1.6}
-.wrap{max-width:900px;margin:auto;padding:16px}
-nav a,footer a{margin-right:14px;color:inherit}
-a{color:#e0486b}
-.card{border:1px solid #8884;border-radius:16px;padding:4px 18px;margin:12px 0}
-footer{margin-top:40px;font-size:14px}
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+      line-height: 1.7;
+      color: #1a1a2e;
+      background: #f8f9fa;
+      padding: 20px;
+    }
+    .topbar {
+      max-width: 860px;
+      margin: 0 auto 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .topbar a.brand { font-size: 1.25rem; font-weight: 800; color: #FF6B8B; text-decoration: none; }
+    .topbar nav a { margin-left: 14px; font-size: 0.9rem; }
+    .container {
+      max-width: 860px;
+      margin: 0 auto;
+      background: #ffffff;
+      padding: 48px 40px;
+      border-radius: 12px;
+      box-shadow: 0 2px 12px rgba(0,0,0,0.06);
+    }
+    h1 {
+      font-size: 2rem;
+      color: #0f1820;
+      border-bottom: 3px solid #4f46e5;
+      padding-bottom: 14px;
+      margin-bottom: 8px;
+    }
+    .last-updated { color: #6b7280; font-size: 0.9rem; margin-bottom: 28px; }
+    h2 {
+      font-size: 1.35rem;
+      color: #1e293b;
+      margin-top: 36px;
+      margin-bottom: 12px;
+      padding-left: 12px;
+      border-left: 4px solid #4f46e5;
+    }
+    h3 { font-size: 1.1rem; color: #334155; margin-top: 22px; margin-bottom: 8px; }
+    p { margin-bottom: 14px; }
+    ul, ol { margin: 10px 0 16px 24px; }
+    li { margin-bottom: 6px; }
+    table { width: 100%; border-collapse: collapse; margin: 16px 0 24px; font-size: 0.92rem; }
+    th, td { border: 1px solid #e2e8f0; padding: 10px 12px; text-align: left; vertical-align: top; }
+    th { background: #eef2ff; color: #3730a3; font-weight: 600; }
+    tr:nth-child(even) td { background: #f8fafc; }
+    a { color: #4f46e5; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    hr { border: none; border-top: 1px solid #e2e8f0; margin: 32px 0; }
+    strong { color: #0f1820; }
+    .footer {
+      margin-top: 48px;
+      padding-top: 20px;
+      border-top: 1px solid #e2e8f0;
+      text-align: center;
+      color: #94a3b8;
+      font-size: 0.85rem;
+    }
+    .footer a { margin: 0 8px; }
+    @media (max-width: 600px) {
+      .container { padding: 24px 18px; }
+      h1 { font-size: 1.5rem; }
+      h2 { font-size: 1.15rem; }
+      table { font-size: 0.82rem; }
+      th, td { padding: 8px; }
+    }
+    .card { border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px 18px; margin: 14px 0; }
+    .card p:last-child, .card ul:last-child { margin-bottom: 0; }
+    .card h3:first-child { margin-top: 0; }
+    h4 { font-size: 0.98rem; color: #475569; margin: 12px 0 4px; }
+    section { scroll-margin-top: 12px; }
 </style>
 </head>
-<body><div class="wrap">
-<nav><a href="/"><b>Beautibooker</b></a><a href="/salons">Businesses</a><a href="/services">Services</a><a href="/login">Log in</a></nav>
+<body>
+  <div class="topbar">
+    <a class="brand" href="/">Beautibooker</a>
+    <nav>
+      <a href="/">Home</a>
+      <a href="/salons">Businesses</a>
+      <a href="/services">Services</a>
+      <a href="/login">Log in</a>
+    </nav>
+  </div>
+
+  <div class="container">
 <h1>About Beautibooker</h1>
 <p>Beautibooker is an online appointment booking platform, available on the web and as an Android app. It connects customers with salons, spas, bridal studios, vehicle service centres, pet care and other appointment-based businesses.</p>
 <h2>Our mission</h2>
@@ -35,5 +114,10 @@ footer{margin-top:40px;font-size:14px}
 <h2>For business owners and staff</h2>
 <ul><li>Create your business profile and add services and staff</li><li>See your daily schedule and appointments</li><li>View reports for your business</li></ul>
 <p><a href="/services">See the services you can book</a> · <a href="/salons">Browse businesses</a></p>
-<footer><a href="/about">About</a><a href="/contact">Contact</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a></footer>
-</div></body></html>
+    <div class="footer">
+      <a href="/">Home</a> | <a href="/privacy">Privacy Policy</a> | <a href="/terms">Terms of Service</a> | <a href="/about">About</a> | <a href="/contact">Contact</a>
+      <p style="margin-top:10px;">&copy; 2027 Beautibooker. All rights reserved.</p>
+    </div>
+  </div>
+</body>
+</html>
