@@ -1,4 +1,6 @@
+// ignore_for_file: unused_field
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
@@ -165,6 +167,20 @@ class _OwnerDashboardState extends State<OwnerDashboard>
   // ✅ CURRENCY HELPERS
   // ============================================================
 
+  bool get _isPhone => MediaQuery.sizeOf(context).shortestSide < 600;
+
+  /// Bigger text on phones only
+  Widget _mobileText(Widget child) {
+    if (!_isPhone) return child;
+    final mq = MediaQuery.of(context);
+    return MediaQuery(
+      data: mq.copyWith(
+        textScaler: TextScaler.linear(mq.textScaler.scale(14) / 14 * 1.12),
+      ),
+      child: child,
+    );
+  }
+
   String _formatPrice(dynamic price) {
     return _currencyService.format(
       price: price,
@@ -185,8 +201,8 @@ class _OwnerDashboardState extends State<OwnerDashboard>
       duration: const Duration(milliseconds: 900),
     )..repeat(reverse: true);
     _pulseAnim = Tween<double>(
-      begin: 1.0,
-      end: 1.06,
+      begin: -6,
+      end: 0,
     ).animate(CurvedAnimation(parent: _pulseCtrl, curve: Curves.easeInOut));
 
     _initializeAndLoad();
@@ -769,7 +785,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
     );
   }
 
-    // ============================================================
+  // ============================================================
   // ✅ SALON SELECTOR CHIP
   //  - Logo + name tap -> salon profile
   //  - Arrow tap       -> switch business (2+ businesses)
@@ -841,9 +857,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
           child: Material(
             color: AppTheme.primary.withValues(alpha: isDark ? 0.15 : 0.08),
             shape: StadiumBorder(
-              side: BorderSide(
-                color: AppTheme.primary.withValues(alpha: 0.3),
-              ),
+              side: BorderSide(color: AppTheme.primary.withValues(alpha: 0.3)),
             ),
             clipBehavior: Clip.antiAlias,
             child: Row(
@@ -2255,7 +2269,10 @@ class _OwnerDashboardState extends State<OwnerDashboard>
         splashColor: color.withValues(alpha: 0.15),
         highlightColor: color.withValues(alpha: 0.08),
         child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
+          padding: EdgeInsets.symmetric(
+            vertical: 14,
+            horizontal: _isPhone ? 4 : 8,
+          ),
           decoration: BoxDecoration(
             color: enabled
                 ? (isDark
@@ -2297,18 +2314,21 @@ class _OwnerDashboardState extends State<OwnerDashboard>
                 ),
               ),
               const SizedBox(height: 8),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: enabled
-                      ? (isDark ? color.withValues(alpha: 0.95) : color)
-                      : (isDark ? Colors.grey[500] : Colors.grey[500]),
-                  fontWeight: FontWeight.w600,
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: enabled
+                        ? (isDark ? color.withValues(alpha: 0.95) : color)
+                        : (isDark ? Colors.grey[500] : Colors.grey[500]),
+                    fontWeight: FontWeight.w600,
+                  ),
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  softWrap: false,
                 ),
-                textAlign: TextAlign.center,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
               ),
             ],
           ),
@@ -2320,7 +2340,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
   Widget _buildResponsiveStatCards() {
     if (_isTablet) {
       return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
+        padding: EdgeInsets.symmetric(horizontal: _isPhone ? 8 : 16),
         child: GridView.count(
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
@@ -2334,7 +2354,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
               value: '$_todayAppointments',
               icon: Icons.calendar_today,
               color: Colors.blue,
-              subtitle: '$_completedToday completed, $_pendingBookings pending',
+
               onTap: _viewBookings,
             ),
             DashboardStatCard(
@@ -2342,7 +2362,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
               value: '$_totalCustomers',
               icon: Icons.people,
               color: Colors.purple,
-              subtitle: 'Active followers',
+
               onTap: _viewAllCustomers,
             ),
             DashboardStatCard(
@@ -2368,7 +2388,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
       mainAxisSize: MainAxisSize.min,
       children: [
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
+          padding: EdgeInsets.symmetric(horizontal: _isPhone ? 8 : 16),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -2378,8 +2398,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
                   value: '$_todayAppointments',
                   icon: Icons.calendar_today,
                   color: Colors.blue,
-                  subtitle:
-                      '$_completedToday completed, $_pendingBookings pending',
+
                   onTap: _viewBookings,
                 ),
               ),
@@ -2390,7 +2409,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
                   value: '$_totalCustomers',
                   icon: Icons.people,
                   color: Colors.purple,
-                  subtitle: 'Active followers',
+
                   onTap: _viewAllCustomers,
                 ),
               ),
@@ -2399,7 +2418,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
         ),
         const SizedBox(height: 12),
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
+          padding: EdgeInsets.symmetric(horizontal: _isPhone ? 8 : 16),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -2640,7 +2659,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
         child: SingleChildScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
           padding: EdgeInsets.zero,
-          child: _buildDashboardContent(),
+          child: _mobileText(_buildDashboardContent()),
         ),
       ),
     );
@@ -2901,8 +2920,8 @@ class _OwnerDashboardState extends State<OwnerDashboard>
     ];
 
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      padding: const EdgeInsets.all(18),
+      margin: EdgeInsets.symmetric(horizontal: _isPhone ? 6 : 16, vertical: 8),
+      padding: EdgeInsets.all(_isPhone ? 8 : 18),
       decoration: BoxDecoration(
         color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
         borderRadius: BorderRadius.circular(20),
@@ -2976,7 +2995,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
     required bool isDark,
   }) {
     return Container(
-      padding: const EdgeInsets.all(14),
+      padding: EdgeInsets.all(_isPhone ? 8 : 14),
       decoration: BoxDecoration(
         color: isDark
             ? Colors.white.withValues(alpha: 0.03)
@@ -3176,12 +3195,17 @@ class _OwnerDashboardState extends State<OwnerDashboard>
     final currentVideo = _setupVideos[steps[nextIdx].key];
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      padding: EdgeInsets.symmetric(horizontal: _isPhone ? 8 : 16, vertical: 8),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 520),
           child: Container(
-            padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+            padding: EdgeInsets.fromLTRB(
+              _isPhone ? 8 : 14,
+              12,
+              _isPhone ? 8 : 14,
+              8,
+            ),
             decoration: BoxDecoration(
               color: isDark
                   ? const Color(0xFF1E1E1E)
@@ -3195,136 +3219,144 @@ class _OwnerDashboardState extends State<OwnerDashboard>
               ),
               boxShadow: [
                 BoxShadow(
-                  color: AppTheme.primary.withValues(alpha: isDark ? 0.15 : 0.10),
+                  color: AppTheme.primary.withValues(
+                    alpha: isDark ? 0.15 : 0.10,
+                  ),
                   blurRadius: 18.0,
                   offset: const Offset(0, 6),
                 ),
               ],
             ),
             child: LayoutBuilder(
-            builder: (context, constraints) {
-              final w = constraints.maxWidth;
-              final compact = w < 300;
-              final wide = w >= 450;
+              builder: (context, constraints) {
+                final w = constraints.maxWidth;
+                final compact = w < 300;
+                final wide = w >= 450;
 
-              final rowH = compact ? 42.0 : (wide ? 50.0 : 46.0);
-              const gap = 4.0;
-              final listW = compact ? 122.0 : (wide ? 172.0 : 144.0);
-              final fontSize = compact ? 12.0 : (wide ? 14.5 : 13.0);
-              final headerFont = compact ? 13.0 : (wide ? 17.0 : 15.0);
+                final rowH = compact ? 42.0 : (wide ? 50.0 : 46.0);
+                const gap = 4.0;
+                final listW = compact ? 142.0 : (wide ? 190.0 : 166.0);
+                final fontSize = compact ? 13.0 : (wide ? 15.0 : 14.0);
+                final headerFont = compact ? 13.0 : (wide ? 17.0 : 15.0);
 
-              const headerH = 30.0; // space above step 5 for the heading
-              const counterH = 20.0;
-              final rowsH = rowH * steps.length + gap * (steps.length - 1);
+                const headerH = 30.0; // space above step 5 for the heading
+                const counterH = 20.0;
+                final rowsH = rowH * steps.length + gap * (steps.length - 1);
 
-              return SizedBox(
-                height: headerH + rowsH + counterH,
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // ✅ Image: top aligned with the bar, same height as the rows
-                    Flexible(
-                      flex: 3,
-                      child: Padding(
-                        padding: const EdgeInsets.only(top: headerH),
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: Image.asset(
-                            'assets/images/setup_guide.webp',
-                            height: rowsH,
-                            fit: BoxFit.contain,
+                return SizedBox(
+                  height: headerH + rowsH + counterH,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // ✅ Image: top aligned with the bar, same height as the rows
+                      Flexible(
+                        flex: 3,
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: headerH),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: Image.asset(
+                              'assets/images/setup_guide.webp',
+                              height: rowsH,
+                              fit: BoxFit.contain,
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                    // ✅ Middle: one-line heading on top (centered) and the
-                    //    "Step N" label centered between image and bar.
-                    Expanded(
-                      flex: 3,
-                      child: SizedBox(
-                        height: headerH + rowsH + counterH,
-                        child: Stack(
-                          clipBehavior: Clip.none,
-                          children: [
-                            Positioned(
-                              top: 0,
-                              left: 0,
-                              right: 0,
-                              height: headerH,
-                              child: OverflowBox(
-                                alignment: Alignment.center,
-                                minWidth: 0,
-                                maxWidth: double.infinity,
-                                child: Text(
-                                  'Follow this step 👇',
-                                  maxLines: 1,
-                                  softWrap: false,
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: headerFont,
-                                    fontWeight: FontWeight.bold,
-                                    color: isDark
-                                        ? Colors.white
-                                        : const Color(0xFF1A1A1A),
+                      // ✅ Middle: one-line heading on top (centered) and the
+                      //    "Step N" label centered between image and bar.
+                      Expanded(
+                        flex: 3,
+                        child: SizedBox(
+                          height: headerH + rowsH + counterH,
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              Positioned(
+                                top: 0,
+                                left: 0,
+                                right: 0,
+                                height: headerH,
+                                child: OverflowBox(
+                                  alignment: Alignment.center,
+                                  minWidth: 0,
+                                  maxWidth: double.infinity,
+                                  child: Text(
+                                    'Follow this step 👇',
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      fontSize: headerFont,
+                                      fontWeight: FontWeight.bold,
+                                      color: isDark
+                                          ? Colors.white
+                                          : const Color(0xFF1A1A1A),
+                                    ),
                                   ),
                                 ),
                               ),
-                            ),
-                            Positioned(
-                              top: headerH,
-                              left: 0,
-                              right: 0,
-                              height: rowsH,
-                              child: Center(
-                                child: FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      _buildStepLabel(
-                                        number: nextIdx + 1,
-                                        isDark: isDark,
-                                        fontSize: headerFont + 1,
-                                      ),
-                                      // ✅ Pending step's video link lives HERE
-                                      //    (not inside the pulsing step text)
-                                      if (currentVideo != null) ...[
-                                        const SizedBox(height: 10),
-                                        _buildVideoLink(
-                                          url: currentVideo,
-                                          isDark: isDark,
-                                          large: true,
+                              Positioned(
+                                top: headerH,
+                                left: 0,
+                                right: 0,
+                                height: rowsH,
+                                child: Center(
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        InkWell(
+                                          borderRadius: BorderRadius.circular(
+                                            8,
+                                          ),
+                                          onTap: steps[nextIdx].onTap,
+                                          child: _buildStepLabel(
+                                            number: nextIdx + 1,
+                                            isDark: isDark,
+                                            fontSize: headerFont + 1,
+                                          ),
                                         ),
+                                        // ✅ Pending step's video link lives HERE
+                                        //    (not inside the pulsing step text)
+                                        if (currentVideo != null) ...[
+                                          const SizedBox(height: 10),
+                                          _buildVideoLink(
+                                            url: currentVideo,
+                                            isDark: isDark,
+                                            large: true,
+                                          ),
+                                        ],
                                       ],
-                                    ],
+                                    ),
                                   ),
                                 ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
-                    ),
-                    // ✅ Step bar (right)
-                    SizedBox(
-                      width: listW,
-                      child: Padding(
-                        padding: const EdgeInsets.only(top: headerH),
-                        child: _buildStepProgress(
-                          steps: steps,
-                          nextIdx: nextIdx,
-                          isDark: isDark,
-                          rowH: rowH,
-                          gap: gap,
-                          fontSize: fontSize,
+                      // ✅ Step bar (right)
+                      SizedBox(
+                        width: listW,
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: headerH),
+                          child: _buildStepProgress(
+                            steps: steps,
+                            nextIdx: nextIdx,
+                            isDark: isDark,
+                            rowH: rowH,
+                            gap: gap,
+                            fontSize: fontSize,
+                          ),
                         ),
                       ),
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
+                    ],
+                  ),
+                );
+              },
+            ),
           ),
         ),
       ),
@@ -3536,24 +3568,41 @@ class _OwnerDashboardState extends State<OwnerDashboard>
     Widget textTarget;
     if (isCurrent) {
       // ✅ The pending step is the only animated element
-      textTarget = ScaleTransition(
-        scale: _pulseAnim,
-        alignment: Alignment.centerRight,
-        child: Material(
-          color: AppTheme.primary.withValues(alpha: isDark ? 0.2 : 0.1),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
-            side: BorderSide(color: AppTheme.primary.withValues(alpha: 0.35)),
-          ),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(10),
-            onTap: openStep,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-              child: label,
+      textTarget = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AnimatedBuilder(
+            animation: _pulseAnim,
+            builder: (context, child) => Transform.translate(
+              offset: Offset(_pulseAnim.value, 0),
+              child: child,
+            ),
+            child: Transform.rotate(
+              angle: math.pi / 2, // finger points to the label
+              child: const Icon(
+                Icons.touch_app,
+                size: 22,
+                color: AppTheme.primary,
+              ),
             ),
           ),
-        ),
+          const SizedBox(width: 2),
+          Material(
+            color: AppTheme.primary.withValues(alpha: isDark ? 0.2 : 0.1),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+              side: BorderSide(color: AppTheme.primary.withValues(alpha: 0.35)),
+            ),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(10),
+              onTap: openStep,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                child: label,
+              ),
+            ),
+          ),
+        ],
       );
     } else {
       textTarget = InkWell(
