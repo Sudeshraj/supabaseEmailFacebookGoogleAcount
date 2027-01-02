@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_application_1/config/environment_manager.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -16,14 +17,15 @@ class AdService {
   static final AdService instance = AdService._();
 
   // ------------------------------------------------------------------
-  // KEEP true while testing. Set false only for the production release.
-  static const bool useTestAds = true;
-  static const bool _useReal = kReleaseMode && !useTestAds;
+  // .env file එකේ USE_TEST_ADS වලින් control වෙනවා.
+  // Debug / profile build වල හැමවිටම test ads.
+  static bool get useTestAds => EnvironmentManager().useTestAds;
+  static bool get _useReal => kReleaseMode && !useTestAds;
 
-  static const String _bannerId = _useReal
+  static String get _bannerId => _useReal
       ? 'ca-app-pub-3359756080855119/7460739222' // ඔයාගේ ID
       : 'ca-app-pub-3940256099942544/6300978111'; // test
-  static const String _interstitialId = _useReal
+  static String get _interstitialId => _useReal
       ? 'ca-app-pub-3359756080855119/8271946373' // ඔයාගේ ID
       : 'ca-app-pub-3940256099942544/1033173712'; // test
   // ------------------------------------------------------------------

@@ -37,13 +37,13 @@ class EnvironmentManager {
       ); // 2 .name ekata adala file eka load karanava pasuva eke thiyena varible access krnva
       if (debugMode) debugPrint('✅ Loaded environment: $flavor from $envFile');
     } catch (e) {
-  debugPrint('❌ Failed to load $envFile: $e');
-  try {
-    await dotenv.load(fileName: 'development.env');
-  } catch (e2) {
-    throw Exception('Failed to load any environment file: $e2');
-  }
-}
+      debugPrint('❌ Failed to load $envFile: $e');
+      try {
+        await dotenv.load(fileName: 'development.env');
+      } catch (e2) {
+        throw Exception('Failed to load any environment file: $e2');
+      }
+    }
   }
 
   // ========== REQUIRED CONFIGURATION ==========
@@ -114,7 +114,8 @@ class EnvironmentManager {
 
   /// NEW: Apple redirect URL
   String get appleRedirectUrl {
-    return dotenv.env['APPLE_REDIRECT_URL'] ?? 'com.beautibooker.app://auth/callback';
+    return dotenv.env['APPLE_REDIRECT_URL'] ??
+        'com.beautibooker.app://auth/callback';
   }
 
   /// NEW: Enable/disable Apple OAuth
@@ -132,6 +133,14 @@ class EnvironmentManager {
   /// PAYHERE_SANDBOX=false කියලා ස්ථිරව දාලා නැත්නම් හැමවිටම sandbox.
   bool get payhereSandbox {
     return dotenv.env['PAYHERE_SANDBOX'] != 'false';
+  }
+
+  // ========== ADMOB CONFIGURATION ==========
+
+  /// true = test ads, false = real ads.
+  /// USE_TEST_ADS=false කියලා දාලා නැත්නම් හැමවිටම test ads.
+  bool get useTestAds {
+    return dotenv.env['USE_TEST_ADS']?.trim().toLowerCase() != 'false';
   }
 
   // ========== REDIRECT URL CONFIGURATION ==========
@@ -153,7 +162,8 @@ class EnvironmentManager {
   }
 
   String get mobileRedirectUrl {
-    return dotenv.env['MOBILE_REDIRECT_URL'] ?? 'com.beautibooker.app://auth/callback';
+    return dotenv.env['MOBILE_REDIRECT_URL'] ??
+        'com.beautibooker.app://auth/callback';
   }
 
   String get supabaseOAuthCallbackUrl {
@@ -475,7 +485,6 @@ class EnvironmentManager {
 
     debugPrint('=' * 60 + '\n');
   }
-
 
   // Get OAuth provider configuration
   /// UPDATED: Get provider config with Apple
