@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:flutter_application_1/alertBox/time_picker_dialog.dart';
@@ -656,7 +657,9 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
 
       final tz = r['timezone']?.toString();
       // the salon row always has a timezone (the database default)
-      final resolved = (tz != null && tz.isNotEmpty) ? tz : _kDefaultSalonTimezone;
+      final resolved = (tz != null && tz.isNotEmpty)
+          ? tz
+          : _kDefaultSalonTimezone;
 
       setState(() {
         _dbSalonTimezone = resolved;
@@ -670,7 +673,9 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
         }
       });
 
-      debugPrint('✅ DB Salon timezone loaded: $resolved (salon today: $_salonToday)');
+      debugPrint(
+        '✅ DB Salon timezone loaded: $resolved (salon today: $_salonToday)',
+      );
     } catch (e) {
       debugPrint('❌ Error loading salon timezone: $e');
       if (mounted) {
@@ -751,7 +756,9 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
     try {
       final categoriesResponse = await supabase
           .from('salon_categories')
-          .select('id, display_name, icon_name, color, display_order, description')
+          .select(
+            'id, display_name, icon_name, color, display_order, description',
+          )
           .eq('salon_id', widget.salonId)
           .eq('is_active', true)
           .order('display_order');
@@ -992,8 +999,9 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
     final validFromDay = _dateOnly(_validFrom);
     final validToDay = _dateOnly(_validTo);
 
-    final firstDate =
-        validFromDay.isBefore(salonToday) ? validFromDay : salonToday;
+    final firstDate = validFromDay.isBefore(salonToday)
+        ? validFromDay
+        : salonToday;
     // date arithmetic (not Duration: a day is 23 / 25 hours on a DST change)
     final farthest = _addDays(salonToday, 365);
     final lastDate = validToDay.isAfter(farthest) ? validToDay : farthest;
@@ -1099,14 +1107,28 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
   }
 
   static const String _kPlanMessage =
-      'Your salon\'s plan does not include offers. Upgrade to Silver or higher to create offers.';
+      'Your salon\'s plan does not include offers. Upgrade to Silver or higher to save an offer.';
 
-  void _goNext() {
-    if (_offersAllowed == false) {
-      _showSnackBar(_kPlanMessage, Colors.orange);
+  /// Same redirect the owner dashboard uses. The form stays open underneath,
+  /// so nothing the owner typed is lost when he comes back.
+  Future<void> _openPlans() async {
+    final userId = supabase.auth.currentUser?.id;
+    if (userId == null) {
+      _showSnackBar('Please login', Colors.orange);
       return;
     }
 
+    await context.pushNamed(
+      'subscription_plans',
+      queryParameters: {'reason': 'manage_offers', 'required': 'Silver'},
+      extra: {'salonId': widget.salonId, 'ownerId': userId},
+    );
+
+    // the plan may have changed while he was away
+    if (mounted) await _loadOffersAllowed();
+  }
+
+  void _goNext() {
     if (_currentStep == 0) _detailsFormKey.currentState?.validate();
     if (_currentStep == 2) _limitsFormKey.currentState?.validate();
 
@@ -1154,11 +1176,6 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
       return;
     }
 
-    if (_offersAllowed == false) {
-      _showSnackBar(_kPlanMessage, Colors.orange);
-      return;
-    }
-
     for (int step = 0; step <= 2; step++) {
       final err = _stepError(step);
       if (err != null) {
@@ -1166,6 +1183,18 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
         _showSnackBar(err, Colors.orange);
         return;
       }
+    }
+
+    // Plan check on the last step (asked again now: it may have changed)
+    setState(() => _isSaving = true);
+    await _loadOffersAllowed();
+    if (!mounted) return;
+    setState(() => _isSaving = false);
+
+    if (_offersAllowed == false) {
+      _showSnackBar(_kPlanMessage, Colors.orange);
+      await _openPlans();
+      return;
     }
 
     // Editing an offer that customers already claimed: the changes apply to
@@ -1892,7 +1921,9 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
                   label: _discountType == 'percentage'
                       ? 'Discount Value (%) *'
                       : 'Discount Amount ($_salonCurrencySymbol) *',
-                  hint: _discountType == 'percentage' ? 'e.g., 20' : 'e.g., 500',
+                  hint: _discountType == 'percentage'
+                      ? 'e.g., 20'
+                      : 'e.g., 500',
                   icon: _discountType == 'percentage'
                       ? Icons.percent
                       : Icons.payments,
@@ -2210,13 +2241,15 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
     );
   }
 
+  // Same time picker fields as the Create Salon screen
+  // (alertBox/time_picker_dialog.dart)
   Widget _buildTimeRangePicker() {
     return Row(
       children: [
         Expanded(
           child: TimePickerField(
             label: 'Start Time',
-            initialTime: _validFromTime ?? const TimeOfDay(hour: 9, minute: 0),
+            initialTime: _validFromTime ?? _kDefaultWindowStart,
             isRequired: true,
             onTimeSelected: (time) {
               setState(() => _validFromTime = time);
@@ -2227,7 +2260,7 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
         Expanded(
           child: TimePickerField(
             label: 'End Time',
-            initialTime: _validToTime ?? const TimeOfDay(hour: 18, minute: 0),
+            initialTime: _validToTime ?? _kDefaultWindowEnd,
             isRequired: true,
             onTimeSelected: (time) {
               setState(() => _validToTime = time);
@@ -2453,10 +2486,10 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
   }
 
   List<String> get _serifFallback => const [
-        'Georgia',
-        'Times New Roman',
-        'serif',
-      ];
+    'Georgia',
+    'Times New Roman',
+    'serif',
+  ];
 
   Widget _buildOfferMenuCategoryBlock(Map<String, dynamic> cat) {
     final color = _hexToMenuColor(cat['color']?.toString() ?? '#FF6B8B');
@@ -3040,7 +3073,9 @@ class _CreateOfferScreenState extends State<CreateOfferScreen> {
             if (_currentStep > 0) ...[
               Expanded(
                 child: OutlinedButton(
-                  onPressed: locked ? null : () => setState(() => _currentStep--),
+                  onPressed: locked
+                      ? null
+                      : () => setState(() => _currentStep--),
                   style: OutlinedButton.styleFrom(
                     padding: const EdgeInsets.symmetric(vertical: 14),
                     side: BorderSide(

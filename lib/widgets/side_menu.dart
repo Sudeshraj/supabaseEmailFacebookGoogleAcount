@@ -11,7 +11,9 @@ import 'package:flutter_application_1/utils/app_version.dart';
 import 'package:flutter_application_1/theme/app_theme.dart';
 import 'package:flutter_application_1/extensions/context_extensions.dart';
 import 'package:flutter_application_1/utils/legal_links.dart';
+import 'package:flutter_application_1/screens/subscription/providers/subscription_provider.dart';
 import 'package:go_router/go_router.dart';
+import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -824,9 +826,7 @@ class _SideMenuState extends State<SideMenu> {
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
                   const SizedBox(height: 16),
-                  const Text(
-                    'What type of profile would you like to create?',
-                  ),
+                  const Text('What type of profile would you like to create?'),
                   const SizedBox(height: 20),
                   ...availableRoles.map(
                     (role) => Padding(
@@ -1980,6 +1980,8 @@ class _SideMenuState extends State<SideMenu> {
             ? '/owner/customers?salonId=$_selectedSalonId'
             : '/owner/customers',
         'color': Colors.purple,
+        // ✅ plan-gated (same rule as the owner dashboard)
+        'premiumFeature': 'customers',
       },
       {
         'icon': Icons.content_cut_outlined,
@@ -2004,6 +2006,8 @@ class _SideMenuState extends State<SideMenu> {
             ? '/owner/revenue?salonId=$_selectedSalonId'
             : '/owner/revenue',
         'color': Colors.green,
+        // ✅ plan-gated (same rule as the owner dashboard)
+        'premiumFeature': 'revenue',
       },
       {
         'icon': Icons.notifications_outlined,
@@ -2455,6 +2459,15 @@ class _SideMenuState extends State<SideMenu> {
               return;
             }
 
+            // ✅ Customers / Revenue -> plan check first
+            if (item['premiumFeature'] != null) {
+              _openPremiumScreen(
+                feature: item['premiumFeature'] as String,
+                route: item['route'] as String,
+              );
+              return;
+            }
+
             Navigator.pop(context);
             if (widget.onMenuItemSelected != null) {
               widget.onMenuItemSelected!();
@@ -2479,6 +2492,50 @@ class _SideMenuState extends State<SideMenu> {
   // ============================================================
   // 🔥 NAVIGATION METHODS
   // ============================================================
+
+  /// ✅ Same rule as the owner dashboard:
+  ///  - plan allows the feature -> open the screen
+  ///  - otherwise -> open the subscription plans screen
+  void _openPremiumScreen({required String feature, required String route}) {
+    // Capture everything BEFORE the drawer is closed
+    final router = GoRouter.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    final sub = context.read<SubscriptionProvider>();
+    final userId = supabase.auth.currentUser?.id;
+    final salonId = int.tryParse(_selectedSalonId ?? '');
+
+    final bool isCustomers = feature == 'customers';
+    final bool allowed = isCustomers
+        ? sub.canViewCustomers
+        : sub.canViewRevenue;
+
+    Navigator.pop(context);
+    widget.onMenuItemSelected?.call();
+
+    if (salonId == null) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('No active business found')),
+      );
+      return;
+    }
+
+    if (allowed) {
+      router.push(route);
+      return;
+    }
+
+    if (userId == null) return;
+
+    router.pushNamed(
+      'subscription_plans',
+      queryParameters: {
+        'reason': isCustomers ? 'customers_screen' : 'revenue',
+        'required': 'Silver',
+      },
+      extra: {'salonId': salonId, 'ownerId': userId},
+    );
+  }
+
   void _navigateToScreen(BuildContext context, String route) {
     try {
       context.push(route);

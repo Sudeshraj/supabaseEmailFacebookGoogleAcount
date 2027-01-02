@@ -1408,12 +1408,7 @@ class _OwnerDashboardState extends State<OwnerDashboard>
       return;
     }
 
-    final sub = context.read<SubscriptionProvider>();
-    if (!sub.canManageOffers) {
-      _openPlans(reason: 'manage_offers', requiredPlan: 'Silver');
-      return;
-    }
-
+    // plan check is done on the last step of the create offer screen
     context.push('/owner/offers/$_selectedSalonId');
   }
 
